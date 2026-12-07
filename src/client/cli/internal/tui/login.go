@@ -122,6 +122,11 @@ type LoginModel struct {
 	// screen while it runs.
 	inline bool
 	closed bool
+	// profilesStale is set once the daemon changed the profiles behind this
+	// screen's copy: a model sign-in that completes joins its account to a
+	// profile or creates the first one, and a refused save met a change made
+	// elsewhere. The next save reads the version again; so does a reload.
+	profilesStale bool
 }
 
 // NewLoginModel panics if conn is nil. A nil browser opener disables automatic
@@ -182,6 +187,7 @@ func (m LoginModel) Update(msg tea.Msg) (LoginModel, tea.Cmd) {
 		}
 		if msg.Profiles != nil {
 			m.Profiles = *msg.Profiles
+			m.profilesStale = false
 		}
 		if m.Step == StepSaving {
 			removed, note := m.Removing, m.rotationNote
@@ -222,7 +228,7 @@ func (m LoginModel) Update(msg tea.Msg) (LoginModel, tea.Cmd) {
 		m.LoginID = msg.ID
 		m.LoginETag = msg.ETag
 		if msg.Err != nil {
-			m.Error = chrome.OperationError(msg.Err, "", "Sign-in may have started; check your accounts before starting another.")
+			m.Error = chrome.OperationError(msg.Err, "", "Sign-in may have started. Check your accounts before starting another.")
 			if m.inline {
 				m.buildChoosePicker()
 			}
@@ -293,6 +299,7 @@ func (m LoginModel) Update(msg tea.Msg) (LoginModel, tea.Cmd) {
 		switch msg.State {
 		case "complete":
 			m.LoginID = ""
+			m.profilesStale = true
 			for _, account := range msg.Accounts {
 				if i := slices.IndexFunc(m.Accounts, func(a daemon.Account) bool { return a.ID == account.ID }); i >= 0 {
 					m.Accounts[i] = account
@@ -359,6 +366,7 @@ func (m LoginModel) Update(msg tea.Msg) (LoginModel, tea.Cmd) {
 		}
 		if msg.Err != nil {
 			m.Error = msg.Err.Error()
+			m.profilesStale = true
 			if m.Name == msg.Name && m.Draft.Model != "" {
 				m.Step = StepModel
 				return m, m.promptInput(m.Draft.Model, false)

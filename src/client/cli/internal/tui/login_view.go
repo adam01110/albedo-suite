@@ -114,6 +114,10 @@ func (m LoginModel) overlay(screen string) string {
 }
 
 func (m LoginModel) Page() terminalui.Page {
+	return m.PageWithFooter(chrome.FooterLine)
+}
+
+func (m LoginModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	width := cmp.Or(m.Width, 80)
 	path := "/accounts"
 	if m.destination != "" {
@@ -141,9 +145,10 @@ func (m LoginModel) Page() terminalui.Page {
 	if right != "" {
 		right = chrome.DefaultStyles.Faint.Render(right)
 	}
-	footer := m.footer(width)
+	footer := m.footer(render, width)
 	if m.Step == StepChoose && m.accountsEmpty() {
-		return terminalui.Page{Title: title, Meta: right, List: m.firstRunList, Footer: footer}
+		pick := &terminalui.RowPick{}
+		return terminalui.Page{Pick: pick, Title: title, Meta: right, List: func(w, h int) []string { return m.firstRunList(w, h, pick) }, Footer: footer}
 	}
 	if m.signingInline() {
 		f := m.accountsFrame(title, right, footer)
@@ -300,9 +305,9 @@ func (m LoginModel) hints() []chrome.Hint {
 	case (m.Step == StepModels || m.Step == StepOAuthModels) && !m.listing():
 		return []chrome.Hint{{Key: "esc", Does: "back"}}
 	case m.Step == StepCredential:
-		return []chrome.Hint{{Key: "space", Does: "tick"}, {Key: "enter", Does: m.enterVerb()}, {Key: "↑↓", Does: "move"}, {Key: "esc", Does: "back"}}
+		return []chrome.Hint{{Key: "space", Does: "toggle"}, {Key: "enter", Does: m.enterVerb()}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "esc", Does: "back"}}
 	case m.listing():
-		hints := []chrome.Hint{{Key: "↑↓", Does: "move"}}
+		hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}
 		if verb := m.enterVerb(); verb != "" {
 			hints = append(hints, chrome.Hint{Key: "enter", Does: verb})
 		}
@@ -328,7 +333,7 @@ func (m LoginModel) hints() []chrome.Hint {
 				if isAccount {
 					verb = "sign out"
 				}
-				hints = append(hints, chrome.Hint{Key: "ctrl+x", Does: verb})
+				hints = append(hints, chrome.Hint{Key: "ctrl+d", Does: verb})
 			}
 		}
 		return append(hints, chrome.Hint{Key: "esc", Does: "back"})
@@ -342,7 +347,7 @@ func (m LoginModel) hints() []chrome.Hint {
 		}
 		return []chrome.Hint{{Key: "enter", Does: "submit code"}, {Key: "esc", Does: "cancel"}}
 	case m.Step == StepAPIKey && m.Draft.APIKey != "":
-		return []chrome.Hint{{Key: "enter", Does: "keeps the saved key"}, {Key: "esc", Does: "cancel"}}
+		return []chrome.Hint{{Key: "enter", Does: "keep key"}, {Key: "esc", Does: "cancel"}}
 	case m.Step == StepRename:
 		return []chrome.Hint{{Key: "enter", Does: "rename"}, {Key: "esc", Does: "back"}}
 	case m.Step == StepProfileName:
@@ -454,35 +459,35 @@ func (m LoginModel) signInHint() string {
 
 // zedSignInFooter is an inline Zed sign-in's keys: the browser finishes it,
 // and the identity the daemon verified is shown beside the confirmation keys.
-func (m LoginModel) zedSignInFooter(width int) string {
+func (m LoginModel) zedSignInFooter(render chrome.FooterRenderer, width int) string {
 	if m.Error != "" {
-		return chrome.FooterLine(width, m.hints(), chrome.DefaultStyles.Error.Render(m.Error), true)
+		return render(width, m.hints(), chrome.DefaultStyles.Error.Render(m.Error), true)
 	}
 	if m.LoginState == "confirming" {
-		return chrome.FooterLine(width, m.hints(), chrome.DefaultStyles.Warning.Render(m.Status), m.Status != "")
+		return render(width, m.hints(), chrome.DefaultStyles.Warning.Render(m.Status), m.Status != "")
 	}
-	return chrome.FooterLine(width, m.hints(), chrome.DefaultStyles.Faint.Render(m.signInHint()), true)
+	return render(width, m.hints(), chrome.DefaultStyles.Faint.Render(m.signInHint()), true)
 }
 
 // footer is the keys, with an error or the catalog's note beside them.
-func (m LoginModel) footer(width int) string {
+func (m LoginModel) footer(render chrome.FooterRenderer, width int) string {
 	if m.signingInline() && m.Provider == "zed" && !m.signInOver() {
-		return m.zedSignInFooter(width)
+		return m.zedSignInFooter(render, width)
 	}
 	if !m.advanced && (m.Step == StepChoose || m.signingInline() || (m.Step == StepSaving && m.listBusy != "") || (m.Step == StepRemove && m.Removing.Kind == "account")) {
-		return m.accountsFooter(width)
+		return m.accountsFooter(render, width)
 	}
 	if m.Step == StepRemove && m.Removing.Kind == "account" {
-		return m.signOutFooter(width)
+		return m.signOutFooter(render, width)
 	}
 	if m.Step == StepRotationPrompt {
-		return chrome.FooterLine(width, []chrome.Hint{{Key: "↑↓", Does: "choose"}, {Key: "enter", Does: "continue"}, {Key: "esc", Does: "no"}}, chrome.DefaultStyles.Warning.Render(m.confirm.Prompt), true)
+		return render(width, []chrome.Hint{{Key: chrome.VerticalKeys, Does: "choose"}, {Key: "enter", Does: "continue"}, {Key: "esc", Does: "no"}}, chrome.DefaultStyles.Warning.Render(m.confirm.Prompt), true)
 	}
 	if m.Step == StepRemove {
-		return m.confirm.Footer(width, m.Error)
+		return m.confirm.RenderFooter(render, width, m.Error)
 	}
 	if m.Error != "" {
-		return chrome.FooterLine(width, m.hints(), chrome.DefaultStyles.Error.Render(m.Error), true)
+		return render(width, m.hints(), chrome.DefaultStyles.Error.Render(m.Error), true)
 	}
 	status := ""
 	if m.CatalogNote != "" && (m.Step == StepModels || m.Step == StepOAuthModels) {
@@ -490,5 +495,16 @@ func (m LoginModel) footer(width int) string {
 	} else if m.Status != "" && (m.Step == StepChoose || m.Step == StepAdvanced) {
 		status = chrome.DefaultStyles.Faint.Render(m.Status)
 	}
-	return chrome.FooterLine(width, m.hints(), status, m.Status != "" && (m.Step == StepChoose || m.Step == StepAdvanced))
+	return render(width, m.hints(), status, m.Status != "" && (m.Step == StepChoose || m.Step == StepAdvanced))
+}
+
+func (m LoginModel) Keys(width int, render chrome.FooterRenderer) string {
+	if m.confirm.Asking() {
+		return render(width, m.confirm.Hints(""), "", false)
+	}
+
+	if m.terms != nil {
+		return render(width, m.terms.hints(), "", false)
+	}
+	return m.footer(render, width)
 }

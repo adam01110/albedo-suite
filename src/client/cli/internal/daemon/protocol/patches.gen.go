@@ -65,7 +65,6 @@ func (p DiscordBotPatch) MarshalJSON() ([]byte, error) {
 	if p.OwnerID.present {
 		fields["owner_id"] = p.OwnerID
 	}
-	fields["revision"] = p.Revision
 	if p.Token.present {
 		fields["token"] = p.Token
 	}
@@ -101,6 +100,16 @@ func (p HookPermissionPatch) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(fields)
 }
+func (p IrohAddressPatch) MarshalJSON() ([]byte, error) {
+	fields := map[string]any{}
+	if p.Relay.present {
+		fields["relay"] = p.Relay
+	}
+	if p.WebURL.present {
+		fields["web_url"] = p.WebURL
+	}
+	return json.Marshal(fields)
+}
 func (p LoginPatch) MarshalJSON() ([]byte, error) {
 	fields := map[string]any{}
 	if p.Response.present {
@@ -118,6 +127,9 @@ func (p MCPDefinitionPatch) MarshalJSON() ([]byte, error) {
 	}
 	if p.CallTimeoutMs.present {
 		fields["call_timeout_ms"] = p.CallTimeoutMs
+	}
+	if p.Channel.present {
+		fields["channel"] = p.Channel
 	}
 	if p.Command.present {
 		fields["command"] = p.Command
@@ -140,8 +152,14 @@ func (p MCPDefinitionPatch) MarshalJSON() ([]byte, error) {
 	if p.Headers.present {
 		fields["headers"] = p.Headers
 	}
+	if p.Oauth.present {
+		fields["oauth"] = p.Oauth
+	}
 	if p.Secrets.present {
 		fields["secrets"] = p.Secrets
+	}
+	if p.Socket.present {
+		fields["socket"] = p.Socket
 	}
 	if p.StartupTimeoutMs.present {
 		fields["startup_timeout_ms"] = p.StartupTimeoutMs
@@ -320,6 +338,9 @@ func (p SelectionPatch) MarshalJSON() ([]byte, error) {
 }
 func (p SessionPatch) MarshalJSON() ([]byte, error) {
 	fields := map[string]any{}
+	if p.AssistantName.present {
+		fields["assistant_name"] = p.AssistantName
+	}
 	if p.CatalogRevision.present {
 		fields["catalog_revision"] = p.CatalogRevision
 	}
@@ -343,6 +364,9 @@ func (p SessionPatch) MarshalJSON() ([]byte, error) {
 	}
 	if p.Preferences.present {
 		fields["preferences"] = p.Preferences
+	}
+	if p.Prompts.present {
+		fields["prompts"] = p.Prompts
 	}
 	if p.ProviderProfile.present {
 		fields["provider_profile"] = p.ProviderProfile

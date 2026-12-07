@@ -32,6 +32,8 @@ type SessionPreview struct {
 }
 type CreateSessionRequest struct {
 	Kind, Workspace, Provider, Model, Effort, Name, SourceSessionID, CheckpointID, ParentID, Address, Task, CyberAccess string
+	AssistantName                                                                                                       *string
+	Prompts                                                                                                             *protocol.PromptSet
 	SideQuestionID                                                                                                      string
 
 	// ContextWindow is the tokens a new session compacts against; zero keeps the model's window.
@@ -39,29 +41,31 @@ type CreateSessionRequest struct {
 }
 type ForkRequest struct{ Checkpoint string }
 type Session struct {
-	ID               string    `json:"id"`
-	Title            string    `json:"name"`
-	AutomaticTitle   string    `json:"-"`
-	LastAssistantAt  *int64    `json:"activity_at"` // Unix seconds, when observed.
-	CreatedAt        *int64    `json:"-"`           // Unix milliseconds.
-	ActivityAt       *int64    `json:"-"`           // Unix milliseconds: a turn's start or end.
-	TranscriptCount  int       `json:"-"`
-	Workspace        string    `json:"workspace"`
-	Location         *Location `json:"-"`
-	Cursor           *Cursor   `json:"-"`
-	Model            string    `json:"model"`
-	CyberAccess      string    `json:"cyber_access,omitempty"`
-	Effort           string    `json:"effort"`
-	Fast             bool      `json:"fast"`
-	ContextWindow    *int64    `json:"context_window,omitempty"`
-	Protocol         string    `json:"-"`
-	Provider         string    `json:"provider_profile"`
-	ETag             string    `json:"-"`
-	FamilyRevision   string    `json:"family_revision"`
-	ParentID         *string   `json:"parent_id"`
-	RootID           string    `json:"root_id"`
-	Depth            int       `json:"depth"`
-	Closed           bool      `json:"closed"`
+	ID               string                   `json:"id"`
+	Title            string                   `json:"name"`
+	AutomaticTitle   string                   `json:"-"`
+	LastAssistantAt  *int64                   `json:"activity_at"` // Unix seconds, when observed.
+	CreatedAt        *int64                   `json:"-"`           // Unix milliseconds.
+	ActivityAt       *int64                   `json:"-"`           // Unix milliseconds: a turn's start or end.
+	TranscriptCount  int                      `json:"-"`
+	Workspace        string                   `json:"workspace"`
+	Location         *Location                `json:"-"`
+	Cursor           *Cursor                  `json:"-"`
+	Model            string                   `json:"model"`
+	AssistantName    string                   `json:"assistant_name,omitempty"`
+	Prompts          *protocol.PromptMetadata `json:"prompts,omitempty"`
+	CyberAccess      string                   `json:"cyber_access,omitempty"`
+	Effort           string                   `json:"effort"`
+	Fast             bool                     `json:"fast"`
+	ContextWindow    *int64                   `json:"context_window,omitempty"`
+	Protocol         string                   `json:"-"`
+	Provider         string                   `json:"provider_profile"`
+	ETag             string                   `json:"-"`
+	FamilyRevision   string                   `json:"family_revision"`
+	ParentID         *string                  `json:"parent_id"`
+	RootID           string                   `json:"root_id"`
+	Depth            int                      `json:"depth"`
+	Closed           bool                     `json:"closed"`
 	Pinned, Archived bool
 	Opens            int
 	Status           AgentStatus
@@ -85,6 +89,23 @@ type Location struct {
 	User  *string `json:"user"`
 	Path  string  `json:"path"`
 	Label *string `json:"label"`
+}
+
+// HasPromptSource marks a catalog entry only when the active prompt snapshot
+// retains the same source identity and revision.
+func (s Session) HasPromptSource(persona Persona) bool {
+	if s.Prompts == nil {
+		return false
+	}
+	for _, source := range s.Prompts.Sources {
+		if source.ID == nil || *source.ID != persona.ID || source.Revision == nil || *source.Revision != persona.Revision {
+			continue
+		}
+		if value(source.Workspace) == string(persona.Workspace) {
+			return true
+		}
+	}
+	return false
 }
 
 func SplitLocation(workspace string) (host, path string) {
@@ -111,7 +132,7 @@ func (s Session) LastUsage() *Usage {
 
 func sessionValue(wire protocol.Session) Session {
 	location := &Location{Host: wire.Location.Host, User: wire.Location.User, Path: wire.Location.Path, Label: wire.Location.Label}
-	session := Session{ID: wire.ID, Title: wire.Name, AutomaticTitle: wire.AutomaticName, Cursor: wire.Cursor, LastAssistantAt: timestampSeconds(value(wire.ActivityAt)), CreatedAt: timestampMilliseconds(value(wire.CreatedAt)), ActivityAt: timestampMilliseconds(value(wire.ActivityAt)), TranscriptCount: int(wire.Preview.TranscriptCount), Workspace: wire.Workspace, Location: location, Model: value(wire.Model), CyberAccess: value(wire.CyberAccess), Effort: value(wire.Effort), Fast: wire.Fast, ContextWindow: wire.ConfigurationResource.Value.ContextWindow, Provider: value(wire.ProviderProfile), ETag: wire.ConfigurationResource.ETag, FamilyRevision: wire.FamilyRevision, ParentID: wire.ParentID, RootID: wire.RootID, Depth: int(wire.Depth), Closed: wire.Closed, Pinned: wire.Preferences.Pinned, Archived: wire.Preferences.Archived, Opens: int(wire.Preferences.Opens), Status: capturedStatus(wire), wire: wire}
+	session := Session{ID: wire.ID, Title: wire.Name, AutomaticTitle: wire.AutomaticName, Cursor: wire.Cursor, LastAssistantAt: timestampSeconds(value(wire.ActivityAt)), CreatedAt: timestampMilliseconds(value(wire.CreatedAt)), ActivityAt: timestampMilliseconds(value(wire.ActivityAt)), TranscriptCount: int(wire.Preview.TranscriptCount), Workspace: wire.Workspace, Location: location, Model: value(wire.Model), AssistantName: value(wire.AssistantName), Prompts: wire.Prompts, CyberAccess: value(wire.CyberAccess), Effort: value(wire.Effort), Fast: wire.Fast, ContextWindow: wire.ConfigurationResource.Value.ContextWindow, Provider: value(wire.ProviderProfile), ETag: wire.ConfigurationResource.ETag, FamilyRevision: wire.FamilyRevision, ParentID: wire.ParentID, RootID: wire.RootID, Depth: int(wire.Depth), Closed: wire.Closed, Pinned: wire.Preferences.Pinned, Archived: wire.Preferences.Archived, Opens: int(wire.Preferences.Opens), Status: capturedStatus(wire), wire: wire}
 	session.Glances = glancesValue(wire.Glances)
 	session.Moved = movedValue(wire.Moved)
 	session.MovePending = movePendingValue(wire.MovePending)
@@ -464,7 +485,7 @@ func previewItems(ctx context.Context, conn *Connection, id string, entries []pr
 }
 
 func summaryValue(row protocol.SessionSummary) Session {
-	session := sessionValue(protocol.Session{ID: row.ID, Name: row.Name, AutomaticName: row.AutomaticName, Workspace: row.Workspace, Location: row.Location, ParentID: row.ParentID, RootID: row.RootID, Address: row.Address, Depth: row.Depth, Closed: row.Closed, CreatedAt: row.CreatedAt, ActivityAt: row.ActivityAt, ProviderProfile: row.ProviderProfile, Model: row.Model, CyberAccess: row.CyberAccess, Effort: row.Effort, Status: row.Status, Preview: row.Preview, Preferences: row.Preferences, CurrentProgress: row.CurrentProgress, Activity: row.Activity, Cursor: row.Cursor, Moved: row.Moved, MovePending: row.MovePending, SessionCostUsd: row.SessionCostUsd})
+	session := sessionValue(protocol.Session{ID: row.ID, Name: row.Name, AutomaticName: row.AutomaticName, Workspace: row.Workspace, Location: row.Location, ParentID: row.ParentID, RootID: row.RootID, Address: row.Address, Depth: row.Depth, Closed: row.Closed, CreatedAt: row.CreatedAt, ActivityAt: row.ActivityAt, ProviderProfile: row.ProviderProfile, Model: row.Model, CyberAccess: row.CyberAccess, Effort: row.Effort, Status: row.Status, Preview: row.Preview, Preferences: row.Preferences, CurrentProgress: row.CurrentProgress, Activity: row.Activity, Cursor: row.Cursor, Moved: row.Moved, MovePending: row.MovePending, Prompts: row.Prompts, AssistantName: row.AssistantName, SessionCostUsd: row.SessionCostUsd})
 	session.ETag = value(row.ConfigurationEtag)
 	return session
 }

@@ -15,21 +15,37 @@ import (
 )
 
 type HistoryPage struct {
+	Older  string
 	Events []StreamEvent
 	Before int64
 	More   bool
 }
 
 func (c *ChatClient) History(ctx context.Context, before int64, rows int) (*HistoryPage, error) {
-	params := protocol.GetHistoryParams{Limit: new(int64(min(200, max(1, rows))))}
+	var params protocol.GetHistoryParams
 	if before > 0 {
 		params.Before = &before
 	}
+	return c.historyPage(ctx, params, rows)
+}
+
+// HistoryWindow follows the server's opaque backwards cursor. A single stored
+// position can produce several entries on opposite sides of a page boundary.
+func (c *ChatClient) HistoryWindow(ctx context.Context, older string, rows int) (*HistoryPage, error) {
+	var params protocol.GetHistoryParams
+	if older != "" {
+		params.Next = &older
+	}
+	return c.historyPage(ctx, params, rows)
+}
+
+func (c *ChatClient) historyPage(ctx context.Context, params protocol.GetHistoryParams, rows int) (*HistoryPage, error) {
+	params.Limit = new(int64(min(200, max(1, rows))))
 	wire, err := readHistory(ctx, c.conn, c.agentID, params)
 	if err != nil {
 		return nil, err
 	}
-	page := &HistoryPage{More: wire.Older != nil}
+	page := &HistoryPage{More: wire.Older != nil, Older: value(wire.Older)}
 	if len(wire.Items) > 0 {
 		page.Before = wire.Items[0].Position
 	}
@@ -140,6 +156,9 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 		return StreamEvent{}, fieldError("history entry")
 	}
 	event := StreamEvent{EntryID: wire.ID, Position: wire.Position, TurnType: value(wire.TurnType), Timestamp: timestampMilliseconds(value(wire.CreatedAt)), TurnID: value(wire.TurnID), OperationID: value(wire.InputID)}
+	if wire.Kind == "assistant" {
+		event.Speaker = "albedo"
+	}
 	var text strings.Builder
 	for _, part := range entry.parts {
 		switch part.Kind {
@@ -162,6 +181,10 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 			case "origin":
 				if err := json.Unmarshal(part.Value, &event.Origin); err != nil {
 					return StreamEvent{}, fieldError("history origin")
+				}
+			case "speaker":
+				if err := json.Unmarshal(part.Value, &event.Speaker); err != nil {
+					return StreamEvent{}, fieldError("history speaker")
 				}
 			case "skill":
 				var load SkillLoad

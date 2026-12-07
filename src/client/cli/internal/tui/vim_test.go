@@ -160,7 +160,7 @@ func TestVimFooter(t *testing.T) {
 				if !normal {
 					style = chrome.DefaultStyles.Success
 				}
-				got := m.renderFooter()
+				got := m.footerLine(chrome.FooterLine)
 				footer := ansi.Strip(got)
 				if width >= 40 && !strings.Contains(got, style.Bold(true).Render(m.vimMode())) {
 					t.Fatalf("themed %v width %d: footer lacks the styled mode label: %q", themed, width, footer)
@@ -184,12 +184,13 @@ func TestVimFooter(t *testing.T) {
 	m.History.Append(HistoryEntry{Kind: EntryShell})
 	for _, normal := range []bool{false, true} {
 		m.vim.normal = normal
-		footer := ansi.Strip(m.renderFooter())
+		footer := ansi.Strip(m.footerLine(chrome.FooterLine))
 		if !strings.Contains(footer, m.vimMode()) || ansi.StringWidth(footer) > m.chatWidth() {
 			t.Fatalf("shell footer: %q", footer)
 		}
 	}
-	// Expanded usage keeps the mode ahead of the shortcut hints.
+	// Expanded usage keeps the mode ahead of the shortcut hints and the
+	// context stat.
 	prompt, cached, window := 396000, 392000, 1000000
 	usage := newTestChatModel(t, &daemon.Session{ID: "s"})
 	usage.SetSize(120, 24)
@@ -197,8 +198,8 @@ func TestVimFooter(t *testing.T) {
 	usage.Model = "test"
 	usage.window = &window
 	usage.windowModel = &usage.Model
-	footer := ansi.Strip(usage.renderFooter())
-	a, b, c := strings.Index(footer, "NORMAL"), strings.Index(footer, "sessions"), strings.Index(footer, "type")
+	footer := ansi.Strip(usage.footerLine(chrome.FooterLine))
+	a, b, c := strings.Index(footer, "NORMAL"), strings.Index(footer, "type"), strings.Index(footer, "392k/396k")
 	if !(a >= 0 && a < b && b < c) {
 		t.Fatalf("expanded usage footer: %q", footer)
 	}

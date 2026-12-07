@@ -65,7 +65,8 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 	}
 	for name, server := range wire.MCP.Definitions {
 		enabled := server.Enabled
-		result.MCP[name] = config.MCPServer{Enabled: &enabled, Type: server.Transport, URL: value(server.URL), Command: value(server.Command), Args: server.Arguments, CWD: value(server.Cwd), BearerTokenEnvVar: value(server.BearerTokenEnvVar), Env: sourceValues(server.Environment), Headers: sourceValues(server.Headers), EnabledTools: server.EnabledTools, DisabledTools: server.DisabledTools, StartupTimeoutMs: int(server.StartupTimeoutMs), CallTimeoutMs: int(server.CallTimeoutMs)}
+		oauth := server.Oauth
+		result.MCP[name] = config.MCPServer{Enabled: &enabled, OAuth: &oauth, Type: server.Transport, Socket: value(server.Socket), Channel: server.Channel, URL: value(server.URL), Command: value(server.Command), Args: server.Arguments, CWD: value(server.Cwd), BearerTokenEnvVar: value(server.BearerTokenEnvVar), Env: sourceValues(server.Environment), Headers: sourceValues(server.Headers), EnabledTools: server.EnabledTools, DisabledTools: server.DisabledTools, StartupTimeoutMs: int(server.StartupTimeoutMs), CallTimeoutMs: int(server.CallTimeoutMs)}
 		result.Credentials.MCP[name] = MCPSecretNames{BearerToken: server.SecretPresence.BearerToken, Headers: server.SecretPresence.Headers, Env: server.SecretPresence.Environment, Auth: mcpAuth(server.Auth)}
 	}
 	result.Capabilities = config.CapabilityPrefs{Global: map[string]map[string]bool{"mcp": {}}, Sessions: map[string]map[string]map[string]bool{}}
@@ -284,7 +285,7 @@ func SaveMCP(ctx context.Context, conn *Connection, session string, request MCPU
 		}
 		definition = &protocol.MCPDefinitionPatch{
 			Enabled: protocol.SetPatch(server.Enabled == nil || *server.Enabled), Transport: protocol.SetPatch(server.Type),
-			Command: nullablePatch(optionalText(server.Command)), Arguments: protocol.SetPatch(nonNil(server.Args)),
+			Socket: nullablePatch(optionalText(server.Socket)), Channel: protocol.SetPatch(server.Channel), Command: nullablePatch(optionalText(server.Command)), Arguments: protocol.SetPatch(nonNil(server.Args)),
 			Cwd: nullablePatch(optionalText(server.CWD)), URL: nullablePatch(optionalText(server.URL)),
 			Environment: protocol.SetNullablePatch(mcpValueSources(server.Env)), Headers: protocol.SetNullablePatch(mcpValueSources(server.Headers)),
 			BearerTokenEnvVar: nullablePatch(optionalText(server.BearerTokenEnvVar)),
@@ -456,13 +457,14 @@ func RecordOpen(ctx context.Context, conn *Connection, session string) (UIPrefer
 	return UIPreferences{Opens: map[string]int{session: int(visit.Opens)}}, err
 }
 
-// SettingKind is how a declared setting's value reads: a whole number, text
-// of at most SettingTextLimit bytes, a limit, which is a whole number or
-// SettingNoLimit, a map of names to text, or choices, a map of rows to
-// options.
+// SettingKind is how a declared setting's value reads: a boolean, a whole
+// number, text of at most SettingTextLimit bytes, a limit, which is a whole
+// number or SettingNoLimit, a map of names to text, or choices, a map of rows
+// to options.
 type SettingKind string
 
 const (
+	SettingBoolean SettingKind = "boolean"
 	SettingInteger SettingKind = "integer"
 	SettingText    SettingKind = "text"
 	SettingLimit   SettingKind = "limit"
@@ -492,22 +494,27 @@ const (
 	SettingTools            SettingCategory = "tools"
 )
 
-// SettingValue is a declared setting's value as its kind reads it: a whole
-// number, text or a map, only one of them. Nothing set means nothing is
+// SettingValue is a declared setting's value as its kind reads it: a boolean,
+// whole number, text or a map, only one of them. Nothing set means nothing is
 // saved, so the setting's default applies.
 type SettingValue struct {
-	Number *int64
-	Text   *string
-	Map    map[string]string
+	Boolean *bool
+	Number  *int64
+	Text    *string
+	Map     map[string]string
 }
 
 // Set reports whether a value is there.
-func (v SettingValue) Set() bool { return v.Number != nil || v.Text != nil || v.Map != nil }
+func (v SettingValue) Set() bool {
+	return v.Boolean != nil || v.Number != nil || v.Text != nil || v.Map != nil
+}
 
 // String renders the value, a map as name=value pairs by name, or "" when
 // nothing is set.
 func (v SettingValue) String() string {
 	switch {
+	case v.Boolean != nil:
+		return strconv.FormatBool(*v.Boolean)
 	case v.Number != nil:
 		return strconv.FormatInt(*v.Number, 10)
 	case v.Text != nil:
@@ -610,7 +617,7 @@ func declaredSettings(wire protocol.DeclaredSettings) ([]ExtensionSettingsSectio
 		fields := make([]ExtensionSetting, 0, len(section.Fields))
 		for _, field := range section.Fields {
 			kind := SettingKind(field.Kind)
-			if kind != SettingInteger && kind != SettingText && kind != SettingLimit && kind != SettingMap && kind != SettingChoices && kind != SettingInfo {
+			if kind != SettingBoolean && kind != SettingInteger && kind != SettingText && kind != SettingLimit && kind != SettingMap && kind != SettingChoices && kind != SettingInfo {
 				return nil, fmtField(field.Key, fieldError("kind"))
 			}
 			declared, err := declaredValue(kind, field.Default)
@@ -633,6 +640,13 @@ func declaredSettings(wire protocol.DeclaredSettings) ([]ExtensionSettingsSectio
 func declaredValue(kind SettingKind, raw json.RawMessage) (SettingValue, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return SettingValue{}, nil
+	}
+	if kind == SettingBoolean {
+		var boolean bool
+		if err := json.Unmarshal(raw, &boolean); err != nil {
+			return SettingValue{}, err
+		}
+		return SettingValue{Boolean: &boolean}, nil
 	}
 	if kind == SettingMap || kind == SettingChoices {
 		var pairs map[string]string

@@ -90,7 +90,8 @@ fn scenario(label: String, rows: List(#(Int, Int, Int, Int))) -> Nil {
       Error(error) -> "Error " <> error
     },
   )
-  store.close(ledger)
+  let _ = store.close(ledger)
+  Nil
 }
 
 

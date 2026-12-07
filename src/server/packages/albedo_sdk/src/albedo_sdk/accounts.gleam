@@ -2,6 +2,7 @@
 //// `order` is pure. `arrange` captures time and session affinity around it.
 
 import albedo_clock
+import albedo_file
 import albedo_process/registry.{type Registry}
 import albedo_sdk/credential_store
 import albedo_sdk/settings_store
@@ -359,7 +360,7 @@ pub fn mark_exact(
   meter: Option(String),
 ) -> Result(List(Dynamic), String) {
   settings_store.lock(
-    dirname(path),
+    albedo_file.dirname(path),
     fn() {
       case credential_store.accounts(path) {
         Error(_) -> Error("stored credentials are unreadable")
@@ -375,30 +376,37 @@ pub fn mark_exact(
           }
           let now = albedo_clock.system_ms()
           let hits =
-            list.map(values, fn(value) {
+            list.try_map(values, fn(value) {
               case is_object(value) && hit(value) {
-                True -> #(update_mark(value, until, meter, now), True)
-                False -> #(value, False)
+                True ->
+                  update_mark(value, until, meter, now)
+                  |> result.map(fn(updated) { #(updated, True) })
+                False -> Ok(#(value, False))
               }
             })
-          let updated = list.map(hits, fn(entry) { entry.0 })
-          case list.any(hits, fn(entry) { entry.1 }) {
-            False -> Error("Account is unavailable or changed")
-            True -> {
-              let kept = case single, updated {
-                True, [one, ..] -> one
-                _, _ -> settings_store.to_dynamic(updated)
-              }
-              case
-                updated == values
-                || credential_store.put_accounts(
-                  path,
-                  dict.insert(data, key, kept),
-                )
-                == Ok(Nil)
-              {
-                True -> Ok(list.filter(updated, is_object))
-                False -> Error("could not record the account limit")
+          case hits {
+            Error(error) -> Error(error)
+            Ok(hits) -> {
+              let updated = list.map(hits, fn(entry) { entry.0 })
+              case list.any(hits, fn(entry) { entry.1 }) {
+                False -> Error("Account is unavailable or changed")
+                True -> {
+                  let kept = case single, updated {
+                    True, [one, ..] -> one
+                    _, _ -> settings_store.to_dynamic(updated)
+                  }
+                  case
+                    updated == values
+                    || credential_store.put_accounts(
+                      path,
+                      dict.insert(data, key, kept),
+                    )
+                    == Ok(Nil)
+                  {
+                    True -> Ok(list.filter(updated, is_object))
+                    False -> Error("could not record the account limit")
+                  }
+                }
               }
             }
           }
@@ -423,19 +431,25 @@ fn update_mark(
   until: Int,
   meter: Option(String),
   now: Int,
-) -> Dynamic {
-  let assert Ok(fields) =
+) -> Result(Dynamic, String) {
+  let invalid = "credential limit state is invalid"
+  use fields <- result.try(
     decode.run(value, decode.dict(decode.string, decode.dynamic))
+    |> result.replace_error(invalid),
+  )
   case meter {
     None ->
-      dict.insert(fields, "limitedUntil", settings_store.to_dynamic(until))
-      |> settings_store.to_dynamic
+      Ok(
+        dict.insert(fields, "limitedUntil", settings_store.to_dynamic(until))
+        |> settings_store.to_dynamic,
+      )
     Some(meter) -> {
-      let assert Ok(marks) = case dict.get(fields, "limitedMeters") {
+      use marks <- result.try(case dict.get(fields, "limitedMeters") {
         Error(_) -> Ok(dict.new())
         Ok(marks) ->
           decode.run(marks, decode.dict(decode.string, decode.dynamic))
-      }
+          |> result.replace_error(invalid)
+      })
       let live =
         dict.filter(marks, fn(_, mark) {
           case decode.run(mark, decode.int) {
@@ -444,8 +458,10 @@ fn update_mark(
           }
         })
         |> dict.insert(meter, settings_store.to_dynamic(until))
-      dict.insert(fields, "limitedMeters", settings_store.to_dynamic(live))
-      |> settings_store.to_dynamic
+      Ok(
+        dict.insert(fields, "limitedMeters", settings_store.to_dynamic(live))
+        |> settings_store.to_dynamic,
+      )
     }
   }
 }
@@ -543,6 +559,3 @@ fn select_delete(
   table: Atom,
   spec: List(#(#(Atom, Atom), List(#(Atom, Atom, Int)), List(Bool))),
 ) -> Int
-
-@external(erlang, "filename", "dirname")
-fn dirname(path: String) -> String

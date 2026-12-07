@@ -40,7 +40,8 @@ fn discovery_timeout() -> Nil {
   let assert Ok(Nil) = process.receive(polls, 5000)
   stop(started.pid)
   process.kill(blocked)
-  store.close(db)
+  let _ = store.close(db)
+  Nil
 }
 
 fn await_down(pid: process.Pid, timeout: Int) -> Nil {

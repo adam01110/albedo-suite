@@ -17,6 +17,7 @@
 import albedo/accounts/quota
 import albedo/accounts/quota_schedule
 import albedo/storage/core_store
+import albedo_clock
 import albedo_ext_zed/quota as zed_quota
 import albedo_protect
 import albedo_sdk/store
@@ -845,7 +846,8 @@ fn epoch_millis(stamp: Stamp) -> Int {
 }
 
 fn rfc3339(stamp: Stamp) -> Nil {
-  assert quota.parse_rfc3339(stamp_text(stamp)) == Ok(epoch_millis(stamp))
+  assert albedo_clock.parse_rfc3339(stamp_text(stamp))
+    == Ok(epoch_millis(stamp))
   proptest.bump("stamp")
 }
 

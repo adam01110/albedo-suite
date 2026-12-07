@@ -39,6 +39,8 @@ const (
 	AppStateFolderPicker     = terminalclient.Folders
 	AppStateQuota            = terminalclient.Quota
 	AppStateUsage            = terminalclient.Usage
+	AppStatePersonaPicker    = terminalclient.PersonaPicker
+	AppStatePersonasPage     = terminalclient.PersonasPage
 )
 
 type pendingSessionIntents struct {
@@ -89,18 +91,32 @@ type Workspace struct {
 	PageView         PageViewModel
 	Login            LoginModel
 	Agents           agents.Model
-	SessionPicker    SessionViewer
+	PersonaPicker    PickerModel
+	PersonasPage     PersonasPageModel
 	// listedFilter is the filter the last listing was asked under.
 	listedFilter   daemon.SessionFilter
 	Chat           ChatModel
+	SessionPicker  SessionViewer
 	Width          int
 	Height         int
 	State          AppState
 	settingsReturn AppState
 	// folderReturn is the screen the folder picker goes back to.
 	folderReturn AppState
-	titleMode    titleMode
-	SettingsGen  int
+
+	personaWorkspace   string
+	personaReturnState AppState
+	personaLoading     bool
+	personaChanging    bool
+	personaForSession  bool
+	personaDefaults    bool
+	personaGen         int
+	personaSession     daemon.Session
+	personaError       string
+	personasPageReturn AppState
+
+	titleMode   titleMode
+	SettingsGen int
 	// SessionGen invalidates earlier session-list and session-creation replies.
 	SessionGen      int
 	SessionFactsGen int
@@ -110,6 +126,7 @@ type Workspace struct {
 	ProfileGen      int
 	UISaving        bool
 	StandaloneLogin bool
+	UserQuit        bool // The outer TUI was explicitly closed by the user.
 	// Graphemes says the terminal measures grapheme clusters; see ChatModel.
 	Graphemes bool
 	// nested marks the model of an attached view, whose quitting returns to
@@ -166,9 +183,8 @@ func NewWorkspace(conn *daemon.Connection, bootstrap Bootstrap, initialSession *
 
 	// Seed the shared owner before constructing a screen that reads preferences.
 	m.SessionPicker = NewSessionViewer(workspace)
-	m.SessionPicker.Fetch = func(id string) tea.Cmd {
-		current, _ := m.session(id)
-		return sessionPreviewCmd(conn, id, current.ETag)
+	m.SessionPicker.Fetch = func(id, older string) (*daemon.HistoryPage, error) {
+		return daemon.NewChatClient(conn, id).HistoryWindow(context.Background(), older, 16)
 	}
 	baseFilter := prefs.sessionFilter()
 	m.SessionPicker.Filter = baseFilter.Chips(daemon.SessionFilter{})
@@ -427,8 +443,7 @@ func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
 
 	case FolderNewSessionMsg:
 		m.FolderPicker.Close()
-		m.SessionGen++
-		return true, m.createSessionCmd(m.SessionGen, msg.Workspace)
+		return true, m.newSessionCmdFor(msg.Workspace)
 
 	case agents.DoneMsg:
 		m.Agents.Close()
@@ -453,6 +468,11 @@ func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
 		QuotaCancelMsg, UsageCancelMsg:
 		if !m.restoreSettings() {
 			m.State = AppStateChat
+		}
+		return true, nil
+	case PersonasPageDoneMsg:
+		if m.State == AppStatePersonasPage && msg.Gen == m.PersonasPage.Generation {
+			m.State = m.personasPageReturn
 		}
 		return true, nil
 	case ConfigPageDoneMsg:
@@ -527,6 +547,14 @@ func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
 		if m.ActiveSession == nil || msg.SessionID != m.ActiveSession.ID || msg.Generation != m.Chat.Generation {
 			return true, nil
 		}
+		if m.State == AppStatePersonasPage {
+			if !slices.ContainsFunc(m.Sessions, func(session daemon.Session) bool { return session.ID == msg.Session.ID }) {
+				m.Sessions = append(m.Sessions, msg.Session)
+			}
+			m.updateSessionPickerItems()
+			m.AddNotice("The side-question session is ready in /sessions.")
+			return true, nil
+		}
 		return true, m.openSession(msg.Session)
 
 	case ChatOpenContextInspectorMsg:
@@ -585,6 +613,82 @@ func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
 		}
 		return true, tea.Batch(cleanup, m.loadProfilesCmd(msg.Name, m.ProfileGen))
 
+	case personasLoadedMsg:
+		if m.State != AppStatePersonaPicker || !m.personaLoading || msg.ForSession != m.personaForSession || msg.Gen != m.personaPickerGen() {
+			return true, nil
+		}
+		m.personaLoading = false
+		if msg.Err != nil {
+			if m.personaForSession {
+				m.personaForSession = false
+				m.State = AppStateChat
+				m.Chat.AddError("Could not load personas: " + msg.Err.Error())
+			} else {
+				m.State = AppStateSessionPicker
+				m.Notices.AddError("Could not load personas: " + msg.Err.Error())
+			}
+			return true, nil
+		}
+		if len(msg.Personas) == 0 && !m.personaForSession {
+			m.State = m.personaReturnState
+			return true, m.createSessionCmd(m.SessionGen, m.personaWorkspace, "")
+		}
+		items := []PickerItem{{ID: "", Label: "No persona", Detail: "Use the standard instructions"}}
+		for _, p := range msg.Personas {
+			detail := p.Description
+			if p.Model != nil {
+				detail += " · " + *p.Model
+			}
+			items = append(items, PickerItem{ID: p.ID, Label: p.Name, Detail: detail})
+		}
+		title := "Choose a persona for the new session"
+		if m.personaForSession {
+			title = "Choose a persona for this session"
+			for i, persona := range msg.Personas {
+				if m.personaSession.HasPromptSource(persona) {
+					items[i+1].Detail += " · current"
+				}
+			}
+		}
+		m.PersonaPicker = NewPickerModel(title, items, true, "")
+		m.PersonaPicker.SetSize(m.Width, m.Height)
+		return true, m.PersonaPicker.Init()
+
+	case personaSelectedMsg:
+		if m.State != AppStatePersonaPicker || m.personaLoading || m.personaChanging || msg.ForSession != m.personaForSession || msg.Gen != m.personaPickerGen() {
+			return true, nil
+		}
+		if m.personaForSession {
+			if m.ActiveSession == nil || m.ActiveSession.ID != m.personaSession.ID {
+				return true, nil
+			}
+			m.personaChanging = true
+			m.personaError = ""
+			// Invalidate choices queued before the mutation, even if it fails.
+			m.personaGen++
+			gen, conn, session, defaults := m.personaGen, m.Conn, m.personaSession, m.personaDefaults && msg.ID != ""
+			return true, func() tea.Msg {
+				updated, err := daemon.SelectSessionPersona(context.Background(), conn, session, msg.ID, defaults)
+				return sessionPersonaUpdatedMsg{Session: updated, Err: err, Gen: gen, SessionID: session.ID}
+			}
+		}
+		m.State = m.personaReturnState
+		m.SessionGen++
+		return true, m.createSessionCmd(m.SessionGen, m.personaWorkspace, msg.ID)
+
+	case sessionPersonaUpdatedMsg:
+		if m.State != AppStatePersonaPicker || !m.personaForSession || !m.personaChanging || msg.Gen != m.personaGen ||
+			m.ActiveSession == nil || msg.SessionID != m.ActiveSession.ID {
+			return true, nil
+		}
+		m.personaChanging = false
+		if msg.Err != nil {
+			m.personaError = "Could not change persona: " + msg.Err.Error()
+			return true, m.refusedConfigurationCmd(msg.Err)
+		}
+		m.personaForSession = false
+		return true, m.setChatSession(msg.Session, false)
+
 	case PickerSelectMsg:
 		if m.State == AppStateSessionPicker {
 			switch msg.ID {
@@ -610,6 +714,20 @@ func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
 		}
 
 	case PickerCancelMsg:
+		if m.State == AppStatePersonaPicker {
+			if m.personaChanging {
+				return true, nil
+			}
+			if m.personaForSession {
+				m.personaForSession = false
+				m.personaGen++
+			} else {
+				m.SessionGen++
+			}
+			m.State = m.personaReturnState
+			m.personaLoading = false
+			return true, nil
+		}
 		if m.State == AppStateSessionPicker {
 			if m.SessionPicker.ArchiveView {
 				m.SessionPicker.CloseArchive()
@@ -624,6 +742,48 @@ func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
 	}
 
 	return false, nil
+}
+
+func (m *Workspace) personaPickerGen() int {
+	if m.personaForSession {
+		return m.personaGen
+	}
+	return m.SessionGen
+}
+
+func (m *Workspace) personaPickerInput(msg tea.Msg) tea.Cmd {
+	if m.personaChanging {
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
+			return tea.Quit
+		}
+		return nil
+	}
+	if m.personaLoading {
+		if key, ok := msg.(tea.KeyPressMsg); ok {
+			switch key.String() {
+			case "esc", "ctrl+c", "ctrl+d":
+				return func() tea.Msg { return PickerCancelMsg{} }
+			}
+		}
+		return nil
+	}
+	if key, ok := msg.(tea.KeyPressMsg); ok && m.personaForSession && key.String() == "ctrl+o" {
+		m.personaDefaults = !m.personaDefaults
+		return nil
+	}
+	next, cmd := m.PersonaPicker.Update(msg)
+	m.PersonaPicker = next
+	if cmd == nil {
+		return nil
+	}
+	gen, forSession := m.personaPickerGen(), m.personaForSession
+	return func() tea.Msg {
+		result := cmd()
+		if choice, ok := result.(PickerSelectMsg); ok {
+			return personaSelectedMsg{ID: choice.ID, Gen: gen, ForSession: forSession}
+		}
+		return result
+	}
 }
 
 func (m *Workspace) chatInput(msg tea.Msg) tea.Cmd {
@@ -653,7 +813,7 @@ func (m *Workspace) chatInput(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 func (m *Workspace) mount() {
-	chat := terminalclient.Screen{Input: m.chatInput, Draw: m.Chat.View, Resize: func(w, h int) {
+	chat := terminalclient.Screen{Keys: func(w int, r chrome.FooterRenderer) string { return m.Chat.Keys(w, r) }, Input: m.chatInput, Draw: m.Chat.ViewWithFooter, Resize: func(w, h int) {
 		if m.ActiveSession != nil && m.Chat.History != nil {
 			m.Chat.SetSize(w, h)
 		}
@@ -669,9 +829,14 @@ func (m *Workspace) mount() {
 		return cmd
 	}
 	sessions.Page = nil
-	sessions.Draw = func() string {
-		base := m.sessionsPage().Render(m.Width, m.Height, pageTheme())
+	sessions.Draw = func(render chrome.FooterRenderer) string {
+		base := m.sessionsPageWithFooter(render).Render(m.Width, m.Height, pageTheme())
 		return m.SessionPicker.filterOverlay(base)
+	}
+	folders := terminalclient.BindPage(&m.FolderPicker)
+	folders.Page = nil
+	folders.Draw = func(render chrome.FooterRenderer) string {
+		return m.FolderPicker.PageWithFooter(render).Render(m.Width, m.Height, pageTheme())
 	}
 	m.Client = terminalclient.New(m, [terminalclient.RouteCount]terminalclient.Screen{
 		terminalclient.Chat:         chat,
@@ -688,7 +853,8 @@ func (m *Workspace) mount() {
 		terminalclient.Config:       terminalclient.BindPage(&m.ConfigPage),
 		terminalclient.Settings:     terminalclient.BindPage(&m.Settings),
 		terminalclient.Agents: {
-			Draw:   func() string { return m.Agents.View() },
+			Keys:   func(w int, r chrome.FooterRenderer) string { return m.Agents.Keys(w, r) },
+			Draw:   func(r chrome.FooterRenderer) string { return m.Agents.ViewWithFooter(r) },
 			Resize: m.Agents.SetSize,
 			Input: func(msg tea.Msg) tea.Cmd {
 				next, cmd := m.Agents.Update(msg)
@@ -696,8 +862,15 @@ func (m *Workspace) mount() {
 				return cmd
 			},
 		},
-		terminalclient.Folders: terminalclient.BindPage(&m.FolderPicker),
-		terminalclient.Quota:   terminalclient.BindPage(&m.Quota),
-		terminalclient.Usage:   terminalclient.BindPage(&m.Usage),
+		terminalclient.Folders:      folders,
+		terminalclient.Quota:        terminalclient.BindPage(&m.Quota),
+		terminalclient.Usage:        terminalclient.BindPage(&m.Usage),
+		terminalclient.PersonasPage: terminalclient.BindPage(&m.PersonasPage),
+		terminalclient.PersonaPicker: {
+			Keys:   m.personaPickerKeys,
+			Draw:   m.personaPickerView,
+			Input:  m.personaPickerInput,
+			Resize: m.PersonaPicker.SetSize,
+		},
 	}, pageTheme)
 }

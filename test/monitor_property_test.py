@@ -746,8 +746,9 @@ class SnapshotPropertyTests(SnapshotHarness):
         for row in snapshot["sessions"]:
             self.assertEqual(set(row), SESSION_KEYS)
             assert_code(row["phase"])
+        # These accounts come from the daemon's inventory, which names each.
         for account in snapshot["accounts"]:
-            self.assertEqual(set(account), ACCOUNT_KEYS)
+            self.assertEqual(set(account), INVENTORY_ACCOUNT_KEYS)
         self.assertNotIn(SECRET, json.dumps(snapshot))
 
     @SETTINGS

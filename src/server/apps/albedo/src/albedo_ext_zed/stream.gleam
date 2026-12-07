@@ -6,7 +6,7 @@ import albedo_model_stream.{type Reducer}
 import albedo_model_stream/http as stream_http
 import albedo_openai as openai_api
 import albedo_openai/chat
-import albedo_openai/opencode as portable
+import albedo_opencode as portable
 import albedo_sdk/network_context
 import albedo_sse as sse
 import gleam/list

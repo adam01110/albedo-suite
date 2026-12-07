@@ -4,6 +4,9 @@ import (
 	"albedo/cli/internal/daemon"
 	"cmp"
 	"context"
+	"image"
+	"slices"
+
 	"strings"
 	"time"
 
@@ -164,19 +167,22 @@ type FolderPicker struct {
 	probes map[string]daemon.HostStatus
 	warmed map[string]bool
 	// Session failures survive query edits; a reopened picker rejects the old load.
-	sessionsError      string
-	section            string
-	listed             string
-	notice             string
-	hosts              []daemon.KnownHost
-	sessions           []daemon.Session
-	zoxide             map[string][]string
-	rows               []folderRow
-	input              textinput.Model
-	sessionsGeneration int64
-	Width, Height      int
-	cursor             int
-	sessionCursor      int
+	listHits                 map[int]int
+	sessionHits              map[int]string
+	sessionsError            string
+	section                  string
+	listed                   string
+	notice                   string
+	hosts                    []daemon.KnownHost
+	sessions                 []daemon.Session
+	zoxide                   map[string][]string
+	rows                     []folderRow
+	input                    textinput.Model
+	listBounds, detailBounds image.Rectangle
+	sessionsGeneration       int64
+	Width, Height            int
+	cursor                   int
+	sessionCursor            int
 	// frame animates the face beside a host still connecting; ticking is
 	// whether its next tick is already on its way.
 	frame           int
@@ -269,6 +275,54 @@ func (m FolderPicker) Update(msg tea.Msg) (FolderPicker, tea.Cmd) {
 		if msg.Query == m.input.Value() {
 			m.rebuild()
 		}
+	case tea.MouseClickMsg:
+		if msg.Button != tea.MouseLeft || m.moving {
+			return m, nil
+		}
+		pt := image.Pt(msg.X, msg.Y)
+		switch {
+		case pt.In(m.listBounds):
+			if i, ok := m.listHits[pt.Y-m.listBounds.Min.Y]; ok && i < len(m.rows) {
+				m.inSessions = false
+				m.cursor = i
+				return m, m.follow()
+			}
+		case pt.In(m.detailBounds):
+			id := m.sessionHits[pt.Y-m.detailBounds.Min.Y]
+			row, _ := m.highlighted()
+			if i := slices.IndexFunc(m.sessionsFor(row), func(s daemon.Session) bool { return s.ID == id && id != "" }); i >= 0 {
+				m.inSessions, m.sessionCursor = true, i
+			}
+		}
+		return m, nil
+	case tea.MouseWheelMsg:
+		d := 1
+		if msg.Button == tea.MouseWheelUp {
+			d = -1
+		} else if msg.Button != tea.MouseWheelDown {
+			return m, nil
+		}
+		if m.moving {
+			return m, nil
+		}
+		if image.Pt(msg.X, msg.Y).In(m.detailBounds) {
+			row, _ := m.highlighted()
+			if n := len(m.sessionsFor(row)); n > 0 {
+				if !m.inSessions {
+					m.sessionCursor = 0
+				} else {
+					m.sessionCursor = min(n-1, max(0, m.sessionCursor+d))
+				}
+				m.inSessions = true
+			}
+			return m, nil
+		}
+		m.inSessions = false
+		key := tea.KeyDown
+		if d < 0 {
+			key = tea.KeyUp
+		}
+		return m.Update(tea.KeyPressMsg{Code: key})
 	case folderSessionsMsg:
 		if msg.Gen != m.sessionsGeneration {
 			return m, nil

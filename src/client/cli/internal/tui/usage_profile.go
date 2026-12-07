@@ -610,20 +610,11 @@ func (m UsageModel) tabsText() string {
 }
 
 // profileView is the profile tab in the frame every list screen shares.
-func (m UsageModel) profileView(title string) terminalui.Page {
-	width := max(1, m.Width)
-	hints := []chrome.Hint{{Key: "tab", Does: "days"}, {Key: "hjkl", Does: "move"}, {Key: "d/w/c", Does: "view"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
-	status, urgent := "", false
-	switch {
-	case m.Loading || m.profile.loading:
-		status = chrome.DefaultStyles.Faint.Render("loading…")
-	case m.Error != "":
-		status, urgent = chrome.DefaultStyles.Error.Render(m.Error), true
-	}
+func (m UsageModel) profileView(render chrome.FooterRenderer, title string) terminalui.Page {
 	return terminalui.Page{
 		Title:  title,
 		Meta:   chrome.DefaultStyles.Faint.Render(m.stale()),
-		Footer: chrome.FooterLine(width, hints, status, urgent),
+		Footer: m.profileFooter(render, max(1, m.Width)),
 		List: func(w, h int) []string {
 			if lines := m.profile.profileLines(w, h); len(lines) > 0 {
 				return lines
@@ -638,6 +629,19 @@ func (m UsageModel) profileView(title string) terminalui.Page {
 			return inset([]string{chrome.DefaultStyles.Faint.Render(empty)})
 		},
 	}
+}
+
+// profileFooter is the profile tab's keys with its load state beside them.
+func (m UsageModel) profileFooter(render chrome.FooterRenderer, width int) string {
+	hints := []chrome.Hint{{Key: "tab", Does: "days"}, {Key: "hjkl", Does: "move"}, {Key: "d/w/c", Does: "view"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
+	status, urgent := "", false
+	switch {
+	case m.Loading || m.profile.loading:
+		status = chrome.DefaultStyles.Faint.Render("loading…")
+	case m.Error != "":
+		status, urgent = chrome.DefaultStyles.Error.Render(m.Error), true
+	}
+	return render(width, hints, status, urgent)
 }
 
 // usageYearMsg is the profile's year, read under the screen's generation.

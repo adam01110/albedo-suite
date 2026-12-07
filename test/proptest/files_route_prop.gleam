@@ -46,7 +46,7 @@ fn files_route() -> routes.Handle {
   let found =
     list.flat_map(plugins, fn(plugin) {
       case plugin {
-        extension.ToolPlugin(_, _, _, declared) -> declared
+        extension.ToolPlugin(_, _, _, _, declared) -> declared
         _ -> []
       }
     })

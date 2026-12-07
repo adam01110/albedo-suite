@@ -6,23 +6,34 @@
 //// See README.md for snapshot transfer, receipts, and recovery.
 
 import albedo_bytes/digest
+import albedo_bytes/ids
+import albedo_bytes/scalars
 import albedo_bytes/term_codec
+import albedo_clock
 import albedo_file
 import albedo_file/info as file_info
 import albedo_sdk/settings
 import gleam/bit_array
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/int
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/result
 import gleam/set
 import gleam/string
 
 const max_file = 1_048_576
+
+/// Bytes one `.imports` receipt may hold: a pending receipt carries the file
+/// before and after its import, each at most `max_file`, and the rest is room
+/// for its sources, 80 bytes each.
+const max_receipt = 3_145_728
+
+const receipt_too_large = "memory import receipt exceeds 3 MiB"
 
 /// Characters of the topic index a session opens with, across workspaces.
 const index_budget = 1600
@@ -68,12 +79,201 @@ pub type Receipt {
   )
 }
 
+/// Hashed directories live under `memories/.v2`. A legacy slug holds only
+/// ASCII letters, digits, and `-`, so no legacy directory is `.v2` or inside
+/// it, and no workspace's legacy directory is another's hashed one. No slug
+/// starts with `.`, so the legacy lock keys `holding_legacy` names under
+/// `.v2` are never a hashed directory's.
+fn hashed_root(workspace: String) -> String {
+  join([settings.home(), "memories", ".v2", slug(workspace)])
+}
+
+/// The directory `workspace` writes to, for tests that look at its files.
+@internal
+pub fn directory(workspace: String) -> String {
+  hashed_root(workspace)
+}
+
+fn legacy_root(workspace: String) -> String {
+  join([settings.home(), "memories", legacy_slug(workspace)])
+}
+
 fn root(workspace: String) -> String {
-  join([settings.home(), "memories", slug(workspace)])
+  hashed_root(workspace)
+}
+
+/// Runs `run` on the directory reads of `workspace` use, under its workspace
+/// lock: the hashed directory, or the legacy one while the hashed one is
+/// missing. Workspaces whose legacy slugs collide share that legacy
+/// directory, so `run` then also holds the legacy directory's lock, which
+/// orders its import recovery against another workspace's adoption copy.
+/// Locks are taken hashed first, then legacy, and never the other way.
+///
+/// A legacy directory whose `journal` or `.transfers` is a link is refused,
+/// as adoption refuses it: through a link to another memory directory's
+/// journal, recovery here would finish that directory's imports under this
+/// directory's lock, racing its own adoption copy.
+fn reading(
+  workspace: String,
+  run: fn(String) -> Result(a, String),
+) -> Result(a, String) {
+  let hashed = hashed_root(workspace)
+  with_lock(hashed, fn() {
+    case info(hashed) {
+      Missing ->
+        case legacy_directory(workspace) {
+          Ok(Some(legacy)) ->
+            holding_legacy(legacy, fn() {
+              use _ <- result.try(legacy_subdirectory(legacy, "journal"))
+              use _ <- result.try(legacy_subdirectory(legacy, ".transfers"))
+              run(legacy)
+            })
+          Ok(None) -> run(hashed)
+          Error(reason) -> Error(reason)
+        }
+      Found(..) | InfoFailed(_) -> run(hashed)
+    }
+  })
+}
+
+/// Runs `run` holding the lock of the legacy directory `legacy`, keyed by
+/// what it is rather than how it is spelled: two slugs can name one legacy
+/// directory, such as `Foo_Bar` and `foo-bar` on a case-insensitive file
+/// system or a link to it, and both must wait for the same lock. The
+/// directory is looked at again once the lock is held, and a directory
+/// replaced while this waited is refused rather than used under another
+/// directory's lock.
+@internal
+pub fn holding_legacy(
+  legacy: String,
+  run: fn() -> Result(a, String),
+) -> Result(a, String) {
+  holding_legacy_racing(legacy, fn() { Nil }, run)
+}
+
+/// `holding_legacy` with `before_lock` run between reading the directory's
+/// identity and taking its lock, so a test can replace it in that window.
+@internal
+pub fn holding_legacy_racing(
+  legacy: String,
+  before_lock: fn() -> Nil,
+  run: fn() -> Result(a, String),
+) -> Result(a, String) {
+  use identity <- result.try(directory_identity(legacy))
+  before_lock()
+  with_lock(
+    join([settings.home(), "memories", ".v2", ".legacy-" <> identity]),
+    fn() {
+      case directory_identity(legacy) {
+        Ok(current) if current == identity -> run()
+        Ok(_) | Error(_) ->
+          Error("legacy memory directory changed while waiting for its lock")
+      }
+    },
+  )
+}
+
+fn directory_identity(directory: String) -> Result(String, String) {
+  case file_info.read(directory) {
+    Ok(found) ->
+      Ok(
+        int.to_string(found.major_device)
+        <> "-"
+        <> int.to_string(found.minor_device)
+        <> "-"
+        <> int.to_string(found.inode),
+      )
+    Error(error) -> Error(albedo_file.describe(file_info.reason(error)))
+  }
+}
+
+/// The legacy directory `workspace` falls back to, if it has one. It may be
+/// a link, but only to another legacy directory directly under `memories`:
+/// a link into `.v2` would let fallback recovery race writes to a hashed
+/// directory under a different lock, and a link elsewhere would adopt
+/// files that are not this home's memory. Such a link is refused.
+fn legacy_directory(workspace: String) -> Result(Option(String), String) {
+  use <- bool.guard(!legacy_name(legacy_slug(workspace)), Ok(None))
+  let dir = legacy_root(workspace)
+  case file_info.read_link(dir) {
+    Error(file_info.Missing) -> Ok(None)
+    Error(file_info.Unreadable(reason)) -> Error(albedo_file.describe(reason))
+    Ok(found) ->
+      case found.kind {
+        file_info.Directory -> Ok(Some(dir))
+        file_info.Symlink -> legacy_alias(dir)
+        _ -> Ok(None)
+      }
+  }
+}
+
+/// `link`, when the legacy directory it names is a directory, not a link,
+/// directly under `memories`, whose name is a legacy slug: never `.v2` or a
+/// directory memory did not name.
+fn legacy_alias(link: String) -> Result(Option(String), String) {
+  let refused = "legacy memory directory links outside the legacy directories"
+  let memories = albedo_file.canonicalize(join([settings.home(), "memories"]))
+  case memories, albedo_file.canonicalize(link) {
+    Ok(memories), Ok(target) -> {
+      let name = albedo_file.basename(target)
+      let directory = case file_info.read_link(target) {
+        Ok(found) -> found.kind == file_info.Directory
+        Error(_) -> False
+      }
+      case
+        albedo_file.dirname(target) == memories
+        && legacy_name(name)
+        && directory
+      {
+        // The link's own spelling is kept: the legacy lock is keyed by the
+        // directory's identity, which every spelling shares.
+        True -> Ok(Some(link))
+        False -> Error(refused)
+      }
+    }
+    _, _ -> Error(refused)
+  }
+}
+
+/// Directory name under `memories/.v2/` for `workspace`: up to 180 ASCII
+/// characters from its legacy slug followed by `-` and the first 16
+/// lowercase hex characters of its SHA-256 digest.
+///
+/// The workspace is hashed exactly as the daemon keys it, which keeps a local
+/// path verbatim (`location.parse`). Folding `..` or separators lexically
+/// could merge distinct directories: `/ws/link/../project` is not
+/// `/ws/project` when `link` is a symbolic link elsewhere. Two spellings of
+/// one directory therefore keep separate memories, as sessions keep them
+/// separate.
+@internal
+pub fn slug(workspace: String) -> String {
+  let short_hash =
+    digest.sha256(<<workspace:utf8>>)
+    |> digest.hex
+    |> scalars.take(16)
+    |> string.lowercase
+  let prefix = scalars.take(legacy_slug(workspace), 180)
+  case prefix {
+    "" -> "workspace-" <> short_hash
+    _ -> prefix <> "-" <> short_hash
+  }
+}
+
+/// Whether `name` can be a legacy directory's: a nonempty legacy slug of at
+/// most 255 bytes, which no hidden name such as `.v2` is.
+fn legacy_name(name: String) -> Bool {
+  name != ""
+  && string.byte_size(name) <= 255
+  && bytes_all(<<name:utf8>>, fn(byte) {
+    { byte >= 0x30 && byte <= 0x39 }
+    || { byte >= 0x41 && byte <= 0x5a }
+    || { byte >= 0x61 && byte <= 0x7a }
+    || byte == 0x2d
+  })
 }
 
 /// Every character other than an ASCII letter or digit becomes `-`.
-fn slug(workspace: String) -> String {
+fn legacy_slug(workspace: String) -> String {
   workspace
   |> string.to_utf_codepoints
   |> list.map(fn(codepoint) {
@@ -87,10 +287,6 @@ fn slug(workspace: String) -> String {
   |> string.concat
 }
 
-fn memory(workspace: String) -> String {
-  join([root(workspace), "memory.md"])
-}
-
 /// The topic index a session opens with: the first line of each recent
 /// paragraph of its own memory, then of each linked workspace's, under
 /// headings naming them, within one character budget. Full notes stay
@@ -99,7 +295,7 @@ pub fn load(group: List(String)) -> Result(String, String) {
   case group {
     [] -> Ok("")
     [own, ..linked] -> {
-      use mine <- result.try(text(memory(own)))
+      use mine <- result.try(read(own))
       Ok(index([#(own, mine), ..linked_parts(linked)]))
     }
   }
@@ -113,7 +309,7 @@ pub fn linked(workspaces: List(String)) -> String {
 
 fn linked_parts(workspaces: List(String)) -> List(#(String, String)) {
   list.filter_map(workspaces, fn(workspace) {
-    case text(memory(workspace)) {
+    case read(workspace) {
       Ok("") | Error(_) -> Error(Nil)
       Ok(text) -> Ok(#(workspace, text))
     }
@@ -180,24 +376,23 @@ fn text(path: String) -> Result(String, String) {
       case read_file(path) {
         Ok(bytes) ->
           bit_array.to_string(bytes)
-          |> result.replace_error(basename(path) <> " is not UTF-8")
+          |> result.replace_error(albedo_file.basename(path) <> " is not UTF-8")
         Error(ReadError(_, reason)) -> Error(reason)
       }
     Found(..) ->
-      Error(basename(path) <> " must be a regular UTF-8 file of at most 1 MiB")
+      Error(
+        albedo_file.basename(path)
+        <> " must be a regular UTF-8 file of at most 1 MiB",
+      )
     InfoFailed(reason) -> Error(reason)
   }
 }
 
-fn basename(path: String) -> String {
-  case string.split(path, "/") |> list.last {
-    Ok(name) -> name
-    Error(Nil) -> path
-  }
-}
-
 pub fn read(workspace: String) -> Result(String, String) {
-  text(memory(workspace))
+  use dir <- reading(workspace)
+  let path = join([dir, "memory.md"])
+  use _ <- result.try(recover_import(path))
+  text(path)
 }
 
 /// Replaces the curated memory atomically.
@@ -205,7 +400,7 @@ pub fn save(workspace: String, text: String) -> Result(String, String) {
   case string.byte_size(text) > max_file {
     True -> Error("memory.md cannot exceed 1 MiB")
     False -> {
-      let path = memory(workspace)
+      let path = join([root(workspace), "memory.md"])
       locked(workspace, fn() {
         use _ <- result.try(recover_import(path))
         write_atomically(path, <<text:utf8>>)
@@ -215,16 +410,16 @@ pub fn save(workspace: String, text: String) -> Result(String, String) {
 }
 
 pub fn append(workspace: String, note: String) -> Result(String, String) {
-  let path = memory(workspace)
-  locked(workspace, fn() {
-    use _ <- result.try(recover_import(path))
-    use before <- result.try(text(path))
-    let entry = entry(string.byte_size(before), note)
-    case string.byte_size(before) + string.byte_size(entry) > max_file {
-      True -> Error("memory.md cannot exceed 1 MiB")
-      False -> write(path, entry)
-    }
-  })
+  append_with_fallback(
+    workspace,
+    "memory.md",
+    "memory.md cannot exceed 1 MiB",
+    fn(path) {
+      use before <- result.map(text(path))
+      string.byte_size(before)
+    },
+    note,
+  )
 }
 
 pub fn journal(
@@ -237,21 +432,278 @@ pub fn journal(
     True -> {
       // The final newline PCRE's `$` lets through is not part of the day.
       let day = string.remove_suffix(date, "\n")
-      let path = join([root(workspace), "journal", day <> ".md"])
-      locked(workspace, fn() {
-        use _ <- result.try(recover_import(path))
-        let size = case info(path) {
-          Found(_, size) -> size
-          _ -> 0
-        }
-        let entry = entry(size, note)
-        case size + string.byte_size(entry) > max_file {
-          True -> Error("journal file cannot exceed 1 MiB")
-          False -> write(path, entry)
-        }
-      })
+      append_with_fallback(
+        workspace,
+        join(["journal", day <> ".md"]),
+        "journal file cannot exceed 1 MiB",
+        fn(path) {
+          case info(path) {
+            Found(_, size) -> Ok(size)
+            _ -> Ok(0)
+          }
+        },
+        note,
+      )
     }
   }
+}
+
+fn append_with_fallback(
+  workspace: String,
+  relative: String,
+  too_large: String,
+  current_size: fn(String) -> Result(Int, String),
+  note: String,
+) -> Result(String, String) {
+  let path = join([root(workspace), relative])
+  locked(workspace, fn() {
+    use _ <- result.try(recover_import(path))
+    use size <- result.try(current_size(path))
+    let added = entry(size, note)
+    case size + string.byte_size(added) > max_file {
+      True -> Error(too_large)
+      False -> write(path, added)
+    }
+  })
+}
+
+/// Before the first write to a workspace whose hashed directory is missing,
+/// copies its legacy directory's memory, journal, receipts, and transfer
+/// manifests into a fresh directory and renames that into place, so the
+/// hashed directory either holds every legacy file or does not exist. The
+/// legacy directory stays untouched for an older daemon to read. The copy
+/// holds the legacy directory's lock, so another workspace sharing it cannot
+/// finish an import there between copying `memory.md` and its receipt.
+///
+/// Only the files `adopted_files` names are copied, each looked up by the
+/// name readers use, read within its bound through `albedo_file.read_within`,
+/// and each `.imports` receipt is decoded before it is copied; the copy
+/// writes the bytes that were checked. Such a file that is a link, not a
+/// regular file, too large, or a receipt that does not decode refuses the
+/// adoption and so the write, leaving the legacy directory as it was; reads
+/// keep falling back to it. Anything else in the legacy directory is left
+/// behind.
+///
+/// The staging directory is created exclusively, after removing stages an
+/// interrupted adoption of this workspace left behind; the workspace lock
+/// is held, so none of them is in use. Each copied file and directory is
+/// synced before the rename, and `.v2` after it, so a host crash cannot
+/// leave a hashed directory that hides legacy files it lacks.
+fn adopt_legacy(workspace: String) -> Result(Nil, String) {
+  let hashed = hashed_root(workspace)
+  case info(hashed) {
+    Missing -> {
+      use found <- result.try(legacy_directory(workspace))
+      case found {
+        None -> Ok(Nil)
+        Some(legacy) -> adopt_from(hashed, legacy)
+      }
+    }
+    _ -> Ok(Nil)
+  }
+}
+
+fn adopt_from(hashed: String, legacy: String) -> Result(Nil, String) {
+  let parent = albedo_file.dirname(hashed)
+  let prefix = albedo_file.basename(hashed) <> ".adopting-"
+  use _ <- result.try(ensure_path(parent))
+  use _ <- result.try(discard_stages(parent, prefix))
+  let staging = join([parent, prefix <> ids.random_hex(8)])
+  use _ <- result.try(
+    albedo_file.make_directory(staging)
+    |> result.map_error(fn(error) { albedo_file.describe(error.reason) }),
+  )
+  let subdirectories = [
+    join([staging, "journal"]),
+    join([staging, ".transfers"]),
+  ]
+  let copied = {
+    use <- holding_legacy(legacy)
+    use files <- result.try(adopted_files(legacy))
+    use _ <- result.try(
+      list.try_each(subdirectories, fn(directory) {
+        albedo_file.make_directory(directory)
+        |> result.map_error(fn(error) { albedo_file.describe(error.reason) })
+      }),
+    )
+    use _ <- result.try(
+      list.try_each(files, fn(file) {
+        copy_entry(legacy, file.0, file.1, staging)
+      }),
+    )
+    use _ <- result.try(list.try_each(subdirectories, sync_directory))
+    use _ <- result.try(sync_directory(staging))
+    use _ <- result.try(
+      albedo_file.move(staging, hashed)
+      |> result.map_error(fn(error) { albedo_file.describe(error.reason) }),
+    )
+    sync_directory(parent)
+  }
+  case copied {
+    Ok(Nil) -> Ok(Nil)
+    Error(reason) -> {
+      let _ = albedo_file.delete_tree(staging)
+      Error(reason)
+    }
+  }
+}
+
+/// Removes the stages earlier adoptions of one workspace left in `parent`.
+fn discard_stages(parent: String, prefix: String) -> Result(Nil, String) {
+  case list_dir(parent) {
+    Error(ListError(_, reason)) -> Error(reason)
+    Ok(names) ->
+      names
+      |> list.filter(string.starts_with(_, prefix))
+      |> list.try_each(fn(name) {
+        albedo_file.delete_tree(join([parent, name]))
+        |> result.map_error(fn(error) { albedo_file.describe(error.reason) })
+      })
+  }
+}
+
+/// A legacy file adoption copies.
+type Entry {
+  /// `memory.md` or a journal day, at most `max_file`.
+  Payload
+  /// An `.imports` receipt, at most `max_receipt` and decodable.
+  ImportReceipt
+  /// A `.transfers` manifest: one SHA-256 digest.
+  Manifest
+}
+
+/// The files adoption copies from `legacy`, by the relative names memory
+/// reads them under: each file `payloads` finds and its `.imports` receipt,
+/// and each transfer manifest. Each is then looked up by that name, as a
+/// reader looks it up, rather than matched against a directory listing, and
+/// copied under that name. A file system that folds case hands a lookup of
+/// `memory.md` a file listed as `MEMORY.MD`; a reader reads it, so adoption
+/// copies it too, as `memory.md`.
+///
+/// Journal days and manifests are found by listing their directories. A day
+/// counts when a listed name is `<date>.md` or `<date>.md.imports` exactly,
+/// as reads find days, so a day listed only as `<date>.MD` is neither read
+/// nor adopted. A manifest is looked up under its lowercase name, the name
+/// imports look it up by.
+fn adopted_files(legacy: String) -> Result(List(#(String, Entry)), String) {
+  use journal <- result.try(legacy_listing(legacy, "journal"))
+  use transfers <- result.try(legacy_listing(legacy, ".transfers"))
+  let files =
+    payloads(journal)
+    |> list.flat_map(fn(file) {
+      [#(file, Payload), #(file <> ".imports", ImportReceipt)]
+    })
+  let manifests =
+    transfers
+    |> list.filter_map(manifest_name)
+    |> list.unique
+    |> list.map(fn(name) { #(".transfers/" <> name, Manifest) })
+  Ok(list.append(files, manifests))
+}
+
+/// The lowercase name a `.transfers` entry is looked up under, when it is a
+/// SHA-256 digest in hex.
+fn manifest_name(name: String) -> Result(String, Nil) {
+  let lower = string.lowercase(name)
+  case string.byte_size(lower) == 64 && is_lower_hex(lower) {
+    True -> Ok(lower)
+    False -> Error(Nil)
+  }
+}
+
+fn is_lower_hex(text: String) -> Bool {
+  <<text:utf8>>
+  |> bytes_all(fn(byte) {
+    { byte >= 0x30 && byte <= 0x39 } || { byte >= 0x61 && byte <= 0x66 }
+  })
+}
+
+fn bytes_all(bytes: BitArray, check: fn(Int) -> Bool) -> Bool {
+  case bytes {
+    <<byte, rest:bytes>> -> check(byte) && bytes_all(rest, check)
+    _ -> True
+  }
+}
+
+/// Whether the subdirectory `relative` of the legacy directory `legacy` is
+/// present. When it is, it must be a directory, not a link: through a link
+/// to another memory directory, reads would recover and adoption would copy
+/// that directory's files under this one's lock.
+fn legacy_subdirectory(
+  legacy: String,
+  relative: String,
+) -> Result(Bool, String) {
+  case file_info.read_link(join([legacy, relative])) {
+    Error(file_info.Missing) -> Ok(False)
+    Ok(found) if found.kind == file_info.Directory -> Ok(True)
+    Ok(_) -> Error("legacy memory " <> relative <> " is not a directory")
+    Error(file_info.Unreadable(reason)) -> Error(albedo_file.describe(reason))
+  }
+}
+
+/// The names in the subdirectory `relative` of `legacy`, none when it is
+/// missing.
+fn legacy_listing(
+  legacy: String,
+  relative: String,
+) -> Result(List(String), String) {
+  use present <- result.try(legacy_subdirectory(legacy, relative))
+  use <- bool.guard(!present, Ok([]))
+  case list_dir(join([legacy, relative])) {
+    Ok(names) -> Ok(names)
+    Error(ListError(True, _)) -> Ok([])
+    Error(ListError(False, reason)) -> Error(reason)
+  }
+}
+
+/// Copies the legacy file `relative`, looked up by that name, to the same
+/// name under `staging`, synced. A missing file is skipped.
+fn copy_entry(
+  from: String,
+  relative: String,
+  entry: Entry,
+  staging: String,
+) -> Result(Nil, String) {
+  let refused = fn(why) { "legacy memory " <> relative <> " " <> why }
+  let limit = case entry {
+    Payload -> max_file
+    ImportReceipt -> max_receipt
+    Manifest -> 32
+  }
+  case file_info.read_link(join([from, relative])) {
+    Error(file_info.Missing) -> Ok(Nil)
+    Error(file_info.Unreadable(reason)) -> Error(albedo_file.describe(reason))
+    Ok(found) if found.kind == file_info.Regular -> {
+      use bytes <- result.try(
+        case albedo_file.read_within(from, relative, limit) {
+          Ok(bytes) -> Ok(bytes)
+          Error(albedo_file.TooLarge) if entry == ImportReceipt ->
+            Error(receipt_too_large)
+          Error(albedo_file.TooLarge) -> Error(refused("is too large"))
+          Error(albedo_file.Unreadable(reason)) ->
+            Error(albedo_file.describe(reason))
+          Error(_) -> Error(refused("is not a regular file"))
+        },
+      )
+      use _ <- result.try(case entry {
+        ImportReceipt -> decode_receipt(bytes) |> result.replace(Nil)
+        Payload | Manifest -> Ok(Nil)
+      })
+      albedo_file.replace(
+        join([staging, relative]),
+        bytes,
+        sync: True,
+        mode: None,
+      )
+      |> result.map_error(fn(error) { albedo_file.describe(error.reason) })
+    }
+    Ok(_) -> Error(refused("is not a regular file"))
+  }
+}
+
+fn sync_directory(directory: String) -> Result(Nil, String) {
+  albedo_file.sync_directory(directory)
+  |> result.map_error(fn(failed) { albedo_file.describe(failed.error.reason) })
 }
 
 /// `^[0-9]{4}-[0-9]{2}-[0-9]{2}$` as PCRE reads it, where `$` also matches
@@ -304,57 +756,70 @@ fn locked(
   workspace: String,
   run: fn() -> Result(a, String),
 ) -> Result(a, String) {
-  use _ <- result.try(ensure_path(join([root(workspace), "journal"])))
-  with_lock(root(workspace), run)
+  let root_dir = root(workspace)
+  with_lock(root_dir, fn() {
+    use _ <- result.try(adopt_legacy(workspace))
+    use _ <- result.try(ensure_path(join([root_dir, "journal"])))
+    run()
+  })
 }
 
 /// Every memory and journal file of the given workspaces, for grep and
 /// search: `#(workspace, relative, text)` and whether the byte budget cut the
-/// list short. Unreadable files are left out.
+/// list short. A file that is not UTF-8 or is over 1 MiB is left out, but an
+/// import that cannot be recovered fails the whole answer, so a search never
+/// reports no matches for a file it could not finish.
 pub fn documents(
   workspaces: List(String),
-) -> #(List(#(String, String, String)), Bool) {
+) -> Result(#(List(#(String, String, String)), Bool), String) {
   documents_from(workspaces, documents_budget, [])
+}
+
+/// What one workspace added to a documents answer.
+type Collected {
+  /// Every file fit; the budget left and everything found so far.
+  Fits(budget: Int, found: List(#(String, String, String)))
+  /// The budget ran out; what was found before it did.
+  Cut(found: List(#(String, String, String)))
 }
 
 fn documents_from(
   workspaces: List(String),
   budget: Int,
   found: List(#(String, String, String)),
-) -> #(List(#(String, String, String)), Bool) {
+) -> Result(#(List(#(String, String, String)), Bool), String) {
   case workspaces {
-    [] -> #(list.reverse(found), False)
+    [] -> Ok(#(list.reverse(found), False))
     [workspace, ..rest] -> {
-      let root = root(workspace)
-      case
-        collect(workspace, root, ["memory.md", ..journals(root)], budget, found)
-      {
-        Error(found) -> #(list.reverse(found), True)
-        Ok(#(left, found)) -> documents_from(rest, left, found)
+      use collected <- result.try({
+        use dir <- reading(workspace)
+        collect(workspace, dir, payloads(journal_listing(dir)), budget, found)
+      })
+      case collected {
+        Cut(found) -> Ok(#(list.reverse(found), True))
+        Fits(left, found) -> documents_from(rest, left, found)
       }
     }
   }
 }
 
-/// `Error` holds what was collected when the budget ran out.
 fn collect(
   workspace: String,
   root: String,
   files: List(String),
   budget: Int,
   found: List(#(String, String, String)),
-) -> Result(
-  #(Int, List(#(String, String, String))),
-  List(#(String, String, String)),
-) {
+) -> Result(Collected, String) {
   case files {
-    [] -> Ok(#(budget, found))
-    [relative, ..rest] ->
-      case text(join([root, relative])) {
+    [] -> Ok(Fits(budget, found))
+    [relative, ..rest] -> {
+      let path = join([root, relative])
+      use _ <- result.try(recover_import(path))
+      case text(path) {
         Ok("") | Error(_) -> collect(workspace, root, rest, budget, found)
         Ok(text) ->
           case string.byte_size(text) > budget {
-            True -> Error(found)
+            True -> Ok(Cut(found))
             False ->
               collect(workspace, root, rest, budget - string.byte_size(text), [
                 #(workspace, relative, text),
@@ -362,6 +827,7 @@ fn collect(
               ])
           }
       }
+    }
   }
 }
 
@@ -373,26 +839,35 @@ pub fn export_snapshot(workspace: String) -> Result(Snapshot, String) {
 }
 
 fn source_files(workspace: String) -> Result(List(#(String, String)), String) {
-  with_lock(root(workspace), fn() {
-    case list_dir(join([root(workspace), "journal"])) {
+  reading(workspace, fn(dir) {
+    case list_dir(join([dir, "journal"])) {
       Error(ListError(True, _)) ->
-        snapshot_files(workspace, ["memory.md"], documents_budget, [])
-      Ok(names) -> {
-        let days =
-          names
-          |> list.filter_map(fn(name) {
-            case journal_file(name) {
-              Ok(day) -> Ok(join(["journal", day]))
-              Error(Nil) -> Error(Nil)
-            }
-          })
-          |> list.sort(string.compare)
-          |> list.unique
-        snapshot_files(workspace, ["memory.md", ..days], documents_budget, [])
-      }
+        snapshot_files(dir, payloads([]), documents_budget, [])
+      Ok(names) -> snapshot_files(dir, payloads(names), documents_budget, [])
       Error(ListError(False, reason)) -> Error(reason)
     }
   })
+}
+
+/// The memory and journal files of a directory whose `journal` lists
+/// `journal_names`, as reads, exports, and adoption all find them:
+/// `memory.md`, looked up by that name, and each journal day a listed
+/// `<date>.md` or `<date>.md.imports` names. Each file's receipt is its
+/// name followed by `.imports`, looked up the same way.
+fn payloads(journal_names: List(String)) -> List(String) {
+  ["memory.md", ..journal_paths(journal_names)]
+}
+
+fn journal_paths(names: List(String)) -> List(String) {
+  names
+  |> list.filter_map(fn(name) {
+    case journal_file(name) {
+      Ok(day) -> Ok("journal/" <> day)
+      Error(Nil) -> Error(Nil)
+    }
+  })
+  |> list.sort(string.compare)
+  |> list.unique
 }
 
 /// The journal day file a directory entry names: `<date>.md` itself, or the
@@ -409,7 +884,7 @@ fn journal_file(name: String) -> Result(String, Nil) {
 }
 
 fn snapshot_files(
-  workspace: String,
+  dir: String,
   files: List(String),
   budget: Int,
   found: List(#(String, String)),
@@ -417,14 +892,14 @@ fn snapshot_files(
   case files {
     [] -> Ok(list.reverse(found))
     [relative, ..rest] -> {
-      let path = join([root(workspace), relative])
+      let path = join([dir, relative])
       use _ <- result.try(recover_import(path))
       use text <- result.try(text(path))
       case text, string.byte_size(text) <= budget {
         "", _ if relative == "memory.md" ->
-          snapshot_files(workspace, rest, budget, found)
+          snapshot_files(dir, rest, budget, found)
         _, True ->
-          snapshot_files(workspace, rest, budget - string.byte_size(text), [
+          snapshot_files(dir, rest, budget - string.byte_size(text), [
             #(relative, text),
             ..found
           ])
@@ -528,38 +1003,7 @@ fn validate_snapshot(
 
 /// `YYYY-MM-DD` of a system time in seconds, in UTC.
 fn utc_date(seconds: Int) -> String {
-  // Days since 1970-01-01 to a proleptic Gregorian date (Hinnant's algorithm).
-  let days = int.floor_divide(seconds, 86_400) |> result.unwrap(0)
-  let z = days + 719_468
-  let era = int.floor_divide(z, 146_097) |> result.unwrap(0)
-  let day_of_era = z - era * 146_097
-  let year_of_era =
-    {
-      day_of_era
-      - day_of_era
-      / 1460
-      + day_of_era
-      / 36_524
-      - day_of_era
-      / 146_096
-    }
-    / 365
-  let day_of_year =
-    day_of_era - { 365 * year_of_era + year_of_era / 4 - year_of_era / 100 }
-  let month_index = { 5 * day_of_year + 2 } / 153
-  let day = day_of_year - { 153 * month_index + 2 } / 5 + 1
-  let month = case month_index < 10 {
-    True -> month_index + 3
-    False -> month_index - 9
-  }
-  let year =
-    year_of_era
-    + era
-    * 400
-    + case month <= 2 {
-      True -> 1
-      False -> 0
-    }
+  let #(#(year, month, day), _) = albedo_clock.utc_parts(seconds)
   pad(year, 4) <> "-" <> pad(month, 2) <> "-" <> pad(day, 2)
 }
 
@@ -640,10 +1084,31 @@ fn recover_import(path: String) -> Result(List(#(BitArray, BitArray)), String) {
 }
 
 fn read_import(path: String) -> Result(Receipt, String) {
-  case read_file(path <> ".imports") {
-    Error(ReadError(True, _)) -> Ok(Done([]))
-    Error(ReadError(False, reason)) -> Error(reason)
-    Ok(bytes) -> decode_receipt(bytes)
+  let receipt = path <> ".imports"
+  case info(receipt) {
+    Missing -> Ok(Done([]))
+    InfoFailed(reason) -> Error(reason)
+    Found(False, _) -> Error("memory import receipt is not a regular file")
+    Found(True, size) ->
+      receipt_bytes(receipt, size) |> result.try(decode_receipt)
+  }
+}
+
+/// The bytes of the receipt file at `receipt`, whose size read `size`,
+/// refused past `max_receipt`. The read stops one byte past the bound, so a
+/// receipt that grew after its size was read is refused without being read
+/// whole.
+@internal
+pub fn receipt_bytes(receipt: String, size: Int) -> Result(BitArray, String) {
+  let too_large = receipt_too_large
+  use <- bool.guard(size > max_receipt, Error(too_large))
+  case albedo_file.read_prefix(receipt, max_receipt + 1) {
+    Error(_) -> Error("memory import receipt is unreadable")
+    Ok(bytes) ->
+      case bit_array.byte_size(bytes) > max_receipt {
+        True -> Error(too_large)
+        False -> Ok(bytes)
+      }
   }
 }
 
@@ -687,7 +1152,11 @@ fn commit_import(
 }
 
 fn receipt(path: String, state: Receipt) -> Result(Nil, String) {
-  atomic_write(path <> ".imports", encode_receipt(state))
+  let bytes = encode_receipt(state)
+  case bit_array.byte_size(bytes) > max_receipt {
+    True -> Error("memory import receipt would exceed 3 MiB")
+    False -> atomic_write(path <> ".imports", bytes)
+  }
 }
 
 /// The parts joined as one path, each later part under the one before.
@@ -707,11 +1176,22 @@ fn info(path: String) -> Info {
   }
 }
 
-@external(erlang, "albedo_ext_memory_ffi", "read")
-fn read_file(path: String) -> Result(BitArray, ReadError)
+fn read_file(path: String) -> Result(BitArray, ReadError) {
+  albedo_file.read_detailed(path)
+  |> result.map_error(fn(error) {
+    case error {
+      file_info.Missing ->
+        ReadError(True, albedo_file.describe(file_info.reason(error)))
+      file_info.Unreadable(reason) ->
+        ReadError(False, albedo_file.describe(reason))
+    }
+  })
+}
 
-@external(erlang, "albedo_ext_memory_ffi", "append")
-fn append_file(path: String, bytes: BitArray) -> Result(Nil, String)
+fn append_file(path: String, bytes: BitArray) -> Result(Nil, String) {
+  albedo_file.append(path, bytes)
+  |> result.map_error(fn(error) { albedo_file.describe(error.reason) })
+}
 
 /// Replaces a file through a synced, exclusively created temporary file in
 /// the same directory.
@@ -720,11 +1200,15 @@ fn atomic_write(path: String, bytes: BitArray) -> Result(Nil, String) {
   |> result.map_error(fn(error) { albedo_file.describe(error.reason) })
 }
 
-@external(erlang, "albedo_ext_memory_ffi", "ensure_path")
-fn ensure_path(dir: String) -> Result(Nil, String)
+fn ensure_path(dir: String) -> Result(Nil, String) {
+  albedo_file.ensure_directory(dir)
+  |> result.map_error(fn(error) { albedo_file.describe(error.reason) })
+}
 
-@external(erlang, "albedo_ext_memory_ffi", "ensure_dir")
-fn ensure_dir(path: String) -> Result(Nil, String)
+fn ensure_dir(path: String) -> Result(Nil, String) {
+  albedo_file.make_parent(path)
+  |> result.map_error(fn(error) { albedo_file.describe(error.reason) })
+}
 
 fn list_dir(dir: String) -> Result(List(String), ListError) {
   file_info.list(dir)
@@ -738,8 +1222,13 @@ fn list_dir(dir: String) -> Result(List(String), ListError) {
   })
 }
 
-@external(erlang, "albedo_ext_memory_ffi", "journals")
-fn journals(root: String) -> List(String)
+/// The names `journal` lists, none when it cannot be listed.
+fn journal_listing(dir: String) -> List(String) {
+  case list_dir(join([dir, "journal"])) {
+    Ok(names) -> names
+    Error(_) -> []
+  }
+}
 
 /// Serializes cooperating callers on one workspace root within the daemon.
 /// The lock waits for its turn, so it is never refused; a caller's exit
@@ -767,11 +1256,18 @@ pub fn encode_receipt(state: Receipt) -> BitArray {
   term_codec.encode(#(1, state))
 }
 
+/// Receipts are written uncompressed, so a compressed term, which could
+/// expand far past the bytes read, is refused before decoding, as is a
+/// pending payload over 1 MiB.
 @internal
 pub fn decode_receipt(bytes: BitArray) -> Result(Receipt, String) {
   let invalid = "invalid memory import receipt"
   let shape = {
-    use term <- result.try(term_codec.decode_safe(bytes))
+    use term <- result.try(case bytes {
+      // External term format version 131, tag 80: a zlib-compressed term.
+      <<131, 80, _:bits>> -> Error(Nil)
+      _ -> term_codec.decode_safe(bytes)
+    })
     use versioned <- result.try(term_codec.tuple(term))
     use state <- result.try(case versioned {
       [version, state] ->
@@ -796,7 +1292,18 @@ pub fn decode_receipt(bytes: BitArray) -> Result(Receipt, String) {
           term_codec.binary(after)
         {
           Ok("pending"), Ok(sources), Ok(before), Ok(after) ->
-            Ok(#(sources, fn(sources) { Pending(sources, before, after) }))
+            // A payload memory could not read back as text is refused, so
+            // recovery never replaces a readable file with it.
+            case
+              bit_array.byte_size(before) <= max_file
+              && bit_array.byte_size(after) <= max_file
+              && bit_array.is_utf8(before)
+              && bit_array.is_utf8(after)
+            {
+              True ->
+                Ok(#(sources, fn(sources) { Pending(sources, before, after) }))
+              False -> Error(Nil)
+            }
           _, _, _, _ -> Error(Nil)
         }
       _ -> Error(Nil)

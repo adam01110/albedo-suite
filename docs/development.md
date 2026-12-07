@@ -382,7 +382,11 @@ the candidate package's actual `server.src` and built output. Cases that a flake
 check already ran against the same package (`--case` in `nix/modules/checks.nix`)
 are skipped. Extra arguments go to `scripts/test-e2e.py`, for example
 `--case usage_test.py` to repeat one case. It sets Erlang's explicit CA bundle as
-required by the existing checks. No live providers or personal credentials are
+required by the existing checks, and runs the cases on the locked nixpkgs
+Python 3.14 with `uv` on `PATH`: upstream's cases and the kernels of copied
+bundles use 3.14 syntax, and loopback SSH cases install the remote kernel with
+`uv`. Upstream's pairing case also needs `ALBEDO_IROH_BIN`, a helper NUR does
+not package, so it fails here unless that variable names a built helper. No live providers or personal credentials are
 used.
 
 `scripts/test-e2e.py` passes all selected cases to one upstream `run.py`

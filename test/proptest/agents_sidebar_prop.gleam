@@ -96,6 +96,8 @@ fn session(ledger: store.Store, id: String, stage: session_info.Stage) -> Nil {
         None,
         False,
         None,
+        None,
+        None,
       ),
     )
   let assert Ok(_) =

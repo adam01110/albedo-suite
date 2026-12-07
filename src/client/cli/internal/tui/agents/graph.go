@@ -426,7 +426,18 @@ func (m *Model) drawEdges(c *agentCanvas) {
 	}
 }
 
+type nodeTarget struct {
+	id        string
+	x, y, end int
+}
+
 func (m *Model) drawNodes(c *agentCanvas) {
+	m.nodeTargets = m.nodeTargets[:0]
+	record := func(id, name string, x, y int) {
+		if c.visible(y) {
+			m.nodeTargets = append(m.nodeTargets, nodeTarget{id: id, x: x + 1, y: y - c.top + 1, end: min(c.buffer.Width()+1, x+3+ansi.StringWidth(name))})
+		}
+	}
 	t, colors := m.clock, chrome.AgentColors()
 	matches := m.find.matches(m)
 	for _, f := range m.folds {
@@ -443,6 +454,7 @@ func (m *Model) drawNodes(c *agentCanvas) {
 			hue = colors.Hi
 		}
 		c.put(f.x+2, f.y, label, hue)
+		record(f.id, label, f.x, f.y)
 	}
 	for id, n := range m.nodes {
 		if f := m.folds[n.fold]; f != nil && !f.open {
@@ -484,6 +496,7 @@ func (m *Model) drawNodes(c *agentCanvas) {
 			c.put(n.x+2+ansi.StringWidth(name), n.y, "]", n.hue)
 		}
 		c.put(n.x+2, n.y, name, label)
+		record(id, name, n.x, n.y)
 		if id == agentsYou {
 			switch {
 			case m.root != "":

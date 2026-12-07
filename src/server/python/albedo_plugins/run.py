@@ -12,7 +12,7 @@ but leaves its ProxyCommand in the group, and ending that ends the master.
 A job that finishes with its result unread wakes the session: the kernel tells
 the host, the host stores a notice naming the job in the session's inbox, and
 the model never has to poll or await. The notice waits there for a running
-turn to end. Reading the result (tail, poll, await, output.read) or stopping
+turn's next step. Reading the result (tail, poll, await, output.read) or stopping
 the job withdraws it (`albedo_notices`); an await cut short by an interrupt or
 a deadline read nothing, so it leaves the wake owed. Jobs that finish together
 share one notice, and notices waiting together start one turn.
@@ -20,30 +20,6 @@ share one notice, and notices waiting together start one turn.
 
 from __future__ import annotations
 
-from albedo_output import JobOutput, plain, read_window
-
-from collections import OrderedDict
-from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
-from typing import NoReturn, NotRequired, TypedDict, TypeVar, cast
-from albedo_api import (
-    OUTPUT_PREVIEW,
-    Host,
-    PythonApi,
-    OutputCapture,
-    PartialSave,
-    Send,
-    Text,
-    check_timeout,
-)
-import albedo_capture
-import albedo_direnv
-import albedo_notices
-import albedo_proc
-import albedo_rtk
-import albedo_shell
-from albedo_plugins import hook
-import albedo_shims
-import albedo_trace
 import asyncio
 import base64
 import contextlib
@@ -51,12 +27,37 @@ import contextvars
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import sys
 import tempfile
 import time
-import secrets
+from collections import OrderedDict
+from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
+from typing import NoReturn, NotRequired, TypedDict, TypeVar, cast
+
+import albedo_capture
+import albedo_direnv
+import albedo_hook as hook
+import albedo_notices
+import albedo_proc
+import albedo_resources
+import albedo_rtk
+import albedo_shell
+import albedo_shims
+import albedo_trace
+from albedo_api import (
+    OUTPUT_PREVIEW,
+    Host,
+    OutputCapture,
+    PartialSave,
+    PythonApi,
+    Send,
+    Text,
+    check_timeout,
+)
+from albedo_output import JobOutput, plain, read_window
 
 loop: asyncio.AbstractEventLoop
 capture_factory: Callable[[str], OutputCapture]
@@ -627,7 +628,7 @@ class Job(JobOutput):
             await asyncio.shield(self.task)
             self._awaited = True
             notices.poke()
-        except (KeyboardInterrupt, asyncio.CancelledError):
+        except KeyboardInterrupt, asyncio.CancelledError:
             if self.traced and not self.task.done():
                 print(
                     f"\n[job {self.id} is still running: {self._facts()['command']}. "
@@ -776,34 +777,28 @@ class Job(JobOutput):
         that left the group still parents stays with that process."""
         if self.termination is not None and self.termination.gone:
             return self.termination
-        process = self.process
-        if process is None:
-            if not self._starting:
-                self.spawning.cancel()
-            try:
-                process = await self._spawn()
-            except (Exception, asyncio.CancelledError) as error:
-                self.termination = albedo_proc.Termination(
-                    None, (), True, (f"spawn failed: {error}",)
-                )
-                release(self)
-                if self.task.done():
-                    send(
-                        {
-                            "type": "job",
-                            "id": self.id,
-                            "exit_code": None,
-                            "timed_out": False,
-                            "cleanup": self.termination.as_json(),
-                        }
-                    )
-                return self.termination
         if self.ending is None or self.ending.done():
-            group = self.claim()
-            self.ending = supervising(
-                albedo_proc.end(group, exited) if group is not None else _unstarted()
+            if self.process is None and not self._starting:
+                self.spawning.cancel()
+            self.ending = supervising(self._end_process_group(exited))
+        return await asyncio.shield(self.ending)
+
+    async def _end_process_group(self, exited: bool) -> albedo_proc.Termination:
+        process = self.process
+        try:
+            if process is None:
+                process = await self._spawn()
+        except (Exception, asyncio.CancelledError) as error:
+            ending = albedo_proc.Termination(
+                None, (), True, (f"spawn failed: {error}",)
             )
-        ending = await asyncio.shield(self.ending)
+        else:
+            group = self.claim()
+            ending = (
+                await albedo_proc.end(group, exited)
+                if group is not None
+                else albedo_proc.Termination(None, (), True, ("process never started",))
+            )
         self.termination = ending
         release(self)
         if self.task.done():
@@ -811,7 +806,7 @@ class Job(JobOutput):
                 {
                     "type": "job",
                     "id": self.id,
-                    "exit_code": process.returncode,
+                    "exit_code": process.returncode if process is not None else None,
                     "timed_out": self.timed_out,
                     "cleanup": ending.as_json(),
                 }
@@ -970,10 +965,6 @@ def supervising(
     return loop.create_task(coroutine, context=context)
 
 
-async def _unstarted() -> albedo_proc.Termination:
-    return albedo_proc.Termination(None, (), True, ("process never started",))
-
-
 def release(job: Job) -> None:
     """Retire active work only when its group is gone."""
     if (
@@ -1127,8 +1118,8 @@ def owe(job: Job) -> None:
 async def _announce() -> None:
     """Post a notice for every owed result to the session's inbox.
 
-    Jobs owed together share one notice, which waits there for a running turn
-    to end; `notices` withdraws it once every job it names was read. A read or
+    Jobs owed together share one notice, which waits there for a running
+    turn's next step; `notices` withdraws it once every job it names was read. A read or
     await before it is stored retires that job, which is also the
     creating-cell barrier: a cell that will await its own job suppresses the
     wake before any turn can start.
@@ -1153,7 +1144,7 @@ async def _announce() -> None:
             except Exception as error:
                 # The daemon may have stored it before the call broke off; the
                 # same key stores it once.
-                if getattr(error, "code", "") == "unknown":
+                if getattr(error, "code", "") in ("not_found", "unknown"):
                     await asyncio.sleep(NOTICE_RETRY)
                     continue
                 for job in batch:
@@ -1364,6 +1355,12 @@ def cell_jobs(cell: str) -> list[tuple[str, str]]:
     ]
 
 
+async def _local_job_groups() -> dict[str, int]:
+    pending = [job._spawn() for job in list(active.values()) if job.process is None]
+    await asyncio.gather(*pending, return_exceptions=True)
+    return {job.id: group.pgid for job in active.values() if (group := job.claim())}
+
+
 def setup(api: PythonApi) -> dict[str, object]:
     global loop, capture_factory, preview_limit, jobs, active, retained, send
     global host, watch_output, forget_output, current_cell
@@ -1384,6 +1381,7 @@ def setup(api: PythonApi) -> dict[str, object]:
         return {"ok": True} if ending.gone else {"ok": False, "error": ending.report()}
 
     jobs, active, retained = {}, {}, OrderedDict()
+    albedo_resources.local_job_groups = _local_job_groups
     api.background_handle(Job)
     if api.on_state is not None:
         api.on_state("run", save_jobs, restore_jobs)

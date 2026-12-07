@@ -45,7 +45,7 @@ func NewUsageModel(conn *daemon.Connection) UsageModel {
 	return UsageModel{
 		Conn:       conn,
 		pageStatus: newPageStatus(true),
-		listView:   newListView("Search models and days"),
+		listView:   newListView("find a model or day"),
 	}
 }
 

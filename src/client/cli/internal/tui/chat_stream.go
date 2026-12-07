@@ -3,8 +3,10 @@ package tui
 import (
 	"albedo/cli/internal/daemon"
 	"cmp"
+	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 )
 
 // clearAction drops the live action row; the next action starts a new one.
@@ -35,40 +37,46 @@ func (m ChatModel) toolLabel() string {
 
 func (m ChatModel) liveActionLabel(progress *daemon.ToolProgress) string {
 	if progress.Name == "python" && progress.Phase == "running" {
-		if command := m.runningJobCommand(); command != "" {
-			return "running " + command
+		switch commands := m.runningJobCommands(); len(commands) {
+		case 0:
+		case 1:
+			return "running " + commands[0]
+		default:
+			return fmt.Sprintf("running %d jobs: %s", len(commands), strings.Join(commands, ", "))
 		}
 	}
 	return actionLabel(progress, nil)
 }
 
-// runningJobCommand is the first live job's command, folded onto one row.
-// It names any job, even inside its grace, because the action row shows the
-// work a running cell is doing, not background work.
-func (m ChatModel) runningJobCommand() string {
-	for _, job := range m.Status.RunningJobs {
+// runningJobCommands is every live command job's command, oldest first. It
+// names jobs inside their grace too, because the action row shows the work a
+// running cell is doing, not background work.
+func (m ChatModel) runningJobCommands() []string {
+	var commands []string
+	for _, job := range startOrder(m.Status.RunningJobs) {
 		if job.Kind == "cell" {
 			continue
 		}
 		if command := oneLine(job.Command); command != "" {
-			return command
+			commands = append(commands, command)
 		}
 	}
-	return ""
+	return commands
 }
 
-// agedJobCommand is the idle status line's example: the first top-level job
-// past its grace, matching the count it sits beside.
-func (m ChatModel) agedJobCommand() string {
+// agedJobCommands is the idle status line's list: the top-level jobs past
+// their grace, oldest first, matching the count it sits beside.
+func (m ChatModel) agedJobCommands() []string {
 	aged := m.agedJobs()
+	var commands []string
 	for _, job := range aged {
 		if isTopLevelJob(job, aged) {
 			if command := oneLine(job.Command); command != "" {
-				return command
+				commands = append(commands, command)
 			}
 		}
 	}
-	return ""
+	return commands
 }
 
 func (m *ChatModel) rememberProgress(progress *daemon.ToolProgress) {
@@ -111,6 +119,9 @@ func (m *ChatModel) handleStreamEvent(evt daemon.StreamEvent) {
 				entry.Text = evt.Text
 			case daemon.EventMessage, daemon.EventThinking:
 				entry.Text = evt.Text
+				if evt.Type == daemon.EventMessage && evt.Speaker != "" {
+					entry.Speaker = evt.Speaker
+				}
 				entry.ElapsedMs = evt.ElapsedMs
 			case daemon.EventNote:
 				entry.Text, entry.NoteOrigin = evt.Text, evt.Origin
@@ -199,6 +210,7 @@ func (m *ChatModel) handleStreamEvent(evt daemon.StreamEvent) {
 
 	switch evt.Type {
 	case daemon.EventReset:
+		m.openingPreview = nil
 		if evt.Snapshot != nil {
 			m.Status = evt.Snapshot.Status
 			m.Glances = evt.Snapshot.Glances
@@ -234,6 +246,10 @@ func (m *ChatModel) handleStreamEvent(evt daemon.StreamEvent) {
 			m.Status.Running = evt.Status.Running
 			m.Status.Idle = evt.Status.Idle
 			m.Status.RunID = evt.Status.RunID
+			if m.Status.BlockingReason != evt.Status.BlockingReason {
+				m.Status.BlockingReason = evt.Status.BlockingReason
+				m.syncViewportHeight()
+			}
 			m.reconcileStopped()
 		}
 	case daemon.EventKernel:

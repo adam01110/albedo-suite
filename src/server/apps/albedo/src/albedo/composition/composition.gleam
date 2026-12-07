@@ -8,6 +8,7 @@ import albedo/composition/prompt_docs
 import albedo/http/webhook_intake
 import albedo/kernel/base
 import albedo/kernel/tool as cell_tool
+import albedo/observation/bus
 import albedo/settings/capability_preferences
 import albedo/storage/mail
 import albedo/workspace/instruction_files
@@ -455,6 +456,18 @@ pub fn hooks(
 }
 
 /// Whether any contribution hooks the session.
+/// The union of inner calls observed by this composition. An unrestricted
+/// hook can consult live configuration and therefore requires every report.
+pub fn inner_hook_calls(
+  composition: Composition,
+) -> option.Option(List(String)) {
+  contributions(composition)
+  |> list.filter(fn(item) { option.is_some(item.value.hook) })
+  |> list.map(fn(item) { item.value.inner_hook_calls })
+  |> option.all
+  |> option.map(fn(names) { list.unique(list.flatten(names)) })
+}
+
 fn hooked(composition: Composition) -> Bool {
   list.any(contributions(composition), fn(item) {
     option.is_some(item.value.hook)
@@ -498,12 +511,11 @@ pub fn warnings(composition: Composition) -> List(String) {
 /// Every contribution's instructions, after one sentence naming where the
 /// session's capabilities are reached, worded from its actual tools. Two
 /// extensions that share a binding give the same text, said once.
-pub fn instructions(composition: Composition) -> String {
+pub fn instruction_blocks(composition: Composition) -> List(String) {
   let tools = list.map(tools(composition), fn(tool) { tool.definition.name })
   [reach(tools), prompt_docs.instructions(contributions(composition))]
   |> list.filter(fn(value) { string.trim(value) != "" })
   |> list.unique
-  |> string.join("\n")
 }
 
 /// Every composition has the cell tool; a tool beside it is named, since its
@@ -556,9 +568,9 @@ pub fn tool(
 pub fn python_modules(composition: Composition) -> List(String) {
   let modules =
     list.flat_map(contributions(composition), fn(item) {
-      item.value.python_modules
+      extension.all_python_modules(item.value)
     })
-    |> list.unique
+    |> extension.unique_python_modules
   let modules = case prompt_docs.available(contributions(composition)) {
     True -> list.append(modules, ["api_docs"])
     False -> modules
@@ -569,19 +581,26 @@ pub fn python_modules(composition: Composition) -> List(String) {
   }
 }
 
-/// The modules a composition of `extensions` loads from their static
-/// declarations, with `hook`: what a spare imports before any session adopts
-/// it. A managed plugin prepares per session, so the modules it adds (an
-/// editor's `mcp`) and whether it hooks are unknown until then; `hook` is
-/// counted because default sessions hook (agents does). An extension whose
-/// module should load early declares it in a `ToolPlugin`.
+/// Imports a spare can make before it knows the session. Preparation still
+/// decides which of the imported modules supply bindings for that session.
 pub fn declared_python_modules(
   extensions: List(extension.Extension),
 ) -> List(String) {
   extensions
-  |> list.flat_map(extension.declared)
-  |> list.flat_map(fn(value) { value.python_modules })
-  |> list.unique
+  |> list.flat_map(fn(owner) {
+    list.flat_map(owner.plugins, fn(plugin) {
+      case plugin {
+        extension.ToolPlugin(
+          python_modules: modules,
+          shared_python_modules: shared,
+          ..,
+        ) -> list.append(modules, shared)
+        extension.PythonPreloadPlugin(modules) -> modules
+        _ -> []
+      }
+    })
+  })
+  |> extension.unique_python_modules
   |> list.append(["hook"])
 }
 
@@ -622,6 +641,7 @@ fn bound_commands(
         candidate,
         composition.ledger,
         composition.selection,
+        bus.invalidate,
       )
     Error(Nil) -> []
   }

@@ -379,8 +379,8 @@ func quotaPace(points []quotaPoint, r daemon.QuotaObservation, at time.Time) str
 	return fmt.Sprintf("ends near %.0f%% left", max(0, 100-last.Percent-rate*left.Hours()))
 }
 
-func (m QuotaModel) footer(width int) string {
-	hints := []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
+func (m QuotaModel) footer(render chrome.FooterRenderer, width int) string {
+	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
 	if m.Error != "" {
 		hints = []chrome.Hint{{Key: "ctrl+r", Does: "retry"}, {Key: "esc", Does: "back"}}
 	}
@@ -394,7 +394,7 @@ func (m QuotaModel) footer(width int) string {
 	case len(m.readings) > 0:
 		status, urgent = chrome.DefaultStyles.Faint.Render(m.polled()), false
 	}
-	return chrome.FooterLine(width, hints, status, urgent)
+	return render(width, hints, status, urgent)
 }
 
 // polled is how long before the fetch the daemon last polled any account.
@@ -416,19 +416,27 @@ func (m QuotaModel) polled() string {
 }
 
 func (m QuotaModel) Page() terminalui.Page {
+	return m.PageWithFooter(chrome.FooterLine)
+}
+
+func (m QuotaModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	lv := m.listView
 	switch {
 	case m.Loading:
 		lv.Empty = "loading quota…"
 	case m.Error != "":
-		lv.Empty = "Could not read quota from the daemon."
+		lv.Empty = "could not read quota from the daemon"
 	default:
 		lv.Empty = "No quota readings yet. Check back in a few minutes."
 	}
 	title := chrome.Brand("albedo") + " " + chrome.DefaultStyles.Muted.Render("/quota")
-	f := lv.frame(title, chrome.DefaultStyles.Faint.Render("provider limits"), m.footer(max(1, m.Width)))
+	f := lv.frame(title, chrome.DefaultStyles.Faint.Render("provider limits"), m.footer(render, max(1, m.Width)))
 	if r, ok := m.current(); ok {
 		f.Summary = m.summary(r)
 	}
 	return f
+}
+
+func (m QuotaModel) Keys(width int, render chrome.FooterRenderer) string {
+	return m.footer(render, width)
 }

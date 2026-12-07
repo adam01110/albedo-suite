@@ -234,6 +234,8 @@ fn create(ledger: store.Store, id: String) -> Nil {
         None,
         False,
         None,
+        None,
+        None,
       ),
     )
   Nil
@@ -752,7 +754,8 @@ pub fn tool_counts() -> Nil {
             }
         }
       })
-      store.close(ledger)
+      let _ = store.close(ledger)
+      Nil
     },
   )
 }

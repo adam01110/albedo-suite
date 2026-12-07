@@ -23,7 +23,7 @@ import albedo_ext_opencode_go/wire
 import albedo_model as types
 import albedo_openai
 import albedo_openai/bridge
-import albedo_openai/opencode as gateway
+import albedo_opencode as gateway
 import albedo_sdk/extension
 import albedo_sdk/key_environment
 import gleam/dict.{type Dict}

@@ -62,6 +62,29 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 
+		// The question dock owns keys while open, except the ones that scroll
+		// the transcript it asks about.
+		if key := msg.String(); m.questions.focused() && key != "pgup" && key != "pgdown" {
+			action := m.questions.handleKey(msg)
+			m.syncLayout()
+			switch action {
+			case questionSubmit:
+				return m.settleQuestionsCmd(false), true
+			case questionDismiss:
+				return m.settleQuestionsCmd(true), true
+			case questionQuit:
+				m.Close()
+				return func() tea.Msg { return ChatQuitMsg{} }, true
+			}
+			return nil, true
+		}
+
+		if m.questions.hasOpen() && m.questions.stowed && msg.String() == "tab" && m.TextArea.Value() == "" {
+			m.questions.stowed = false
+			m.syncLayout()
+			return nil, true
+		}
+
 		if m.moved != nil {
 			if cmd, handled := m.answerMoved(msg); handled {
 				return cmd, true
@@ -81,6 +104,14 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 			return func() tea.Msg { return ChatBackToSessionsMsg{} }, true
 		}
 
+		// ctrl+c clears a draft first, so quitting takes a second press.
+		if msg.String() == "ctrl+c" && m.editing == nil && m.TextArea.Value() != "" {
+			m.TextArea.Reset()
+			m.Images.restore(nil)
+			m.Pastes.restore(nil)
+			m.syncLayout()
+			return nil, true
+		}
 		if msg.String() == "ctrl+c" || (msg.String() == "ctrl+d" && m.TextArea.Focused() && m.TextArea.Value() == "") {
 			m.Close()
 			return func() tea.Msg { return ChatQuitMsg{} }, true
@@ -121,6 +152,12 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 			return tea.Batch(cmds...), true
 		}
 
+		step := deleteChar
+		if msg.String() == "backspace" {
+			step = m.backspace.press(time.Now())
+		} else {
+			m.backspace = heldBackspace{}
+		}
 		switch msg.String() {
 		case "ctrl+shift+o":
 			return m.toggleLatestShell(), true
@@ -152,8 +189,11 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 		case "ctrl+v":
 			return m.pasteImage(), true
 		case "backspace", "ctrl+h", "ctrl+w", "alt+backspace", "ctrl+backspace":
-			if m.deleteMarker(true) {
+			if step == deleteNothing || m.deleteMarker(true) {
 				return nil, true
+			}
+			if step == deleteWord {
+				return m.updateComposer(tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt}, cmds), true
 			}
 		case "delete":
 			if m.deleteMarker(false) {
@@ -229,6 +269,16 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 			if m.connecting() && (!strings.HasPrefix(trimmed, "/") || !m.isRecognizedCommand(trimmed)) {
 				return nil, true
 			}
+			if trimmed == "/questions" {
+				m.TextArea.Reset()
+				if m.questions.hasOpen() {
+					m.questions.stowed = false
+					m.syncLayout()
+					return nil, true
+				}
+				m.syncLayout()
+				return m.loadQuestionsCmd(true), true
+			}
 			if trimmed != "" {
 				m.TextArea.Reset()
 				m.vimSubmitted()
@@ -242,6 +292,9 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 		cmd := m.dragScrolled(msg)
 		return cmd, true
 	case tea.MouseMsg:
+		if m.terms != nil {
+			return nil, true
+		}
 		if m.btw.open {
 			if wheel, ok := msg.(tea.MouseWheelMsg); ok {
 				switch wheel.Button {
@@ -253,19 +306,32 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 			}
 			return nil, true
 		}
-		firstRow := 2 + m.noticeChromeRows()
+		// A motion outside a drag moves nothing, so it skips measuring the
+		// composer, which walks every row of a long draft (albedo-suite).
+		if _, ok := msg.(tea.MouseMotionMsg); ok && !m.composerDragging && m.dragAnchor == nil {
+			return nil, true
+		}
+		layout := m.chatLayout()
+		firstRow := layout.transcriptTop
 		mouse := msg.Mouse()
 		point := func() Point {
 			screen := max(0, min(m.Viewport.Height()-1, mouse.Y-firstRow))
-			return Point{Row: m.scrollOffset + screen, Col: max(0, min(m.Viewport.Width(), mouse.X-chatMargin))}
+			return Point{Row: m.scrollOffset + screen, Col: max(0, min(m.Viewport.Width(), mouse.X))}
 		}
 		switch msg := msg.(type) {
 		case tea.MouseReleaseMsg:
+			if m.composerDragging && m.frame != nil {
+				m.frame.forgetComposer()
+				m.TextArea.ExtendSelection(mouse.X, mouse.Y-layout.editorTop)
+				m.TextArea.EndSelection()
+				m.composerDragging = false
+				return nil, true
+			}
 			if m.dragAnchor == nil {
 				return nil, true
 			}
 			m.dragHead = point()
-			sel := Selection{Anchor: *m.dragAnchor, Head: m.dragHead, Gutter: railWidth}
+			sel := Selection{Anchor: *m.dragAnchor, Head: m.dragHead, Gutter: m.Renderer.railWidth()}
 			isCtrl := m.dragCtrl || mouse.Mod.Contains(tea.ModCtrl) || mouse.Mod.Contains(tea.ModSuper)
 			m.dragAnchor, m.dragDir, m.dragCtrl = nil, 0, false
 			if isCtrl {
@@ -283,12 +349,42 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 				return cmd, true
 			}
 		case tea.MouseMotionMsg:
+			if m.composerDragging && m.frame != nil {
+				m.frame.forgetComposer()
+				m.TextArea.ExtendSelection(mouse.X, mouse.Y-layout.editorTop)
+				return nil, true
+			}
 			if m.dragAnchor != nil {
 				m.dragHead = point()
 				cmd := m.steerDragScroll(mouse.Y - firstRow)
 				return cmd, true
 			}
 		case tea.MouseClickMsg:
+			if msg.Button == tea.MouseLeft && len(m.effortOptions) > 0 {
+				visible := m.effortVisibleRows()
+				row := mouse.Y - (layout.editorTop + 3)
+				if row >= 0 && row < visible {
+					m.effortSelected = m.effortWindowStart() + row
+				}
+				return nil, true
+			}
+			if msg.Button == tea.MouseLeft && m.frame != nil && mouse.Y >= layout.editorTop {
+				y := mouse.Y - layout.editorTop
+				if y < layout.editorHeight {
+					cmd := m.TextArea.Focus()
+					m.frame.forgetComposer()
+					m.TextArea.BeginSelection(mouse.X, y)
+					m.composerDragging = true
+					m.syncLayout()
+					return cmd, true
+				}
+				matches := m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor())
+				start, end := m.CommandMenu.window(len(matches))
+				if i := start + y - layout.editorHeight; i >= start && i < end {
+					m.CommandMenu.Selected = i
+				}
+				return nil, true
+			}
 			if msg.Button == tea.MouseLeft && mouse.Y >= firstRow && mouse.Y < firstRow+m.Viewport.Height() {
 				pt := point()
 				m.dragAnchor = &pt
@@ -296,6 +392,29 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 				m.dragCtrl = mouse.Mod.Contains(tea.ModCtrl) || mouse.Mod.Contains(tea.ModSuper)
 			}
 		case tea.MouseWheelMsg:
+			if len(m.effortOptions) == 0 && m.frame != nil {
+				matches := m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor())
+				start, end := m.CommandMenu.window(len(matches))
+				y := mouse.Y - layout.menuTop
+				if y >= 0 && y < end-start {
+					switch msg.Button {
+					case tea.MouseWheelDown:
+						m.CommandMenu.Selected = min(len(matches)-1, m.CommandMenu.Selected+1)
+					case tea.MouseWheelUp:
+						m.CommandMenu.Selected = max(0, m.CommandMenu.Selected-1)
+					}
+					return nil, true
+				}
+			}
+			if len(m.effortOptions) > 0 {
+				switch msg.Button {
+				case tea.MouseWheelUp:
+					m.effortSelected = max(0, m.effortSelected-1)
+				case tea.MouseWheelDown:
+					m.effortSelected = min(len(m.effortOptions)-1, m.effortSelected+1)
+				}
+				return nil, true
+			}
 			switch msg.Button {
 			case tea.MouseWheelUp:
 				m.scrollBy(-3)
@@ -308,6 +427,11 @@ func (m *ChatModel) handleInput(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		return nil, true
 	case tea.PasteMsg:
+		if m.questions.focused() {
+			m.questions.paste(msg.Content)
+			m.syncLayout()
+			return nil, true
+		}
 		text := strings.ReplaceAll(msg.Content, "\r\n", "\n")
 		if !collapses(text) {
 			return nil, false
@@ -363,13 +487,13 @@ func (m *ChatModel) updateComposer(msg tea.Msg, cmds []tea.Cmd) tea.Cmd {
 	default:
 		defer m.trackComposerEdit()()
 	}
-	oldRows := m.inputRows()
+	oldRows := m.chatLayout().inputRows
 	var taCmd tea.Cmd
 	m.TextArea, taCmd = m.TextArea.Update(msg)
 	// any message may move the caret, a selection or the virtual cursor without
 	// changing the value the input block is cached on
 	m.frame.forgetComposer()
-	if m.inputRows() != oldRows {
+	if m.chatLayout().inputRows != oldRows {
 		m.syncLayout()
 	}
 	cmds = append(cmds, taCmd)
@@ -423,7 +547,7 @@ func (m *ChatModel) isRecognizedCommand(input string) bool {
 	fields := strings.Fields(trimmed)
 	token, typed := fields[0], len(fields) > 1
 	switch token {
-	case "/a", "/agents", "/sessions", "/q", "/quit", "/exit", "/new", "/model", "/extensions",
+	case "/a", "/agents", "/sessions", "/q", "/quit", "/exit", "/new", "/persona", "/personas", "/model", "/extensions",
 		"/plugins", "/tree", "/fork", "/btw", "/quota", "/usage", "/context", "/t", "/thinking", "/v", "/verbose",
 		"/status", "/login", "/accounts", "/mouse", "/skills", "/instructions", "/mcp", "/cd", "/effort", "/compact", "/kernel", "/reload",
 		"/work", "/paperclips", "/webhooks", "/discord", "/config", "/settings":
@@ -479,6 +603,17 @@ func (m *ChatModel) termsKey(msg tea.KeyPressMsg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// fitsOneMessage reports whether images stay inside what one prompt carries,
+// telling the person how far over they are when they do not.
+func (m *ChatModel) fitsOneMessage(images []pastedImage) bool {
+	total := attachmentBytes(images)
+	if total <= MaxMessageBytes {
+		return true
+	}
+	m.AddError(fmt.Sprintf("Attachments are %d MiB together. One prompt sends at most %d MiB; remove some.", (total+(1<<20)-1)>>20, MaxMessageBytes>>20))
+	return false
+}
+
 // submitPrompt sends input as a message, or queues it behind the turn.
 func (m *ChatModel) submitPrompt(input string, cmds *[]tea.Cmd) {
 	if m.pendingSendCount() >= MaxPendingUsers {
@@ -497,6 +632,9 @@ func (m *ChatModel) submitPrompt(input string, cmds *[]tea.Cmd) {
 	if !continuation {
 		var pasted []pastedImage
 		input, pasted = m.Images.resolve(input)
+		if !m.fitsOneMessage(pasted) {
+			return
+		}
 		for _, image := range pasted {
 			images = append(images, image.ImageAttachment)
 		}
@@ -577,6 +715,8 @@ func (m *ChatModel) handleSubmittedCommand(input string, cmds *[]tea.Cmd) {
 		emit(ChatQuitMsg{})
 	case "/new":
 		emit(ChatNewSessionMsg{})
+	case "/persona", "/personas":
+		emit(ChatExecuteCommandMsg{Name: trimmed})
 	case "/model":
 		emit(ChatOpenModelPickerMsg{})
 	case "/extensions", "/plugins":

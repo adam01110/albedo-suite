@@ -31,7 +31,6 @@ import albedo_sdk/store
 import albedo_sdk/usage_feed.{type Limit, type Report, type Target}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
-import gleam/erlang/atom
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/io
@@ -657,12 +656,6 @@ pub type Filter {
   Trail(provider: String, account: String, limit: String, since: Option(Int))
 }
 
-@external(erlang, "calendar", "rfc3339_to_system_time")
-fn erlang_rfc3339_to_system_time(
-  stamp: String,
-  options: List(#(atom.Atom, atom.Atom)),
-) -> Int
-
 /// The history filter a request's parameters name: every reading, or one
 /// account's limit when provider, account and limit all are given, from
 /// `quota_since` when that is given too. Anything else is refused.
@@ -676,7 +669,7 @@ pub fn filter_from(
     list.key_find(parameters, "quota_since")
   {
     Ok(provider), Ok(account), Ok(limit_id), Ok(since) ->
-      case parse_rfc3339(since) {
+      case albedo_clock.parse_rfc3339(since) {
         Ok(since_ms) -> Ok(Trail(provider, account, limit_id, Some(since_ms)))
         Error(_) -> Error("invalid quota_since")
       }
@@ -691,16 +684,6 @@ pub fn filter_from(
       Error(
         "quota_provider, quota_account, and quota_limit must all be provided together",
       )
-  }
-}
-
-pub fn parse_rfc3339(stamp: String) -> Result(Int, Nil) {
-  let opts = [#(atom.create("unit"), atom.create("millisecond"))]
-  case
-    albedo_protect.attempt(fn() { erlang_rfc3339_to_system_time(stamp, opts) })
-  {
-    Ok(ms) -> Ok(ms)
-    Error(_) -> Error(Nil)
   }
 }
 

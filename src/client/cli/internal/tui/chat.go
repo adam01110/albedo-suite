@@ -2,6 +2,7 @@ package tui
 
 import (
 	"albedo/cli/internal/daemon"
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -96,6 +97,7 @@ type liveRowsKey struct {
 const liveFrame = 120 * time.Millisecond
 
 type ChatModel struct {
+	openingPreview    []HistoryEntry
 	transcript        transcriptState
 	Renderer          TranscriptRenderer
 	liveDrawn         time.Time
@@ -204,9 +206,11 @@ type ChatModel struct {
 	CommandMenu       CommandMenuModel
 	Status            daemon.AgentStatus
 	btw               btwState
+	questions         questionDock
 	terminalClipboard terminalClipboardRead
 	Viewport          pane
 	TextArea          textarea.Model
+	backspace         heldBackspace
 	burstRowsKey      burstRowsKey
 	dragHead          Point
 	liveInterval      time.Duration
@@ -241,13 +245,14 @@ type ChatModel struct {
 	liveDue         bool
 	// queueHold is set while a hold on a queued message is in flight, so a
 	// second Up does not hold the same message twice.
-	queueHold       bool
-	dragCtrl        bool
-	Follow          bool
-	TurnFailed      bool
-	Stopping        bool
-	Stopped         bool
-	animationActive bool
+	queueHold        bool
+	dragCtrl         bool
+	composerDragging bool
+	Follow           bool
+	TurnFailed       bool
+	Stopping         bool
+	Stopped          bool
+	animationActive  bool
 	// blurred is set while the terminal reports it is unfocused, where a face
 	// nobody sees is not worth a frame.
 	blurred bool
@@ -310,7 +315,7 @@ func NewChatModel(session *daemon.Session, client *daemon.ChatClient) ChatModel 
 	m := ChatModel{
 		SessionID:    session.ID,
 		Generation:   gen,
-		AgentName:    "albedo",
+		AgentName:    cmp.Or(session.AssistantName, "albedo"),
 		Workspace:    session.Workspace,
 		Host:         sessionHost(*session),
 		Model:        session.Model,
@@ -431,12 +436,12 @@ func (m ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Err == nil && msg.Status != nil && msg.Revision == m.statusRevision {
-			previousChrome := m.chromeRows()
+			previousHeight := m.chatLayout().transcriptHeight
 			m.Status = *msg.Status
 			m.Glances = msg.Glances
 			if m.sidebarWidth() != m.layoutSidebar {
 				m.SetSize(m.Width, m.Height)
-			} else if m.chromeRows() != previousChrome {
+			} else if m.chatLayout().transcriptHeight != previousHeight {
 				m.syncViewportHeight()
 			}
 			defer m.reseedMood()
@@ -460,6 +465,30 @@ func (m ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 		home := m.hostHomeCmd()
 		return m, tea.Batch(m.startAnimation(), m.statusPollCmd(), home, m.takeTurnNotification())
 
+	case ChatQuestionsLoadedMsg:
+		if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
+			return m, nil
+		}
+		// A failed read keeps the last sets it did read.
+		if msg.RequestGen < m.questions.reqGen || msg.Err != nil {
+			return m, nil
+		}
+		m.questions.applySets(msg.Sets, strings.TrimSpace(m.TextArea.Value()) != "", msg.ForceOpen)
+		m.syncLayout()
+		return m, nil
+
+	case ChatQuestionsSettledMsg:
+		if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
+			return m, nil
+		}
+		m.questions.submitting = false
+		if msg.Err != nil {
+			m.questions.errMsg = msg.Err.Error()
+		}
+		m.syncLayout()
+		// Re-read after a refused answer too: the set may have settled elsewhere.
+		return m, m.loadQuestionsCmd(false)
+
 	case ChatDirenvMsg:
 		return m, m.direnvAnswered(msg)
 
@@ -478,6 +507,9 @@ func (m ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 			m.statusRevision++
 		}
 		if msg.Event.Type == daemon.EventInvalidate {
+			if msg.Event.Invalidation != nil && strings.HasPrefix(msg.Event.Invalidation.URL, "/extensions/questions/") {
+				return m, tea.Batch(m.waitForNextEvent(), m.loadQuestionsCmd(false))
+			}
 			return m, m.waitForNextEvent()
 		}
 		before, entries := m.transcript, m.History.Len()
@@ -507,7 +539,13 @@ func (m ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 			fade, window = m.cacheFadeCmd(), m.windowCmd()
 		}
 		var reconcile []tea.Cmd
+		// An answer given somewhere this client hears no notice from, such as a
+		// Discord card, still arrives as the person's message.
+		if msg.Event.Type == daemon.EventUser && !msg.Event.Replayed && m.questions.hasOpen() {
+			reconcile = append(reconcile, m.loadQuestionsCmd(false))
+		}
 		if msg.Event.Type == daemon.EventReset {
+			reconcile = append(reconcile, m.loadQuestionsCmd(false))
 			for _, pending := range m.pendingUsers {
 				if pending.Handle != nil && !pending.Expired {
 					reconcile = append(reconcile, m.queryOperationCmd(pending.Handle))

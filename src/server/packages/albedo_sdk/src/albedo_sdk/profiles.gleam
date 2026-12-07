@@ -94,6 +94,31 @@ pub fn profiles(
   home: String,
 ) -> Result(List(Result(Provider, #(String, Failure))), Failure) {
   use config <- result.map(load(home))
+  listed(config)
+}
+
+/// Decode the profile listing and retain its raw settings from the same read.
+pub fn profiles_with_settings(
+  home: String,
+) -> Result(
+  #(List(Result(Provider, #(String, Failure))), Dict(String, Dynamic)),
+  Failure,
+) {
+  use raw <- result.try(read_for_listing(home))
+  use config <- result.map(
+    decode.run(raw, configuration_decoder())
+    |> result.replace_error(InvalidConfig),
+  )
+  let settings =
+    decode.run(
+      raw,
+      decode.at(["providers"], decode.dict(decode.string, decode.dynamic)),
+    )
+    |> result.unwrap(dict.from_list([#("default", raw)]))
+  #(listed(config), settings)
+}
+
+fn listed(config: Configuration) -> List(Result(Provider, #(String, Failure))) {
   config.providers
   |> dict.keys
   |> list.sort(string.compare)
@@ -133,17 +158,30 @@ fn configured(
 }
 
 fn load(home: String) -> Result(Configuration, Failure) {
-  use raw <- result.try(
-    read_config(home)
-    |> result.map_error(fn(error) {
-      case error {
-        Missing -> NotConfigured
-        Invalid -> InvalidConfig
-      }
-    }),
-  )
+  use raw <- result.try(read_for_listing(home))
   decode.run(raw, configuration_decoder())
   |> result.replace_error(InvalidConfig)
+}
+
+fn read_for_listing(home: String) -> Result(Dynamic, Failure) {
+  read_config(home)
+  |> result.map_error(fn(error) {
+    case error {
+      Missing -> NotConfigured
+      Invalid -> InvalidConfig
+    }
+  })
+}
+
+/// Decode and validate an already read saved profile.
+pub fn decode_saved(
+  name: String,
+  settings: Dynamic,
+) -> Result(Provider, Failure) {
+  configured(
+    Configuration(name, dict.from_list([#(name, saved_provider(settings))])),
+    name,
+  )
 }
 
 fn configuration_decoder() -> decode.Decoder(Configuration) {
@@ -154,28 +192,26 @@ fn named_decoder() -> decode.Decoder(Configuration) {
   use active <- decode.optional_field("active", "", decode.string)
   use providers <- decode.field(
     "providers",
-    decode.dict(
-      decode.string,
-      decode.dynamic
-        |> decode.map(fn(value) {
-          // A missing `enabled` means enabled; a disabled profile stays saved.
-          use enabled <- result.try(
-            decode.run(value, {
-              use enabled <- decode.optional_field("enabled", True, decode.bool)
-              decode.success(enabled)
-            })
-            |> result.replace_error(InvalidConfig),
-          )
-          case enabled {
-            False -> Error(Disabled)
-            True ->
-              decode.run(value, provider_decoder())
-              |> result.replace_error(InvalidConfig)
-          }
-        }),
-    ),
+    decode.dict(decode.string, decode.dynamic |> decode.map(saved_provider)),
   )
   decode.success(Configuration(active, providers))
+}
+
+/// A missing `enabled` means enabled; a disabled profile stays saved.
+fn saved_provider(value: Dynamic) -> Result(Provider, Failure) {
+  use enabled <- result.try(
+    decode.run(value, {
+      use enabled <- decode.optional_field("enabled", True, decode.bool)
+      decode.success(enabled)
+    })
+    |> result.replace_error(InvalidConfig),
+  )
+  case enabled {
+    False -> Error(Disabled)
+    True ->
+      decode.run(value, provider_decoder())
+      |> result.replace_error(InvalidConfig)
+  }
 }
 
 fn legacy_decoder() -> decode.Decoder(Configuration) {
@@ -300,10 +336,15 @@ pub fn select_default(
   use config <- result.try(
     validate_saved_config(settings_store.read_dynamic(home, "config.json")),
   )
-  let profiles = settings_store.object("providers", config)
-  let assert Ok(selected) = dict.get(profiles, provider)
-  let assert Ok(selected) =
-    decode.run(selected, decode.dict(decode.string, decode.dynamic))
+  use profiles <- result.try(settings_store.section(config, "providers"))
+  use selected_raw <- result.try(
+    dict.get(profiles, provider)
+    |> result.replace_error(explain(ActiveMissing)),
+  )
+  use selected <- result.try(
+    decode.run(selected_raw, decode.dict(decode.string, decode.dynamic))
+    |> result.replace_error(explain(InvalidConfig)),
+  )
   let selected =
     dict.insert(selected, "model", settings_store.to_dynamic(model))
   let config =
@@ -473,9 +514,14 @@ pub fn validate_saved_config(
   config: Dynamic,
 ) -> Result(Dict(String, Dynamic), String) {
   use named <- result.try(named_config(config))
-  let assert Ok(providers) = dict.get(named, "providers")
-  let assert Ok(profiles) =
+  use providers <- result.try(
+    dict.get(named, "providers")
+    |> result.replace_error("invalid settings section"),
+  )
+  use profiles <- result.try(
     decode.run(providers, decode.dict(decode.string, decode.dynamic))
+    |> result.replace_error("invalid settings section"),
+  )
   use _ <- result.try(
     list.try_each(dict.to_list(profiles), fn(entry) {
       validate_profile(entry.0, entry.1)

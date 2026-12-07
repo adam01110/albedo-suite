@@ -210,7 +210,8 @@ fn delta_fields(
   #(output_index, item_id, delta)
 }
 
-/// A function call's item opens with its name, before any of its arguments.
+/// A function call's item opens with its name and call id, before any of its
+/// arguments.
 fn output_item_added(
   state: State,
   value: dynamic.Dynamic,
@@ -221,7 +222,7 @@ fn output_item_added(
       None,
       decode.optional(decode.int),
     )
-    use #(kind, name, id) <- decode.field("item", {
+    use #(kind, name, id, call_id) <- decode.field("item", {
       use kind <- decode.field("type", decode.string)
       use name <- decode.optional_field("name", "", decode.string)
       use id <- decode.optional_field(
@@ -229,11 +230,16 @@ fn output_item_added(
         None,
         decode.optional(decode.string),
       )
-      decode.success(#(kind, name, id))
+      use call_id <- decode.optional_field(
+        "call_id",
+        "",
+        decode.optional(decode.string) |> decode.map(option.unwrap(_, "")),
+      )
+      decode.success(#(kind, name, id, call_id))
     })
-    decode.success(#(output_index, kind, name, id))
+    decode.success(#(output_index, kind, name, id, call_id))
   }
-  use #(output_index, kind, name, id) <- result.try(run(
+  use #(output_index, kind, name, id, call_id) <- result.try(run(
     value,
     decoder,
     "response.output_item.added",
@@ -252,7 +258,11 @@ fn output_item_added(
   case kind, name {
     "function_call", name if name != "" -> {
       let call_names = dict.insert(state.call_names, index, name)
-      Ok(#(State(..state, call_names:), [], None))
+      let events = case call_id {
+        "" -> []
+        call_id -> [types.CallStarted(index, call_id, name)]
+      }
+      Ok(#(State(..state, call_names:), events, None))
     }
     _, _ -> Ok(#(state, [], None))
   }

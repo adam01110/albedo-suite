@@ -2,6 +2,7 @@ package tui
 
 import (
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chrome"
 	"github.com/charmbracelet/x/ansi"
 	"math"
 	"strings"
@@ -9,14 +10,16 @@ import (
 	"time"
 )
 
+// The cost rides with the context stat, which the footer drops before the
+// keys when both do not fit.
 func TestVimFooterSessionCost(t *testing.T) {
-	for _, width := range []int{40, 60, 80, 120} {
+	for _, width := range []int{60, 80, 120} {
 		m := newTestChatModel(t, &daemon.Session{ID: "s", Provider: "openai"})
 		m.SetSize(width, 24)
 		prompt, cached, cost := 396000, 392000, 1.234
 		m.Usage = &daemon.Usage{Model: "old-model", PromptTokens: &prompt, CachedPromptTokens: &cached, SessionCostUSD: &cost}
 		m.Model = "new-model"
-		footer := ansi.Strip(m.renderFooter())
+		footer := ansi.Strip(m.footerLine(chrome.FooterLine))
 		if !strings.Contains(footer, "$1.23") || ansi.StringWidth(footer) > m.chatWidth() {
 			t.Fatalf("width=%d footer=%q", width, footer)
 		}

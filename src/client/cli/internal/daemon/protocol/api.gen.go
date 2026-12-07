@@ -433,6 +433,9 @@ type ArtifactVersion struct {
 	Version   int64          `json:"version"`
 }
 
+// AssistantName Display-safe assistant identity, independent of prompt content.
+type AssistantName = string
+
 // AttachmentToken 32 random bytes, canonical unpadded base64url (the last character carries no stray bits).
 type AttachmentToken = string
 
@@ -444,6 +447,25 @@ type Auth struct {
 
 // Binding JSON pointer resolves against the selected row, submitted form, or installed session snapshot. No expression language.
 type Binding = json.RawMessage
+
+// BrowserSessionPage defines model for BrowserSessionPage.
+type BrowserSessionPage struct {
+	Sessions []ID `json:"sessions"`
+}
+
+// BrowserView defines model for BrowserView.
+type BrowserView struct {
+	ID string `json:"id"`
+
+	// Owned Whether the kernel spawned this browser or attached to it.
+	Owned        bool    `json:"owned"`
+	RegisteredAt Counter `json:"registered_at"`
+}
+
+// BrowserViewPage defines model for BrowserViewPage.
+type BrowserViewPage struct {
+	Browsers []BrowserView `json:"browsers"`
+}
 
 // CachePolicyEntry defines model for CachePolicyEntry.
 type CachePolicyEntry struct {
@@ -656,6 +678,9 @@ type CheckpointPage struct {
 type ChildSessionIntent struct {
 	Address string `json:"address"`
 
+	// AssistantName Display-safe assistant identity, independent of prompt content.
+	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
+
 	// Effort Initial reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null or omission uses inherit.
 	Effort *string `json:"effort" nullable:"true"`
 
@@ -666,13 +691,19 @@ type ChildSessionIntent struct {
 	Name           string `json:"name"`
 
 	// ParentID Opaque identity. Never infer a resource type or route from its contents.
-	ParentID ID     `json:"parent_id"`
-	Task     string `json:"task"`
+	ParentID ID `json:"parent_id"`
+
+	// Prompts Resolved prompt values; null or omission uses legacy prompt behavior.
+	Prompts *PromptSet `json:"prompts,omitempty" nullable:"true"`
+	Task    string     `json:"task"`
 }
 
 // ChildSessionRequest defines model for ChildSessionRequest.
 type ChildSessionRequest struct {
 	Address string `json:"address"`
+
+	// AssistantName Display-safe assistant identity, independent of prompt content.
+	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
 
 	// Effort Initial reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null or omission uses inherit.
 	Effort *string `json:"effort,omitempty" nullable:"true"`
@@ -684,8 +715,11 @@ type ChildSessionRequest struct {
 	Name           string `json:"name"`
 
 	// ParentID Opaque identity. Never infer a resource type or route from its contents.
-	ParentID ID     `json:"parent_id"`
-	Task     string `json:"task"`
+	ParentID ID `json:"parent_id"`
+
+	// Prompts Resolved prompt values; null or omission uses legacy prompt behavior.
+	Prompts *PromptSet `json:"prompts,omitempty" nullable:"true"`
+	Task    string     `json:"task"`
 }
 
 // CollectionBatch Examples: {"events":[{"data":{"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"session_id":"01a0fcea-2b00-7000-8000-000000000001","status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null}},"type":"activity"}]}
@@ -978,14 +1012,14 @@ type DeclaredSetting struct {
 	// Key The key in the section of extensions.json.
 	Key string `json:"key"`
 
-	// Kind integer takes a whole number from minimum to maximum; text takes a non-empty string of at most 4096 bytes; limit takes a whole number from minimum to maximum, or -1 for no limit; map takes an object of at most 64 names to text, each name 1 to 64 bytes without whitespace or =, each value text, and unset reads as empty; choices takes an object like map whose values are each one of options or a name in the section's options_from map, a row left out being unset. An info field reports live text from its owner and cannot be patched.
+	// Kind integer takes a whole number from minimum to maximum; boolean takes true or false; text takes a non-empty string of at most 4096 bytes; limit takes a whole number from minimum to maximum, or -1 for no limit; map takes an object of at most 64 names to text, each name 1 to 64 bytes without whitespace or =, each value text, and unset reads as empty; choices takes an object like map whose values are each one of options or a name in the section's options_from map, a row left out being unset. An info field reports live text from its owner and cannot be patched.
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
 
-	// Maximum The largest integer accepted; null for text and map.
+	// Maximum The largest integer accepted; null for boolean, text, and map.
 	Maximum *int64 `json:"maximum" nullable:"true"`
 
-	// Minimum The smallest integer accepted; null for text and map.
+	// Minimum The smallest integer accepted; null for boolean, text, and map.
 	Minimum *int64 `json:"minimum" nullable:"true"`
 
 	// Options The fixed choices of a choices setting.
@@ -1126,6 +1160,9 @@ type DiscordBot struct {
 	Detail        *string    `json:"detail" nullable:"true"`
 	Enabled       bool       `json:"enabled"`
 
+	// ETag The bot's configuration revision, as the DiscordBotETag header describes.
+	ETag ETag `json:"etag"`
+
 	// ID Opaque identity. Never infer a resource type or route from its contents.
 	ID        ID      `json:"id"`
 	InviteURL *string `json:"invite_url" nullable:"true"`
@@ -1134,7 +1171,6 @@ type DiscordBot struct {
 	// OwnerID Discord snowflake as decimal text.
 	OwnerID  DiscordID `json:"owner_id"`
 	Requests Counter   `json:"requests"`
-	Revision int64     `json:"revision"`
 
 	// SessionID Opaque identity. Never infer a resource type or route from its contents.
 	SessionID ID              `json:"session_id"`
@@ -1159,11 +1195,10 @@ type DiscordBotPage struct {
 
 // DiscordBotPatch defines model for DiscordBotPatch.
 type DiscordBotPatch struct {
-	Enabled  PatchField[bool]   `json:"enabled,omitempty"`
-	Name     PatchField[string] `json:"name,omitempty"`
-	OwnerID  PatchField[string] `json:"owner_id,omitempty"`
-	Revision int64              `json:"revision"`
-	Token    PatchField[string] `json:"token,omitempty"`
+	Enabled PatchField[bool]   `json:"enabled,omitempty"`
+	Name    PatchField[string] `json:"name,omitempty"`
+	OwnerID PatchField[string] `json:"owner_id,omitempty"`
+	Token   PatchField[string] `json:"token,omitempty"`
 }
 
 // DiscordBotUser defines model for DiscordBotUser.
@@ -1795,7 +1830,7 @@ type ImageMetadata struct {
 	Width     int64            `json:"width"`
 }
 
-// ImageUpload Strict base64 of a picture, or of a whole audio or video clip; decoded headers and provider constraints are validated before admission. A clip of a type the session's model does not read is refused with 409 image_rejected. Clips that would take what the session's next request carries past 64 MiB of clips are refused with 409 media_budget; the shake route frees room.
+// ImageUpload Strict base64 of a picture, or of a whole audio or video clip; decoded headers and storage limits are validated before admission. Pictures are fitted to the model's edge limit when sent to the provider, without changing the stored original. A clip of a type the session's model does not read is refused with 409 image_rejected. Clips that would take what the session's next request carries past 64 MiB of clips are refused with 409 media_budget; the shake route frees room.
 type ImageUpload struct {
 	Data     string `json:"data"`
 	MimeType string `json:"mime_type"`
@@ -1882,6 +1917,136 @@ type Interruption struct {
 	State             string   `json:"state"`
 	Warnings          Warnings `json:"warnings"`
 }
+
+// IrohAddressPatch defines model for IrohAddressPatch.
+type IrohAddressPatch struct {
+	// Relay An HTTPS origin with no path, query, or fragment.
+	Relay  NullablePatchField[IrohRelay]  `json:"relay,omitempty" nullable:"true"`
+	WebURL NullablePatchField[IrohWebURL] `json:"web_url,omitempty" nullable:"true"`
+}
+
+// IrohAddresses defines model for IrohAddresses.
+type IrohAddresses struct {
+	Relay IrohRelay `json:"relay"`
+
+	// RelaySource Where the relay in effect comes from. saved: the user saved it. environment: no relay is saved, and ALBEDO_IROH_RELAY names it. automatic: the daemon chose it as the closest of n0's public relays, or took the built-in relay when it could not measure; it stays until the relay is reset. unchosen: nothing chose a relay yet, so the built-in relay is in effect. measures_relay in the listing says whether the next invitation measures and chooses.
+	RelaySource IrohRelaySource `json:"relay_source"`
+
+	// WebURL The web client an invitation link opens. HTTPS, or HTTP on the loopback interface, with a host every supported browser can open. The daemon writes the scheme and host in lower case.
+	WebURL IrohWebURL `json:"web_url"`
+}
+
+// IrohBrowser A grant keyed by the browser public signing key.
+type IrohBrowser struct {
+	ID IrohEndpointID `json:"id"`
+
+	// LastConnectedAt Unix timestamp in seconds.
+	LastConnectedAt int64 `json:"last_connected_at"`
+
+	// Name Trimmed browser label, up to 80 UTF-8 bytes and free of control characters.
+	Name IrohBrowserName `json:"name"`
+
+	// PairedAt Unix timestamp in seconds.
+	PairedAt int64 `json:"paired_at"`
+}
+
+// IrohBrowserName Trimmed browser label, up to 80 UTF-8 bytes and free of control characters.
+type IrohBrowserName = string
+
+// IrohBrowsers defines model for IrohBrowsers.
+type IrohBrowsers struct {
+	Browsers []IrohBrowser `json:"browsers"`
+
+	// DefaultRelay The relay in effect after the saved relay is reset to its default, ALBEDO_IROH_RELAY, when the daemon has it. Left out otherwise, and a reset then measures n0's public relays and chooses the closest.
+	DefaultRelay *IrohRelay `json:"default_relay,omitempty"`
+
+	// Enabled Whether pairing is on. The companion may still be starting.
+	Enabled bool `json:"enabled"`
+
+	// MeasuresRelay Whether the next invitation first measures n0's public relays and saves the closest as the automatic relay. True only while pairing is off, no relay is saved or set by ALBEDO_IROH_RELAY, no automatic relay is saved, and no app is paired. Otherwise the next invitation uses the relay listed here.
+	MeasuresRelay bool      `json:"measures_relay"`
+	Relay         IrohRelay `json:"relay"`
+
+	// RelaySource Where the relay in effect comes from. saved: the user saved it. environment: no relay is saved, and ALBEDO_IROH_RELAY names it. automatic: the daemon chose it as the closest of n0's public relays, or took the built-in relay when it could not measure; it stays until the relay is reset. unchosen: nothing chose a relay yet, so the built-in relay is in effect. measures_relay in the listing says whether the next invitation measures and chooses.
+	RelaySource IrohRelaySource `json:"relay_source"`
+
+	// WebURL The web client an invitation link opens. HTTPS, or HTTP on the loopback interface, with a host every supported browser can open. The daemon writes the scheme and host in lower case.
+	WebURL IrohWebURL `json:"web_url"`
+}
+
+// IrohEndpoint defines model for IrohEndpoint.
+type IrohEndpoint struct {
+	EndpointID IrohEndpointID `json:"endpoint_id"`
+	Relay      IrohRelay      `json:"relay"`
+}
+
+// IrohEndpointID defines model for IrohEndpointId.
+type IrohEndpointID = string
+
+// IrohInvitation defines model for IrohInvitation.
+type IrohInvitation struct {
+	Code       string         `json:"code"`
+	EndpointID IrohEndpointID `json:"endpoint_id"`
+
+	// ExpiresAt Unix timestamp in seconds, shown to the reader only. 0 means no expiry is shown, when the daemon's clock gives a time past 32 bits. The invitation still expires five minutes after it was issued.
+	ExpiresAt int64 `json:"expires_at"`
+
+	// Name The daemon machine's short host name, for display in the invitation. Left out when the host name is not a plain label.
+	Name  *string   `json:"name,omitempty"`
+	Relay IrohRelay `json:"relay"`
+
+	// WebURL The web client an invitation link opens. HTTPS, or HTTP on the loopback interface, with a host every supported browser can open. The daemon writes the scheme and host in lower case.
+	WebURL IrohWebURL `json:"web_url"`
+}
+
+// IrohInviteRequest defines model for IrohInviteRequest.
+type IrohInviteRequest struct {
+	// Name Trimmed browser label, up to 80 UTF-8 bytes and free of control characters.
+	Name *IrohBrowserName `json:"name,omitempty"`
+
+	// WebURL A web address for this invitation only, checked like a saved one before the invitation is made. It is not saved. The response's web_url is the address the invitation opens.
+	WebURL *IrohWebURL `json:"web_url,omitempty"`
+}
+
+// IrohMove defines model for IrohMove.
+type IrohMove struct {
+	// ExpiresIn Seconds left to confirm through the new relay.
+	ExpiresIn int64 `json:"expires_in"`
+
+	// Move The one-time token that confirms this move.
+	Move  string    `json:"move"`
+	Relay IrohRelay `json:"relay"`
+}
+
+// IrohMoveRequest defines model for IrohMoveRequest.
+type IrohMoveRequest struct {
+	// Relay An HTTPS origin with no path, query, or fragment, or null for the default relay. A null relay with no default_relay measures n0's public relays first, and moves to the closest.
+	Relay *IrohRelay `json:"relay" nullable:"true"`
+}
+
+// IrohRedemption defines model for IrohRedemption.
+type IrohRedemption struct {
+	Code string `json:"code"`
+
+	// Name Trimmed browser label, up to 80 UTF-8 bytes and free of control characters.
+	Name     IrohBrowserName `json:"name"`
+	SignerID IrohEndpointID  `json:"signer_id"`
+}
+
+// IrohRelay defines model for IrohRelay.
+type IrohRelay = string
+
+// IrohRelaySource Where the relay in effect comes from. saved: the user saved it. environment: no relay is saved, and ALBEDO_IROH_RELAY names it. automatic: the daemon chose it as the closest of n0's public relays, or took the built-in relay when it could not measure; it stays until the relay is reset. unchosen: nothing chose a relay yet, so the built-in relay is in effect. measures_relay in the listing says whether the next invitation measures and chooses.
+type IrohRelaySource = string
+
+// IrohRenameRequest defines model for IrohRenameRequest.
+type IrohRenameRequest struct {
+	// Name Trimmed browser label, up to 80 UTF-8 bytes and free of control characters.
+	Name IrohBrowserName `json:"name"`
+}
+
+// IrohWebURL The web client an invitation link opens. HTTPS, or HTTP on the loopback interface, with a host every supported browser can open. The daemon writes the scheme and host in lower case.
+type IrohWebURL = string
 
 // JJFacts defines model for JJFacts.
 type JJFacts struct {
@@ -2167,38 +2332,52 @@ type MCPDefinition struct {
 	Arguments []string `json:"arguments"`
 
 	// Auth A server's OAuth sign-in. none until the server asks for one; needs_sign_in when it asked and albedo has no usable token, signed_in, or signed_out after the user signed out. Start a sign-in with PUT /auth/logins/{login_id} and provider mcp:<server>. Tokens and client secrets never appear.
-	Auth              MCPAuth                `json:"auth"`
-	BearerTokenEnvVar *string                `json:"bearer_token_env_var" nullable:"true"`
-	CallTimeoutMs     int64                  `json:"call_timeout_ms"`
-	Command           *string                `json:"command" nullable:"true"`
-	Cwd               *Workspace             `json:"cwd" nullable:"true"`
-	DisabledTools     []string               `json:"disabled_tools"`
-	Enabled           bool                   `json:"enabled"`
-	EnabledTools      []string               `json:"enabled_tools" nullable:"true"`
-	Environment       map[string]ValueSource `json:"environment"`
-	Headers           map[string]ValueSource `json:"headers"`
-	SecretPresence    SecretPresence         `json:"secret_presence"`
-	StartupTimeoutMs  int64                  `json:"startup_timeout_ms"`
-	Transport         string                 `json:"transport"`
-	URL               *string                `json:"url" nullable:"true"`
+	Auth              MCPAuth `json:"auth"`
+	BearerTokenEnvVar *string `json:"bearer_token_env_var" nullable:"true"`
+	CallTimeoutMs     int64   `json:"call_timeout_ms"`
+
+	// Channel Whether sessions may subscribe to this server's channel notifications.
+	Channel       bool                   `json:"channel"`
+	Command       *string                `json:"command" nullable:"true"`
+	Cwd           *Workspace             `json:"cwd" nullable:"true"`
+	DisabledTools []string               `json:"disabled_tools"`
+	Enabled       bool                   `json:"enabled"`
+	EnabledTools  []string               `json:"enabled_tools" nullable:"true"`
+	Environment   map[string]ValueSource `json:"environment"`
+	Headers       map[string]ValueSource `json:"headers"`
+
+	// Oauth False never signs in with OAuth, so an HTTP server that asks for authorization fails to connect. Stdio and socket servers keep it true.
+	Oauth            bool           `json:"oauth"`
+	SecretPresence   SecretPresence `json:"secret_presence"`
+	Socket           *string        `json:"socket" nullable:"true"`
+	StartupTimeoutMs int64          `json:"startup_timeout_ms"`
+	Transport        string         `json:"transport"`
+	URL              *string        `json:"url" nullable:"true"`
 }
 
-// MCPDefinitionPatch Partial merge patch. Public and secret sources cannot overlap. HTTP and stdio fields are validated against transport on the complete candidate. Public environment/header entries accept null removal; a null whole map clears it. Switching credential sources removes the former source in the same patch.
+// MCPDefinitionPatch Partial merge patch. Public and secret sources cannot overlap. HTTP, stdio and socket fields are validated against transport on the complete candidate. Public environment/header entries accept null removal; a null whole map clears it. Switching credential sources removes the former source in the same patch.
 type MCPDefinitionPatch struct {
-	Arguments         PatchField[[]string]                        `json:"arguments,omitempty"`
-	BearerTokenEnvVar NullablePatchField[string]                  `json:"bearer_token_env_var,omitempty" nullable:"true"`
-	CallTimeoutMs     PatchField[int64]                           `json:"call_timeout_ms,omitempty"`
-	Command           NullablePatchField[string]                  `json:"command,omitempty" nullable:"true"`
-	Cwd               NullablePatchField[Workspace]               `json:"cwd,omitempty" nullable:"true"`
-	DisabledTools     PatchField[[]string]                        `json:"disabled_tools,omitempty"`
-	Enabled           PatchField[bool]                            `json:"enabled,omitempty"`
-	EnabledTools      NullablePatchField[[]string]                `json:"enabled_tools,omitempty" nullable:"true"`
-	Environment       NullablePatchField[map[string]*ValueSource] `json:"environment,omitempty" nullable:"true"`
-	Headers           NullablePatchField[map[string]*ValueSource] `json:"headers,omitempty" nullable:"true"`
-	Secrets           PatchField[MCPSecretsPatch]                 `json:"secrets,omitempty"`
-	StartupTimeoutMs  PatchField[int64]                           `json:"startup_timeout_ms,omitempty"`
-	Transport         PatchField[string]                          `json:"transport,omitempty"`
-	URL               NullablePatchField[string]                  `json:"url,omitempty" nullable:"true"`
+	Arguments         PatchField[[]string]       `json:"arguments,omitempty"`
+	BearerTokenEnvVar NullablePatchField[string] `json:"bearer_token_env_var,omitempty" nullable:"true"`
+	CallTimeoutMs     PatchField[int64]          `json:"call_timeout_ms,omitempty"`
+
+	// Channel Whether sessions may subscribe to this server's channel notifications.
+	Channel       PatchField[bool]                            `json:"channel,omitempty"`
+	Command       NullablePatchField[string]                  `json:"command,omitempty" nullable:"true"`
+	Cwd           NullablePatchField[Workspace]               `json:"cwd,omitempty" nullable:"true"`
+	DisabledTools PatchField[[]string]                        `json:"disabled_tools,omitempty"`
+	Enabled       PatchField[bool]                            `json:"enabled,omitempty"`
+	EnabledTools  NullablePatchField[[]string]                `json:"enabled_tools,omitempty" nullable:"true"`
+	Environment   NullablePatchField[map[string]*ValueSource] `json:"environment,omitempty" nullable:"true"`
+	Headers       NullablePatchField[map[string]*ValueSource] `json:"headers,omitempty" nullable:"true"`
+
+	// Oauth False never signs in with OAuth, so an HTTP server that asks for authorization fails to connect. Stdio and socket servers keep it true.
+	Oauth            PatchField[bool]            `json:"oauth,omitempty"`
+	Secrets          PatchField[MCPSecretsPatch] `json:"secrets,omitempty"`
+	Socket           NullablePatchField[string]  `json:"socket,omitempty" nullable:"true"`
+	StartupTimeoutMs PatchField[int64]           `json:"startup_timeout_ms,omitempty"`
+	Transport        PatchField[string]          `json:"transport,omitempty"`
+	URL              NullablePatchField[string]  `json:"url,omitempty" nullable:"true"`
 }
 
 // MCPSecretsPatch defines model for MCPSecretsPatch.
@@ -2279,6 +2458,9 @@ type MessageInputRequest struct {
 	// Images Attached in order; the text's numbered image markers say where each was attached.
 	Images []MessageImage `json:"images,omitempty"`
 	Kind   string         `json:"kind"`
+
+	// ObservedAnswer Assistant message ID from session activity. Input admission requires the session to remain idle and waiting on that answer. A mismatch returns 409 observed_answer_changed. Supply only when admitting a new input.
+	ObservedAnswer *string `json:"observed_answer,omitempty"`
 
 	// Pastes Pasted text the text marks by number; a long one is saved to a file the model reads.
 	Pastes []string `json:"pastes,omitempty"`
@@ -2435,6 +2617,9 @@ type MoveProgress struct {
 
 // NewSessionIntent defines model for NewSessionIntent.
 type NewSessionIntent struct {
+	// AssistantName Display-safe assistant identity, independent of prompt content.
+	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
+
 	// ContextWindow Tokens this session compacts against instead of the model's catalogued window. Null uses the model's window.
 	ContextWindow *int64 `json:"context_window,omitempty" nullable:"true"`
 
@@ -2442,11 +2627,14 @@ type NewSessionIntent struct {
 	CyberAccess *string `json:"cyber_access,omitempty" nullable:"true"`
 
 	// Effort Initial reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null or omission uses inherit.
-	Effort          *string `json:"effort" nullable:"true"`
-	Kind            string  `json:"kind"`
-	Model           *ID     `json:"model" nullable:"true"`
-	Name            *string `json:"name" nullable:"true"`
-	ProviderProfile *ID     `json:"provider_profile" nullable:"true"`
+	Effort *string `json:"effort" nullable:"true"`
+	Kind   string  `json:"kind"`
+	Model  *ID     `json:"model" nullable:"true"`
+	Name   *string `json:"name" nullable:"true"`
+
+	// Prompts Resolved prompt values; null or omission uses legacy prompt behavior.
+	Prompts         *PromptSet `json:"prompts,omitempty" nullable:"true"`
+	ProviderProfile *ID        `json:"provider_profile" nullable:"true"`
 
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
 	Workspace Workspace `json:"workspace"`
@@ -2454,6 +2642,9 @@ type NewSessionIntent struct {
 
 // NewSessionRequest Examples: {"kind":"new","workspace":"/workspace/project"}
 type NewSessionRequest struct {
+	// AssistantName Display-safe assistant identity, independent of prompt content.
+	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
+
 	// ContextWindow Tokens this session compacts against instead of the model's catalogued window. Null uses the model's window.
 	ContextWindow *int64 `json:"context_window,omitempty" nullable:"true"`
 
@@ -2461,11 +2652,14 @@ type NewSessionRequest struct {
 	CyberAccess *string `json:"cyber_access,omitempty" nullable:"true"`
 
 	// Effort Initial reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null or omission uses inherit.
-	Effort          *string `json:"effort,omitempty" nullable:"true"`
-	Kind            string  `json:"kind"`
-	Model           *ID     `json:"model,omitempty" nullable:"true"`
-	Name            *string `json:"name,omitempty" nullable:"true"`
-	ProviderProfile *ID     `json:"provider_profile,omitempty" nullable:"true"`
+	Effort *string `json:"effort,omitempty" nullable:"true"`
+	Kind   string  `json:"kind"`
+	Model  *ID     `json:"model,omitempty" nullable:"true"`
+	Name   *string `json:"name,omitempty" nullable:"true"`
+
+	// Prompts Resolved prompt values; null or omission uses legacy prompt behavior.
+	Prompts         *PromptSet `json:"prompts,omitempty" nullable:"true"`
+	ProviderProfile *ID        `json:"provider_profile,omitempty" nullable:"true"`
 
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
 	Workspace Workspace `json:"workspace"`
@@ -2607,6 +2801,137 @@ type PendingInput struct {
 	Preview Preview `json:"preview"`
 }
 
+// PersonaCompactionPolicy defines model for PersonaCompactionPolicy.
+type PersonaCompactionPolicy struct {
+	// Instructions Must contain non-whitespace text.
+	Instructions string `json:"instructions"`
+	Mode         string `json:"mode"`
+}
+
+// PersonaDefinition defines model for PersonaDefinition.
+type PersonaDefinition struct {
+	Archived bool `json:"archived"`
+
+	// Body Authored Markdown before composition. Omitted when identical to instructions; clients use instructions as the lossless fallback.
+	Body *string `json:"body,omitempty"`
+
+	// Compaction Persona-specific compaction instructions, separate from main persona instructions.
+	Compaction  *PersonaCompactionPolicy `json:"compaction,omitempty" nullable:"true"`
+	Description string                   `json:"description"`
+	Effort      *string                  `json:"effort" nullable:"true"`
+
+	// ID Persona filename without the .md suffix.
+	ID PersonaID `json:"id"`
+
+	// Includes Ordered relative Markdown includes, resolved at save/import time.
+	Includes     []string `json:"includes"`
+	Instructions string   `json:"instructions"`
+	Model        *string  `json:"model" nullable:"true"`
+	Name         string   `json:"name"`
+	Revision     int64    `json:"revision"`
+	Source       string   `json:"source"`
+
+	// Workspace Exact workspace scope, or the empty string for global definitions.
+	Workspace PersonaWorkspace `json:"workspace"`
+}
+
+// PersonaExport defines model for PersonaExport.
+type PersonaExport struct {
+	// Content Standalone Markdown with YAML frontmatter and resolved includes flattened into the body.
+	Content  string `json:"content"`
+	Filename string `json:"filename"`
+}
+
+// PersonaID Persona filename without the .md suffix.
+type PersonaID = string
+
+// PersonaImport defines model for PersonaImport.
+type PersonaImport struct {
+	// Path Absolute local path to the persona Markdown file to import explicitly.
+	Path string `json:"path"`
+
+	// Workspace Exact workspace scope, or the empty string for global definitions.
+	Workspace PersonaWorkspace `json:"workspace"`
+}
+
+// PersonaMetadata defines model for PersonaMetadata.
+type PersonaMetadata struct {
+	Description string  `json:"description"`
+	Effort      *string `json:"effort" nullable:"true"`
+
+	// ID Persona filename without the .md suffix.
+	ID       PersonaID `json:"id"`
+	Model    *string   `json:"model" nullable:"true"`
+	Name     string    `json:"name"`
+	Revision int64     `json:"revision"`
+	Source   string    `json:"source"`
+
+	// Workspace Exact workspace scope, or the empty string for global definitions.
+	Workspace PersonaWorkspace `json:"workspace"`
+}
+
+// PersonaPage defines model for PersonaPage.
+type PersonaPage struct {
+	Items []PersonaMetadata `json:"items"`
+}
+
+// PersonaPreview defines model for PersonaPreview.
+type PersonaPreview struct {
+	Instructions string `json:"instructions"`
+}
+
+// PersonaReloadConflict defines model for PersonaReloadConflict.
+type PersonaReloadConflict struct {
+	// ID Persona filename without the .md suffix.
+	ID      PersonaID `json:"id"`
+	Message string    `json:"message"`
+
+	// Workspace Exact workspace scope, or the empty string for global definitions.
+	Workspace PersonaWorkspace `json:"workspace"`
+}
+
+// PersonaReloadError defines model for PersonaReloadError.
+type PersonaReloadError struct {
+	Message string `json:"message"`
+	Path    string `json:"path"`
+}
+
+// PersonaReloadRequest defines model for PersonaReloadRequest.
+type PersonaReloadRequest struct {
+	// Workspace Exact workspace scope, or the empty string for global definitions.
+	Workspace PersonaWorkspace `json:"workspace"`
+}
+
+// PersonaReloadResult defines model for PersonaReloadResult.
+type PersonaReloadResult struct {
+	Conflicts []PersonaReloadConflict `json:"conflicts"`
+	Errors    []PersonaReloadError    `json:"errors"`
+	Imported  []PersonaMetadata       `json:"imported"`
+	Unchanged []string                `json:"unchanged"`
+}
+
+// PersonaWorkspace Exact workspace scope, or the empty string for global definitions.
+type PersonaWorkspace = string
+
+// PersonaWrite defines model for PersonaWrite.
+type PersonaWrite struct {
+	// Body Authored Markdown before includes are composed.
+	Body string `json:"body"`
+
+	// Compaction Persona-specific compaction instructions, separate from main persona instructions.
+	Compaction  *PersonaCompactionPolicy `json:"compaction,omitempty" nullable:"true"`
+	Description string                   `json:"description"`
+	Effort      *string                  `json:"effort" nullable:"true"`
+
+	// Includes Ordered relative Markdown includes, resolved at save/import time.
+	Includes []string `json:"includes"`
+	Model    *string  `json:"model" nullable:"true"`
+	Name     string   `json:"name"`
+
+	// Workspace Exact workspace scope, or the empty string for global definitions.
+	Workspace PersonaWorkspace `json:"workspace"`
+}
+
 // PhotonStatus defines model for PhotonStatus.
 type PhotonStatus struct {
 	Session *string `json:"session" nullable:"true"`
@@ -2647,6 +2972,29 @@ type Problem struct {
 type ProgressPreview struct {
 	OffsetScalars Counter `json:"offset_scalars"`
 	Text          string  `json:"text"`
+}
+
+// PromptMetadata defines model for PromptMetadata.
+type PromptMetadata struct {
+	HasCompaction bool           `json:"has_compaction"`
+	HasSystem     bool           `json:"has_system"`
+	Sources       []PromptSource `json:"sources"`
+}
+
+// PromptSet Resolved prompt values; sources are descriptive provenance, not references.
+type PromptSet struct {
+	Compaction *PersonaCompactionPolicy `json:"compaction,omitempty" nullable:"true"`
+	Sources    []PromptSource           `json:"sources,omitempty"`
+	System     *string                  `json:"system,omitempty" nullable:"true"`
+}
+
+// PromptSource defines model for PromptSource.
+type PromptSource struct {
+	ID        *string `json:"id,omitempty" nullable:"true"`
+	Name      string  `json:"name"`
+	Path      string  `json:"path"`
+	Revision  *int64  `json:"revision,omitempty" nullable:"true"`
+	Workspace *string `json:"workspace,omitempty" nullable:"true"`
 }
 
 // ProviderProfile defines model for ProviderProfile.
@@ -2995,6 +3343,76 @@ type QuarantineDiagnostic struct {
 	Reason SafeReason `json:"reason"`
 }
 
+// QuestionAnswerEntry defines model for QuestionAnswerEntry.
+type QuestionAnswerEntry struct {
+	Custom   string          `json:"custom"`
+	Indices  []int64         `json:"indices"`
+	Selected []string        `json:"selected"`
+	Skipped  bool            `json:"skipped"`
+	Value    json.RawMessage `json:"value"`
+}
+
+// QuestionAnswerRequest defines model for QuestionAnswerRequest.
+type QuestionAnswerRequest struct {
+	Answers  map[string]interface{} `json:"answers"`
+	Revision *int64                 `json:"revision,omitempty"`
+	Via      *string                `json:"via,omitempty"`
+}
+
+// QuestionDismissRequest defines model for QuestionDismissRequest.
+type QuestionDismissRequest struct {
+	Reason   *string `json:"reason,omitempty"`
+	Revision *int64  `json:"revision,omitempty"`
+	Via      *string `json:"via,omitempty"`
+}
+
+// QuestionItem defines model for QuestionItem.
+type QuestionItem struct {
+	ID          string           `json:"id"`
+	Label       string           `json:"label"`
+	Multi       bool             `json:"multi"`
+	Options     []QuestionOption `json:"options"`
+	Placeholder string           `json:"placeholder"`
+	Question    string           `json:"question"`
+	Recommended []int64          `json:"recommended"`
+}
+
+// QuestionOption defines model for QuestionOption.
+type QuestionOption struct {
+	Description string `json:"description"`
+	Label       string `json:"label"`
+}
+
+// QuestionSet defines model for QuestionSet.
+type QuestionSet struct {
+	Answers   *map[string]QuestionAnswerEntry `json:"answers" nullable:"true"`
+	AskerName string                          `json:"asker_name"`
+	Blocking  bool                            `json:"blocking"`
+	CreatedAt int64                           `json:"created_at"`
+
+	// ID Opaque identity. Never infer a resource type or route from its contents.
+	ID        ID                      `json:"id"`
+	Questions []QuestionItem          `json:"questions"`
+	Reason    string                  `json:"reason"`
+	Resolved  *map[string]interface{} `json:"resolved" nullable:"true"`
+	Revision  int64                   `json:"revision"`
+
+	// SessionID Opaque identity. Never infer a resource type or route from its contents.
+	SessionID       ID     `json:"session_id"`
+	SettledAt       *int64 `json:"settled_at" nullable:"true"`
+	SettledVia      string `json:"settled_via"`
+	Status          string `json:"status"`
+	TargetName      string `json:"target_name"`
+	TargetSessionID *ID    `json:"target_session_id" nullable:"true"`
+	Title           string `json:"title"`
+	UpdatedAt       int64  `json:"updated_at"`
+}
+
+// QuestionSetList defines model for QuestionSetList.
+type QuestionSetList struct {
+	Sets []QuestionSet `json:"sets"`
+}
+
 // QueueCollection Examples: {"items":[],"limit":1000,"page":{"actions":[],"empty_state":"nothing is waiting","glance":null,"rows":[],"summary":"0 inputs waiting","title":"queue"},"total":0}
 type QueueCollection struct {
 	Items []QueueItem    `json:"items"`
@@ -3202,8 +3620,8 @@ type ScheduleChange struct {
 
 // ScheduleCreate defines model for ScheduleCreate.
 type ScheduleCreate struct {
-	DelaySeconds *int64 `json:"delay_seconds,omitempty"`
-	EverySeconds *int64 `json:"every_seconds,omitempty"`
+	DelaySeconds *int64 `json:"delay_seconds,omitempty" nullable:"true"`
+	EverySeconds *int64 `json:"every_seconds,omitempty" nullable:"true"`
 	Kind         string `json:"kind"`
 	Prompt       string `json:"prompt"`
 
@@ -3245,7 +3663,7 @@ type SchedulePage struct {
 
 // SchedulePatch Validate complete candidate: once has null repetition; recurring and heartbeat require every_seconds.
 type SchedulePatch struct {
-	DelaySeconds PatchField[int64]         `json:"delay_seconds,omitempty"`
+	DelaySeconds NullablePatchField[int64] `json:"delay_seconds,omitempty" nullable:"true"`
 	EverySeconds NullablePatchField[int64] `json:"every_seconds,omitempty" nullable:"true"`
 	Kind         PatchField[string]        `json:"kind,omitempty"`
 	Prompt       PatchField[string]        `json:"prompt,omitempty"`
@@ -3322,11 +3740,14 @@ type Server struct {
 // Session defines model for Session.
 type Session struct {
 	// Acp Present only for ACP-owned sessions. Attachment state is read separately from the session capture.
-	Acp           *ACPState      `json:"acp,omitempty"`
-	ActiveOutput  []ActiveOutput `json:"active_output"`
-	Activity      Activity       `json:"activity"`
-	ActivityAt    *Timestamp     `json:"activity_at" nullable:"true"`
-	Address       *string        `json:"address" nullable:"true"`
+	Acp          *ACPState      `json:"acp,omitempty"`
+	ActiveOutput []ActiveOutput `json:"active_output"`
+	Activity     Activity       `json:"activity"`
+	ActivityAt   *Timestamp     `json:"activity_at" nullable:"true"`
+	Address      *string        `json:"address" nullable:"true"`
+
+	// AssistantName Display-safe assistant identity, independent of prompt content.
+	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
 	AutomaticName string         `json:"automatic_name"`
 	Closed        bool           `json:"closed"`
 	Composition   Composition    `json:"composition"`
@@ -3367,13 +3788,16 @@ type Session struct {
 	MovePending *SessionMovePending `json:"move_pending,omitempty" nullable:"true"`
 
 	// Moved Set once the session moved to another daemon; it then refuses new input (409 session_moved).
-	Moved           *SessionMoved      `json:"moved,omitempty" nullable:"true"`
-	Name            string             `json:"name"`
-	ParentID        *ID                `json:"parent_id" nullable:"true"`
-	PendingInputs   []PendingInput     `json:"pending_inputs"`
-	Preferences     SessionPreferences `json:"preferences"`
-	Preview         Preview            `json:"preview"`
-	ProviderProfile *ID                `json:"provider_profile" nullable:"true"`
+	Moved         *SessionMoved      `json:"moved,omitempty" nullable:"true"`
+	Name          string             `json:"name"`
+	ParentID      *ID                `json:"parent_id" nullable:"true"`
+	PendingInputs []PendingInput     `json:"pending_inputs"`
+	Preferences   SessionPreferences `json:"preferences"`
+	Preview       Preview            `json:"preview"`
+
+	// Prompts Bounded metadata of the immutable prompt values on this session.
+	Prompts         *PromptMetadata `json:"prompts,omitempty" nullable:"true"`
+	ProviderProfile *ID             `json:"provider_profile" nullable:"true"`
 
 	// Revision Opaque identity. Never infer a resource type or route from its contents.
 	Revision ID     `json:"revision"`
@@ -3439,6 +3863,9 @@ type SessionCompactedEvent struct {
 
 // SessionConfiguration Examples: {"effort":null,"fast":false,"id":"01a0fcea-2b00-7000-8000-000000000001","model":"example-model","name":null,"preferences":{"archived":false,"pin_order":null,"pinned":false},"provider_profile":"personal","revision":"config-1","selection":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"workspace":"/workspace/project"}
 type SessionConfiguration struct {
+	// AssistantName Display-safe assistant identity, independent of prompt content.
+	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
+
 	// ContextWindow Tokens this session compacts against instead of the model's catalogued window. Null uses the model's window.
 	ContextWindow *int64 `json:"context_window,omitempty" nullable:"true"`
 
@@ -3462,7 +3889,10 @@ type SessionConfiguration struct {
 		PinOrder *Counter `json:"pin_order" nullable:"true"`
 		Pinned   bool     `json:"pinned"`
 	} `json:"preferences"`
-	ProviderProfile *ID `json:"provider_profile" nullable:"true"`
+
+	// Prompts Bounded metadata of the immutable prompt values on this session.
+	Prompts         *PromptMetadata `json:"prompts,omitempty" nullable:"true"`
+	ProviderProfile *ID             `json:"provider_profile" nullable:"true"`
 
 	// Revision Opaque identity. Never infer a resource type or route from its contents.
 	Revision  ID                 `json:"revision"`
@@ -3672,6 +4102,9 @@ type SessionPage struct {
 //
 // Examples: {"catalog_revision":"discovery-1","selection":{"extensions":{"browser":null},"skills":{"candidate-1":false}}}
 type SessionPatch struct {
+	// AssistantName Independently replace or clear the assistant display identity.
+	AssistantName NullablePatchField[AssistantName] `json:"assistant_name,omitempty" nullable:"true"`
+
 	// CatalogRevision Opaque identity. Never infer a resource type or route from its contents.
 	CatalogRevision PatchField[ID] `json:"catalog_revision,omitempty"`
 
@@ -3691,6 +4124,9 @@ type SessionPatch struct {
 	Model       PatchField[ID]              `json:"model,omitempty"`
 	Name        NullablePatchField[string]  `json:"name,omitempty" nullable:"true"`
 	Preferences PatchField[PreferencePatch] `json:"preferences,omitempty"`
+
+	// Prompts Replace or clear resolved prompt values; omission preserves them.
+	Prompts NullablePatchField[PromptSet] `json:"prompts,omitempty" nullable:"true"`
 
 	// ProviderProfile Opaque identity. Never infer a resource type or route from its contents.
 	ProviderProfile PatchField[ID] `json:"provider_profile,omitempty"`
@@ -3798,12 +4234,15 @@ type SessionStatusRead struct {
 // SessionSummary Session live fields and cursor are captured together. ACP attachment metadata is read separately. Extra response fields may be ignored.
 type SessionSummary struct {
 	// Acp Present only for ACP-owned sessions. Attachment state is read separately from the session capture.
-	Acp           *ACPState  `json:"acp,omitempty"`
-	Activity      Activity   `json:"activity"`
-	ActivityAt    *Timestamp `json:"activity_at" nullable:"true"`
-	Address       *string    `json:"address" nullable:"true"`
-	AutomaticName string     `json:"automatic_name"`
-	Closed        bool       `json:"closed"`
+	Acp        *ACPState  `json:"acp,omitempty"`
+	Activity   Activity   `json:"activity"`
+	ActivityAt *Timestamp `json:"activity_at" nullable:"true"`
+	Address    *string    `json:"address" nullable:"true"`
+
+	// AssistantName Display-safe assistant identity, independent of prompt content.
+	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
+	AutomaticName string         `json:"automatic_name"`
+	Closed        bool           `json:"closed"`
 
 	// ConfigurationEtag Strong opaque validator for the complete canonical representation.
 	ConfigurationEtag *ETag          `json:"configuration_etag,omitempty"`
@@ -3828,13 +4267,16 @@ type SessionSummary struct {
 	MovePending *SessionMovePending `json:"move_pending,omitempty" nullable:"true"`
 
 	// Moved Set once the session moved to another daemon; it then refuses new input (409 session_moved).
-	Moved           *SessionMoved      `json:"moved,omitempty" nullable:"true"`
-	Name            string             `json:"name"`
-	ParentID        *ID                `json:"parent_id" nullable:"true"`
-	Preferences     SessionPreferences `json:"preferences"`
-	Preview         Preview            `json:"preview"`
-	ProviderProfile *ID                `json:"provider_profile" nullable:"true"`
-	Role            string             `json:"role"`
+	Moved       *SessionMoved      `json:"moved,omitempty" nullable:"true"`
+	Name        string             `json:"name"`
+	ParentID    *ID                `json:"parent_id" nullable:"true"`
+	Preferences SessionPreferences `json:"preferences"`
+	Preview     Preview            `json:"preview"`
+
+	// Prompts Bounded metadata of the immutable prompt values on this session.
+	Prompts         *PromptMetadata `json:"prompts,omitempty" nullable:"true"`
+	ProviderProfile *ID             `json:"provider_profile" nullable:"true"`
+	Role            string          `json:"role"`
 
 	// RootID Opaque identity. Never infer a resource type or route from its contents.
 	RootID ID `json:"root_id"`
@@ -4905,6 +5347,9 @@ type IfMatch = ETag
 // IfNoneMatch defines model for IfNoneMatch.
 type IfNoneMatch = string
 
+// IrohSignerID defines model for IrohSignerId.
+type IrohSignerID = IrohEndpointID
+
 // Limit defines model for Limit.
 type Limit = int64
 
@@ -4985,7 +5430,14 @@ type ListArtifactsParams struct {
 
 // DeleteDiscordBotParams defines parameters for DeleteDiscordBot.
 type DeleteDiscordBotParams struct {
-	Revision int64 `form:"revision" json:"revision"`
+	// IfMatch Observed canonical representation validator. Wildcards and weak validators are not accepted.
+	IfMatch IfMatch `json:"If-Match"`
+}
+
+// PatchDiscordBotParams defines parameters for PatchDiscordBot.
+type PatchDiscordBotParams struct {
+	// IfMatch Observed canonical representation validator. Wildcards and weak validators are not accepted.
+	IfMatch IfMatch `json:"If-Match"`
 }
 
 // ChangeHonchoSessionJSONBody defines parameters for ChangeHonchoSession.
@@ -5045,6 +5497,51 @@ type DeletePaperclipsParams struct {
 type PatchPaperclipsParams struct {
 	// IfMatch Observed canonical representation validator. Wildcards and weak validators are not accepted.
 	IfMatch IfMatch `json:"If-Match"`
+}
+
+// ImportPersonaParams defines parameters for ImportPersona.
+type ImportPersonaParams struct {
+	IfMatch     *ETag   `json:"If-Match,omitempty"`
+	IfNoneMatch *string `json:"If-None-Match,omitempty"`
+}
+
+// ListPersonasParams defines parameters for ListPersonas.
+type ListPersonasParams struct {
+	Workspace PersonaWorkspace `form:"workspace" json:"workspace"`
+}
+
+// DeletePersonaParams defines parameters for DeletePersona.
+type DeletePersonaParams struct {
+	Workspace PersonaWorkspace `form:"workspace" json:"workspace"`
+
+	// IfMatch Observed canonical representation validator. Wildcards and weak validators are not accepted.
+	IfMatch IfMatch `json:"If-Match"`
+}
+
+// GetPersonaParams defines parameters for GetPersona.
+type GetPersonaParams struct {
+	Workspace PersonaWorkspace `form:"workspace" json:"workspace"`
+}
+
+// SavePersonaParams defines parameters for SavePersona.
+type SavePersonaParams struct {
+	IfMatch     *ETag   `json:"If-Match,omitempty"`
+	IfNoneMatch *string `json:"If-None-Match,omitempty"`
+}
+
+// ExportPersonaParams defines parameters for ExportPersona.
+type ExportPersonaParams struct {
+	Workspace PersonaWorkspace `form:"workspace" json:"workspace"`
+}
+
+// PreviewPersonaParams defines parameters for PreviewPersona.
+type PreviewPersonaParams struct {
+	IfMatch *ETag `json:"If-Match,omitempty"`
+}
+
+// ListSessionQuestionsParams defines parameters for ListSessionQuestions.
+type ListSessionQuestionsParams struct {
+	Status *string `form:"status,omitempty" json:"status,omitempty"`
 }
 
 // ReadJobOutputParams defines parameters for ReadJobOutput.
@@ -5241,6 +5738,12 @@ type GetServerParams struct {
 	QuotaSince *Timestamp `form:"quota_since,omitempty" json:"quota_since,omitempty"`
 }
 
+// ConfigurePairingParams defines parameters for ConfigurePairing.
+type ConfigurePairingParams struct {
+	// IfMatch Observed canonical representation validator. Wildcards and weak validators are not accepted.
+	IfMatch IfMatch `json:"If-Match"`
+}
+
 // ListSessionsParams defines parameters for ListSessions.
 type ListSessionsParams struct {
 	Scope       *string    `form:"scope,omitempty" json:"scope,omitempty"`
@@ -5258,10 +5761,16 @@ type ListSessionsParams struct {
 	Worktree *bool `form:"worktree,omitempty" json:"worktree,omitempty"`
 
 	// Pinned true lists only pinned sessions, false only the others.
-	Pinned *bool   `form:"pinned,omitempty" json:"pinned,omitempty"`
-	Sort   *string `form:"sort,omitempty" json:"sort,omitempty"`
-	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
-	Next   *Next   `form:"next,omitempty" json:"next,omitempty"`
+	Pinned *bool `form:"pinned,omitempty" json:"pinned,omitempty"`
+
+	// Children true lists only sessions with a parent, false only roots. Requires scope all when true.
+	Children *bool `form:"children,omitempty" json:"children,omitempty"`
+
+	// Empty true lists only sessions with no transcript rows, false only sessions with transcript rows.
+	Empty *bool   `form:"empty,omitempty" json:"empty,omitempty"`
+	Sort  *string `form:"sort,omitempty" json:"sort,omitempty"`
+	Limit *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Next  *Next   `form:"next,omitempty" json:"next,omitempty"`
 }
 
 // DeleteSessionParams defines parameters for DeleteSession.
@@ -5650,8 +6159,26 @@ type CreatePaperclipsJSONRequestBody = PaperclipCreate
 // PatchPaperclipsApplicationMergePatchPlusJSONRequestBody defines body for PatchPaperclips for application/merge-patch+json ContentType.
 type PatchPaperclipsApplicationMergePatchPlusJSONRequestBody = PaperclipPatch
 
+// ImportPersonaJSONRequestBody defines body for ImportPersona for application/json ContentType.
+type ImportPersonaJSONRequestBody = PersonaImport
+
+// SavePersonaJSONRequestBody defines body for SavePersona for application/json ContentType.
+type SavePersonaJSONRequestBody = PersonaWrite
+
+// PreviewPersonaJSONRequestBody defines body for PreviewPersona for application/json ContentType.
+type PreviewPersonaJSONRequestBody = PersonaWrite
+
+// ReloadPersonasJSONRequestBody defines body for ReloadPersonas for application/json ContentType.
+type ReloadPersonasJSONRequestBody = PersonaReloadRequest
+
 // CreateProxyCompletionJSONRequestBody defines body for CreateProxyCompletion for application/json ContentType.
 type CreateProxyCompletionJSONRequestBody = ProxyCompletionRequest
+
+// AnswerQuestionSetJSONRequestBody defines body for AnswerQuestionSet for application/json ContentType.
+type AnswerQuestionSetJSONRequestBody = QuestionAnswerRequest
+
+// DismissQuestionSetJSONRequestBody defines body for DismissQuestionSet for application/json ContentType.
+type DismissQuestionSetJSONRequestBody = QuestionDismissRequest
 
 // StopJobJSONRequestBody defines body for StopJob for application/json ContentType.
 type StopJobJSONRequestBody = StopJobJSONBody
@@ -5691,6 +6218,15 @@ type AdmitForwardedMailJSONRequestBody AdmitForwardedMailJSONBody
 
 // CollectForwardedMailJSONRequestBody defines body for CollectForwardedMail for application/json ContentType.
 type CollectForwardedMailJSONRequestBody CollectForwardedMailJSONBody
+
+// ConfigurePairingApplicationMergePatchPlusJSONRequestBody defines body for ConfigurePairing for application/merge-patch+json ContentType.
+type ConfigurePairingApplicationMergePatchPlusJSONRequestBody = IrohAddressPatch
+
+// RenamePairedBrowserApplicationMergePatchPlusJSONRequestBody defines body for RenamePairedBrowser for application/merge-patch+json ContentType.
+type RenamePairedBrowserApplicationMergePatchPlusJSONRequestBody = IrohRenameRequest
+
+// CreatePairingInvitationJSONRequestBody defines body for CreatePairingInvitation for application/json ContentType.
+type CreatePairingInvitationJSONRequestBody = IrohInviteRequest
 
 // ShutdownServerJSONRequestBody defines body for ShutdownServer for application/json ContentType.
 type ShutdownServerJSONRequestBody = ShutdownRequest
@@ -5988,7 +6524,7 @@ type ClientInterface interface {
 	// WebSocket upgrade endpoint, authenticated by the same bearer token and origin
 	// policy as other daemon routes. A socket owns at most 64 keyed follows.
 	// Client text frames are JSON objects: {key,type:"session",session_id,tail:0,
-	// after_generation?,after_seq?}, {key,type:"sessions",scope:"roots"},
+	// after_generation?,after_seq?}, {key,type:"sessions",scope:"roots" or "all"},
 	// {key,type:"stop"}, or {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes.
 	// Session replay and tail validation match GET /sessions/{session_id} SSE.
 	// Subscribing an existing key releases that follow first, so a refused
@@ -6065,7 +6601,7 @@ type ClientInterface interface {
 
 	// GetArtifactFile Serve one file of one artifact version
 	//
-	// `albedo web` forwards `/frame/...` here; see robot-docs/artifacts.md. A wrong key answers 404. `path` may contain `/`; one ending in `/` serves its index.html, and an empty one the entry of that version. Under `latest` files are `no-cache` and the bridge is told to follow; the files of a numbered version are immutable.
+	// `albedo web` forwards `/frame/...` here; see extensions/artifacts/README.md. A wrong key answers 404. `path` may contain `/`; one ending in `/` serves its index.html, and an empty one the entry of that version. Under `latest` files are `no-cache` and the bridge is told to follow; the files of a numbered version are immutable.
 	//
 	// Corresponds with GET /extensions/artifacts/frame/{frame}/{version}/{path} (the `GetArtifactFile` operationId).
 	GetArtifactFile(ctx context.Context, frame string, version string, path string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -6086,6 +6622,31 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /extensions/artifacts/items/{artifact_id} (the `GetArtifact` operationId).
 	GetArtifact(ctx context.Context, artifactID ArtifactID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListBrowserSessions List the sessions that have a browser to view
+	//
+	// Requires enabled extension browser. Every session whose kernel holds at least one registered browser, so a client can offer a view only where there is one, with one request for all of its windows.
+	//
+	// Corresponds with GET /extensions/browser/sessions (the `ListBrowserSessions` operationId).
+	ListBrowserSessions(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListBrowserViews List the browsers a session's kernel registered for viewing
+	//
+	// Requires enabled extension browser. A browser is listed once its kernel registered the CDP endpoint of a `browser.spawn()` or `browser.connect()` handle; a session holds at most 8. The endpoint itself never leaves the daemon.
+	//
+	// Corresponds with GET /extensions/browser/sessions/{session_id} (the `ListBrowserViews` operationId).
+	ListBrowserViews(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// OpenBrowserView Upgrade to a WebSocket view of a session's browser
+	//
+	// WebSocket upgrade endpoint for watching one registered browser and driving it. Authenticated and origin-checked like other daemon routes.
+	// Text frames from the server are JSON objects: {type:"ready",targets:[Target],active}, {type:"targets",targets,active} on any change, {type:"error",detail} when a command fails, {type:"closed",detail} when the browser is gone, and {type:"pong"}.
+	// Target is {id,url,title}, a page target only.
+	// Binary frames from the server carry one screencast frame: a 4-byte big-endian N, N bytes of UTF-8 JSON metadata {seq,width,height,offsetTop, pageScaleFactor,scrollX,scrollY,target}, and then the JPEG.
+	// Text frames from the client are JSON objects: {type:"ack",seq} after drawing a frame, {type:"resize",width,height,dpr}, {type:"target",id}, {type:"mouse",event,x,y,button,buttons,clickCount, modifiers,deltaX,deltaY}, {type:"key",event,key,code,keyCode,text, modifiers}, {type:"text",text}, {type:"navigate",url}, {type:"history",delta}, {type:"reload"}, {type:"ping"}. Binary client frames are ignored. The view never sends protocol traffic the client did not ask for.
+	//
+	// Corresponds with GET /extensions/browser/view/{session_id}/{browser_id} (the `OpenBrowserView` operationId).
+	OpenBrowserView(ctx context.Context, sessionID ID, browserID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListDiscordBots List Discord bots of every session without tokens
 	//
@@ -6120,27 +6681,27 @@ type ClientInterface interface {
 	// Corresponds with GET /extensions/discord/bots/{bot_id} (the `GetDiscordBot` operationId).
 	GetDiscordBot(ctx context.Context, botID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PatchDiscordBotWithBody Edit a Discord bot at an observed revision
+	// PatchDiscordBotWithBody Edit a Discord bot at an observed ETag
 	//
-	// A token or enabled change restarts or stops the bot process. A stale revision is 412 precondition_failed.
+	// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-	PatchDiscordBotWithBody(ctx context.Context, botID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	PatchDiscordBotWithBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// PatchDiscordBotWithApplicationMergePatchPlusJSONBody Edit a Discord bot at an observed revision
+	// PatchDiscordBotWithApplicationMergePatchPlusJSONBody Edit a Discord bot at an observed ETag
 	//
-	// A token or enabled change restarts or stops the bot process. A stale revision is 412 precondition_failed.
+	// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
 	//
 	// Takes a body of the `application/merge-patch+json` content type.
 	//
 	// Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-	PatchDiscordBotWithApplicationMergePatchPlusJSONBody(ctx context.Context, botID ID, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	PatchDiscordBotWithApplicationMergePatchPlusJSONBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutDiscordChannelWithBody Set how a channel reaches the session
 	//
-	// Delivery off removes the channel; threads follow their parent channel.
+	// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -6149,7 +6710,7 @@ type ClientInterface interface {
 
 	// PutDiscordChannel Set how a channel reaches the session
 	//
-	// Delivery off removes the channel; threads follow their parent channel.
+	// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -6163,14 +6724,14 @@ type ClientInterface interface {
 
 	// DeleteDiscordDM Remove a person from the DM allow list
 	//
-	// The owner cannot be removed (400).
+	// The owner cannot be removed (400). Removing a person gives the bot a new DiscordBotETag.
 	//
 	// Corresponds with DELETE /extensions/discord/bots/{bot_id}/dms/{user_id} (the `DeleteDiscordDM` operationId).
 	DeleteDiscordDM(ctx context.Context, botID ID, userID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutDiscordDMWithBody Allow a person to DM the session
 	//
-	// A null name is resolved from Discord when the bot is online. Allowing removes a pending request.
+	// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -6179,7 +6740,7 @@ type ClientInterface interface {
 
 	// PutDiscordDM Allow a person to DM the session
 	//
-	// A null name is resolved from Discord when the bot is online. Allowing removes a pending request.
+	// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -6379,6 +6940,98 @@ type ClientInterface interface {
 	// Corresponds with PATCH /extensions/paperclips/items/{item_id} (the `PatchPaperclips` operationId).
 	PatchPaperclipsWithApplicationMergePatchPlusJSONBody(ctx context.Context, itemID ID, params *PatchPaperclipsParams, body PatchPaperclipsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ImportPersonaWithBody Explicitly import a persona file and its instruction blocks
+	//
+	// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
+	ImportPersonaWithBody(ctx context.Context, params *ImportPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ImportPersona Explicitly import a persona file and its instruction blocks
+	//
+	// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
+	ImportPersona(ctx context.Context, params *ImportPersonaParams, body ImportPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPersonas List imported personas available in a workspace
+	//
+	// Workspace definitions shadow global definitions with the same filename-derived ID. No files are imported by reading this catalog.
+	//
+	// Corresponds with GET /extensions/personas/items (the `ListPersonas` operationId).
+	ListPersonas(ctx context.Context, params *ListPersonasParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeletePersona Archive a persona without removing revisions used by sessions
+	//
+	// Acts on the exact supplied scope. Existing sessions and forks retain their pinned revisions.
+	//
+	// Corresponds with DELETE /extensions/personas/items/{persona_id} (the `DeletePersona` operationId).
+	DeletePersona(ctx context.Context, personaID PersonaID, params *DeletePersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPersona Read an imported persona definition
+	//
+	// Corresponds with GET /extensions/personas/items/{persona_id} (the `GetPersona` operationId).
+	GetPersona(ctx context.Context, personaID PersonaID, params *GetPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SavePersonaWithBody Create or edit a catalog persona without writing source files
+	//
+	// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
+	SavePersonaWithBody(ctx context.Context, personaID PersonaID, params *SavePersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SavePersona Create or edit a catalog persona without writing source files
+	//
+	// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
+	SavePersona(ctx context.Context, personaID PersonaID, params *SavePersonaParams, body SavePersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ExportPersona Export a standalone persona Markdown file
+	//
+	// Corresponds with GET /extensions/personas/items/{persona_id}/export (the `ExportPersona` operationId).
+	ExportPersona(ctx context.Context, personaID PersonaID, params *ExportPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewPersonaWithBody Resolve an unsaved persona draft without changing the catalog
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
+	PreviewPersonaWithBody(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewPersona Resolve an unsaved persona draft without changing the catalog
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
+	PreviewPersona(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, body PreviewPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReloadPersonasWithBody Import changed conventional persona files without overwriting catalog edits
+	//
+	// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
+	ReloadPersonasWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReloadPersonas Import changed conventional persona files without overwriting catalog edits
+	//
+	// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
+	ReloadPersonas(ctx context.Context, body ReloadPersonasJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetPhotonStatus Read the local iMessage pairing and transport readiness
 	//
 	// Corresponds with GET /extensions/photon/status (the `GetPhotonStatus` operationId).
@@ -6415,6 +7068,56 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /extensions/proxy/v1/models/{id} (the `GetProxyModel` operationId).
 	GetProxyModel(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListSessionQuestions List user-facing question sets for a session
+	//
+	// Requires enabled extension questions. Lists open (default) or all user-facing question sets for the session.
+	//
+	// Corresponds with GET /extensions/questions/sessions/{session_id} (the `ListSessionQuestions` operationId).
+	ListSessionQuestions(ctx context.Context, sessionID ID, params *ListSessionQuestionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetQuestionSet Read one question set
+	//
+	// Requires enabled extension questions.
+	//
+	// Corresponds with GET /extensions/questions/sets/{set_id} (the `GetQuestionSet` operationId).
+	GetQuestionSet(ctx context.Context, setID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AnswerQuestionSetWithBody Submit answers to an open user-facing question set
+	//
+	// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
+	AnswerQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AnswerQuestionSet Submit answers to an open user-facing question set
+	//
+	// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
+	AnswerQuestionSet(ctx context.Context, setID ID, body AnswerQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DismissQuestionSetWithBody Dismiss an open user-facing question set without answering
+	//
+	// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
+	DismissQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DismissQuestionSet Dismiss an open user-facing question set without answering
+	//
+	// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
+	DismissQuestionSet(ctx context.Context, setID ID, body DismissQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListJobs Read bounded live job observations and the jobs page
 	//
@@ -6787,6 +7490,73 @@ type ClientInterface interface {
 	// Corresponds with GET /server (the `GetServer` operationId).
 	GetServer(ctx context.Context, params *GetServerParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DisablePairing Turn pairing off and keep the paired browsers
+	//
+	// From a paired app, the companion that carries the request delivers this answer before it closes, so the app learns the outcome.
+	//
+	// Corresponds with DELETE /server/iroh (the `DisablePairing` operationId).
+	DisablePairing(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ConfigurePairingWithBody Choose the web address and relay used for pairing
+	//
+	// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
+	ConfigurePairingWithBody(ctx context.Context, params *ConfigurePairingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ConfigurePairingWithApplicationMergePatchPlusJSONBody Choose the web address and relay used for pairing
+	//
+	// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
+	//
+	// Takes a body of the `application/merge-patch+json` content type.
+	//
+	// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
+	ConfigurePairingWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *ConfigurePairingParams, body ConfigurePairingApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPairedBrowsers List paired browsers
+	//
+	// Corresponds with GET /server/iroh/browsers (the `ListPairedBrowsers` operationId).
+	ListPairedBrowsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokePairedBrowser Remove a paired browser
+	//
+	// Corresponds with DELETE /server/iroh/browsers/{signer_id} (the `RevokePairedBrowser` operationId).
+	RevokePairedBrowser(ctx context.Context, signerID IrohSignerID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RenamePairedBrowserWithBody Rename a paired browser
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
+	RenamePairedBrowserWithBody(ctx context.Context, signerID IrohSignerID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RenamePairedBrowserWithApplicationMergePatchPlusJSONBody Rename a paired browser
+	//
+	// Takes a body of the `application/merge-patch+json` content type.
+	//
+	// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
+	RenamePairedBrowserWithApplicationMergePatchPlusJSONBody(ctx context.Context, signerID IrohSignerID, body RenamePairedBrowserApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreatePairingInvitationWithBody Turn pairing on and issue a five-minute invitation
+	//
+	// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
+	CreatePairingInvitationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreatePairingInvitation Turn pairing on and issue a five-minute invitation
+	//
+	// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
+	CreatePairingInvitation(ctx context.Context, body CreatePairingInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ShutdownServerWithBody Drain the identified daemon
 	//
 	// No automatic recovery or replay. The local launcher alone may offer replacement.
@@ -6807,7 +7577,7 @@ type ClientInterface interface {
 
 	// ListSessions Browse sessions or watch collection changes
 	//
-	// JSON defaults to roots, or all with parent/family. Parent and family are exclusive. Explicit roots with either is invalid. SSE accepts the same scope filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
+	// JSON defaults to roots, or all with parent/family. Parent and family are exclusive. Explicit roots with either is invalid. `children` lists child sessions, which needs scope all. `search` matches a title, an id prefix, or the last segment of the working directory. SSE accepts the same scope filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
 	//
 	// Corresponds with GET /sessions (the `ListSessions` operationId).
 	ListSessions(ctx context.Context, params *ListSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -7987,7 +8757,7 @@ func (c *Client) CreateLogin(ctx context.Context, loginID UUIDv7, body CreateLog
 // WebSocket upgrade endpoint, authenticated by the same bearer token and origin
 // policy as other daemon routes. A socket owns at most 64 keyed follows.
 // Client text frames are JSON objects: {key,type:"session",session_id,tail:0,
-// after_generation?,after_seq?}, {key,type:"sessions",scope:"roots"},
+// after_generation?,after_seq?}, {key,type:"sessions",scope:"roots" or "all"},
 // {key,type:"stop"}, or {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes.
 // Session replay and tail validation match GET /sessions/{session_id} SSE.
 // Subscribing an existing key releases that follow first, so a refused
@@ -8144,7 +8914,7 @@ func (c *Client) GetArtifactLatestVersion(ctx context.Context, frame string, ver
 
 // GetArtifactFile Serve one file of one artifact version
 //
-// `albedo web` forwards `/frame/...` here; see robot-docs/artifacts.md. A wrong key answers 404. `path` may contain `/`; one ending in `/` serves its index.html, and an empty one the entry of that version. Under `latest` files are `no-cache` and the bridge is told to follow; the files of a numbered version are immutable.
+// `albedo web` forwards `/frame/...` here; see extensions/artifacts/README.md. A wrong key answers 404. `path` may contain `/`; one ending in `/` serves its index.html, and an empty one the entry of that version. Under `latest` files are `no-cache` and the bridge is told to follow; the files of a numbered version are immutable.
 //
 // Corresponds with GET /extensions/artifacts/frame/{frame}/{version}/{path} (the `GetArtifactFile` operationId).
 func (c *Client) GetArtifactFile(ctx context.Context, frame string, version string, path string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -8196,6 +8966,61 @@ func (c *Client) DeleteArtifact(ctx context.Context, artifactID ArtifactID, reqE
 // Corresponds with GET /extensions/artifacts/items/{artifact_id} (the `GetArtifact` operationId).
 func (c *Client) GetArtifact(ctx context.Context, artifactID ArtifactID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetArtifactRequest(c.Server, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListBrowserSessions List the sessions that have a browser to view
+//
+// Requires enabled extension browser. Every session whose kernel holds at least one registered browser, so a client can offer a view only where there is one, with one request for all of its windows.
+//
+// Corresponds with GET /extensions/browser/sessions (the `ListBrowserSessions` operationId).
+func (c *Client) ListBrowserSessions(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListBrowserSessionsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListBrowserViews List the browsers a session's kernel registered for viewing
+//
+// Requires enabled extension browser. A browser is listed once its kernel registered the CDP endpoint of a `browser.spawn()` or `browser.connect()` handle; a session holds at most 8. The endpoint itself never leaves the daemon.
+//
+// Corresponds with GET /extensions/browser/sessions/{session_id} (the `ListBrowserViews` operationId).
+func (c *Client) ListBrowserViews(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListBrowserViewsRequest(c.Server, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// OpenBrowserView Upgrade to a WebSocket view of a session's browser
+//
+// WebSocket upgrade endpoint for watching one registered browser and driving it. Authenticated and origin-checked like other daemon routes.
+// Text frames from the server are JSON objects: {type:"ready",targets:[Target],active}, {type:"targets",targets,active} on any change, {type:"error",detail} when a command fails, {type:"closed",detail} when the browser is gone, and {type:"pong"}.
+// Target is {id,url,title}, a page target only.
+// Binary frames from the server carry one screencast frame: a 4-byte big-endian N, N bytes of UTF-8 JSON metadata {seq,width,height,offsetTop, pageScaleFactor,scrollX,scrollY,target}, and then the JPEG.
+// Text frames from the client are JSON objects: {type:"ack",seq} after drawing a frame, {type:"resize",width,height,dpr}, {type:"target",id}, {type:"mouse",event,x,y,button,buttons,clickCount, modifiers,deltaX,deltaY}, {type:"key",event,key,code,keyCode,text, modifiers}, {type:"text",text}, {type:"navigate",url}, {type:"history",delta}, {type:"reload"}, {type:"ping"}. Binary client frames are ignored. The view never sends protocol traffic the client did not ask for.
+//
+// Corresponds with GET /extensions/browser/view/{session_id}/{browser_id} (the `OpenBrowserView` operationId).
+func (c *Client) OpenBrowserView(ctx context.Context, sessionID ID, browserID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewOpenBrowserViewRequest(c.Server, sessionID, browserID)
 	if err != nil {
 		return nil, err
 	}
@@ -8289,15 +9114,15 @@ func (c *Client) GetDiscordBot(ctx context.Context, botID ID, reqEditors ...Requ
 	return c.Client.Do(req)
 }
 
-// PatchDiscordBotWithBody Edit a Discord bot at an observed revision
+// PatchDiscordBotWithBody Edit a Discord bot at an observed ETag
 //
-// A token or enabled change restarts or stops the bot process. A stale revision is 412 precondition_failed.
+// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
 //
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-func (c *Client) PatchDiscordBotWithBody(ctx context.Context, botID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchDiscordBotRequestWithBody(c.Server, botID, contentType, body)
+func (c *Client) PatchDiscordBotWithBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPatchDiscordBotRequestWithBody(c.Server, botID, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -8308,15 +9133,15 @@ func (c *Client) PatchDiscordBotWithBody(ctx context.Context, botID ID, contentT
 	return c.Client.Do(req)
 }
 
-// PatchDiscordBotWithApplicationMergePatchPlusJSONBody Edit a Discord bot at an observed revision
+// PatchDiscordBotWithApplicationMergePatchPlusJSONBody Edit a Discord bot at an observed ETag
 //
-// A token or enabled change restarts or stops the bot process. A stale revision is 412 precondition_failed.
+// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
 //
 // Takes a body of the `application/merge-patch+json` content type.
 //
 // Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-func (c *Client) PatchDiscordBotWithApplicationMergePatchPlusJSONBody(ctx context.Context, botID ID, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchDiscordBotRequestWithApplicationMergePatchPlusJSONBody(c.Server, botID, body)
+func (c *Client) PatchDiscordBotWithApplicationMergePatchPlusJSONBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPatchDiscordBotRequestWithApplicationMergePatchPlusJSONBody(c.Server, botID, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -8329,7 +9154,7 @@ func (c *Client) PatchDiscordBotWithApplicationMergePatchPlusJSONBody(ctx contex
 
 // PutDiscordChannelWithBody Set how a channel reaches the session
 //
-// Delivery off removes the channel; threads follow their parent channel.
+// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
 //
 // Takes any type of body and a specified content type.
 //
@@ -8348,7 +9173,7 @@ func (c *Client) PutDiscordChannelWithBody(ctx context.Context, botID ID, channe
 
 // PutDiscordChannel Set how a channel reaches the session
 //
-// Delivery off removes the channel; threads follow their parent channel.
+// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -8382,7 +9207,7 @@ func (c *Client) GetDiscordDMs(ctx context.Context, botID ID, reqEditors ...Requ
 
 // DeleteDiscordDM Remove a person from the DM allow list
 //
-// The owner cannot be removed (400).
+// The owner cannot be removed (400). Removing a person gives the bot a new DiscordBotETag.
 //
 // Corresponds with DELETE /extensions/discord/bots/{bot_id}/dms/{user_id} (the `DeleteDiscordDM` operationId).
 func (c *Client) DeleteDiscordDM(ctx context.Context, botID ID, userID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -8399,7 +9224,7 @@ func (c *Client) DeleteDiscordDM(ctx context.Context, botID ID, userID ID, reqEd
 
 // PutDiscordDMWithBody Allow a person to DM the session
 //
-// A null name is resolved from Discord when the bot is online. Allowing removes a pending request.
+// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
 //
 // Takes any type of body and a specified content type.
 //
@@ -8418,7 +9243,7 @@ func (c *Client) PutDiscordDMWithBody(ctx context.Context, botID ID, userID ID, 
 
 // PutDiscordDM Allow a person to DM the session
 //
-// A null name is resolved from Discord when the bot is online. Allowing removes a pending request.
+// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -8878,6 +9703,218 @@ func (c *Client) PatchPaperclipsWithApplicationMergePatchPlusJSONBody(ctx contex
 	return c.Client.Do(req)
 }
 
+// ImportPersonaWithBody Explicitly import a persona file and its instruction blocks
+//
+// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
+func (c *Client) ImportPersonaWithBody(ctx context.Context, params *ImportPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportPersonaRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ImportPersona Explicitly import a persona file and its instruction blocks
+//
+// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
+func (c *Client) ImportPersona(ctx context.Context, params *ImportPersonaParams, body ImportPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewImportPersonaRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListPersonas List imported personas available in a workspace
+//
+// Workspace definitions shadow global definitions with the same filename-derived ID. No files are imported by reading this catalog.
+//
+// Corresponds with GET /extensions/personas/items (the `ListPersonas` operationId).
+func (c *Client) ListPersonas(ctx context.Context, params *ListPersonasParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPersonasRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeletePersona Archive a persona without removing revisions used by sessions
+//
+// Acts on the exact supplied scope. Existing sessions and forks retain their pinned revisions.
+//
+// Corresponds with DELETE /extensions/personas/items/{persona_id} (the `DeletePersona` operationId).
+func (c *Client) DeletePersona(ctx context.Context, personaID PersonaID, params *DeletePersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeletePersonaRequest(c.Server, personaID, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPersona Read an imported persona definition
+//
+// Corresponds with GET /extensions/personas/items/{persona_id} (the `GetPersona` operationId).
+func (c *Client) GetPersona(ctx context.Context, personaID PersonaID, params *GetPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPersonaRequest(c.Server, personaID, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SavePersonaWithBody Create or edit a catalog persona without writing source files
+//
+// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
+func (c *Client) SavePersonaWithBody(ctx context.Context, personaID PersonaID, params *SavePersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSavePersonaRequestWithBody(c.Server, personaID, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SavePersona Create or edit a catalog persona without writing source files
+//
+// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
+func (c *Client) SavePersona(ctx context.Context, personaID PersonaID, params *SavePersonaParams, body SavePersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSavePersonaRequest(c.Server, personaID, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ExportPersona Export a standalone persona Markdown file
+//
+// Corresponds with GET /extensions/personas/items/{persona_id}/export (the `ExportPersona` operationId).
+func (c *Client) ExportPersona(ctx context.Context, personaID PersonaID, params *ExportPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewExportPersonaRequest(c.Server, personaID, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewPersonaWithBody Resolve an unsaved persona draft without changing the catalog
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
+func (c *Client) PreviewPersonaWithBody(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewPersonaRequestWithBody(c.Server, personaID, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewPersona Resolve an unsaved persona draft without changing the catalog
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
+func (c *Client) PreviewPersona(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, body PreviewPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewPersonaRequest(c.Server, personaID, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReloadPersonasWithBody Import changed conventional persona files without overwriting catalog edits
+//
+// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
+func (c *Client) ReloadPersonasWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReloadPersonasRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReloadPersonas Import changed conventional persona files without overwriting catalog edits
+//
+// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
+func (c *Client) ReloadPersonas(ctx context.Context, body ReloadPersonasJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReloadPersonasRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetPhotonStatus Read the local iMessage pairing and transport readiness
 //
 // Corresponds with GET /extensions/photon/status (the `GetPhotonStatus` operationId).
@@ -8955,6 +9992,116 @@ func (c *Client) ListProxyModels(ctx context.Context, reqEditors ...RequestEdito
 // Corresponds with GET /extensions/proxy/v1/models/{id} (the `GetProxyModel` operationId).
 func (c *Client) GetProxyModel(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetProxyModelRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListSessionQuestions List user-facing question sets for a session
+//
+// Requires enabled extension questions. Lists open (default) or all user-facing question sets for the session.
+//
+// Corresponds with GET /extensions/questions/sessions/{session_id} (the `ListSessionQuestions` operationId).
+func (c *Client) ListSessionQuestions(ctx context.Context, sessionID ID, params *ListSessionQuestionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListSessionQuestionsRequest(c.Server, sessionID, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetQuestionSet Read one question set
+//
+// Requires enabled extension questions.
+//
+// Corresponds with GET /extensions/questions/sets/{set_id} (the `GetQuestionSet` operationId).
+func (c *Client) GetQuestionSet(ctx context.Context, setID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetQuestionSetRequest(c.Server, setID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AnswerQuestionSetWithBody Submit answers to an open user-facing question set
+//
+// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
+func (c *Client) AnswerQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAnswerQuestionSetRequestWithBody(c.Server, setID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AnswerQuestionSet Submit answers to an open user-facing question set
+//
+// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
+func (c *Client) AnswerQuestionSet(ctx context.Context, setID ID, body AnswerQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAnswerQuestionSetRequest(c.Server, setID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DismissQuestionSetWithBody Dismiss an open user-facing question set without answering
+//
+// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
+func (c *Client) DismissQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDismissQuestionSetRequestWithBody(c.Server, setID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DismissQuestionSet Dismiss an open user-facing question set without answering
+//
+// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
+func (c *Client) DismissQuestionSet(ctx context.Context, setID ID, body DismissQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDismissQuestionSetRequest(c.Server, setID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -9806,6 +10953,163 @@ func (c *Client) GetServer(ctx context.Context, params *GetServerParams, reqEdit
 	return c.Client.Do(req)
 }
 
+// DisablePairing Turn pairing off and keep the paired browsers
+//
+// From a paired app, the companion that carries the request delivers this answer before it closes, so the app learns the outcome.
+//
+// Corresponds with DELETE /server/iroh (the `DisablePairing` operationId).
+func (c *Client) DisablePairing(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDisablePairingRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ConfigurePairingWithBody Choose the web address and relay used for pairing
+//
+// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
+func (c *Client) ConfigurePairingWithBody(ctx context.Context, params *ConfigurePairingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfigurePairingRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ConfigurePairingWithApplicationMergePatchPlusJSONBody Choose the web address and relay used for pairing
+//
+// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
+//
+// Takes a body of the `application/merge-patch+json` content type.
+//
+// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
+func (c *Client) ConfigurePairingWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *ConfigurePairingParams, body ConfigurePairingApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfigurePairingRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListPairedBrowsers List paired browsers
+//
+// Corresponds with GET /server/iroh/browsers (the `ListPairedBrowsers` operationId).
+func (c *Client) ListPairedBrowsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPairedBrowsersRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokePairedBrowser Remove a paired browser
+//
+// Corresponds with DELETE /server/iroh/browsers/{signer_id} (the `RevokePairedBrowser` operationId).
+func (c *Client) RevokePairedBrowser(ctx context.Context, signerID IrohSignerID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokePairedBrowserRequest(c.Server, signerID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RenamePairedBrowserWithBody Rename a paired browser
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
+func (c *Client) RenamePairedBrowserWithBody(ctx context.Context, signerID IrohSignerID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRenamePairedBrowserRequestWithBody(c.Server, signerID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RenamePairedBrowserWithApplicationMergePatchPlusJSONBody Rename a paired browser
+//
+// Takes a body of the `application/merge-patch+json` content type.
+//
+// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
+func (c *Client) RenamePairedBrowserWithApplicationMergePatchPlusJSONBody(ctx context.Context, signerID IrohSignerID, body RenamePairedBrowserApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRenamePairedBrowserRequestWithApplicationMergePatchPlusJSONBody(c.Server, signerID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreatePairingInvitationWithBody Turn pairing on and issue a five-minute invitation
+//
+// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
+func (c *Client) CreatePairingInvitationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePairingInvitationRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreatePairingInvitation Turn pairing on and issue a five-minute invitation
+//
+// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
+func (c *Client) CreatePairingInvitation(ctx context.Context, body CreatePairingInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePairingInvitationRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ShutdownServerWithBody Drain the identified daemon
 //
 // No automatic recovery or replay. The local launcher alone may offer replacement.
@@ -9846,7 +11150,7 @@ func (c *Client) ShutdownServer(ctx context.Context, body ShutdownServerJSONRequ
 
 // ListSessions Browse sessions or watch collection changes
 //
-// JSON defaults to roots, or all with parent/family. Parent and family are exclusive. Explicit roots with either is invalid. SSE accepts the same scope filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
+// JSON defaults to roots, or all with parent/family. Parent and family are exclusive. Explicit roots with either is invalid. `children` lists child sessions, which needs scope all. `search` matches a title, an id prefix, or the last segment of the working directory. SSE accepts the same scope filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
 //
 // Corresponds with GET /sessions (the `ListSessions` operationId).
 func (c *Client) ListSessions(ctx context.Context, params *ListSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -12861,6 +14165,108 @@ func NewGetArtifactRequest(server string, artifactID ArtifactID) (*http.Request,
 	return req, nil
 }
 
+// NewListBrowserSessionsRequest constructs an http.Request for the ListBrowserSessions method
+func NewListBrowserSessionsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/browser/sessions")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListBrowserViewsRequest constructs an http.Request for the ListBrowserViews method
+func NewListBrowserViewsRequest(server string, sessionID ID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/browser/sessions/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewOpenBrowserViewRequest constructs an http.Request for the OpenBrowserView method
+func NewOpenBrowserViewRequest(server string, sessionID ID, browserID ID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "browser_id", browserID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/browser/view/%s/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListDiscordBotsRequest constructs an http.Request for the ListDiscordBots method
 func NewListDiscordBotsRequest(server string) (*http.Request, error) {
 	var err error
@@ -12954,32 +14360,22 @@ func NewDeleteDiscordBotRequest(server string, botID ID, params *DeleteDiscordBo
 		return nil, err
 	}
 
-	if params != nil {
-		// queryValues collects non-styled parameters (passthrough, JSON)
-		// that are safe to round-trip through url.Values.Encode().
-		queryValues := queryURL.Query()
-		// rawQueryFragments collects pre-encoded query fragments from
-		// styled parameters, preserving literal commas as delimiters
-		// per the OpenAPI spec (e.g. "color=blue,black,brown").
-		var rawQueryFragments []string
-
-		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "revision", params.Revision, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
-			return nil, err
-		} else {
-			for _, qp := range strings.Split(queryFrag, "&") {
-				rawQueryFragments = append(rawQueryFragments, qp)
-			}
-		}
-
-		if encoded := queryValues.Encode(); encoded != "" {
-			rawQueryFragments = append(rawQueryFragments, encoded)
-		}
-		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
-	}
-
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("If-Match", headerParam0)
+
 	}
 
 	return req, nil
@@ -13020,18 +14416,18 @@ func NewGetDiscordBotRequest(server string, botID ID) (*http.Request, error) {
 }
 
 // NewPatchDiscordBotRequestWithApplicationMergePatchPlusJSONBody calls the generic PatchDiscordBot builder with application/merge-patch+json body
-func NewPatchDiscordBotRequestWithApplicationMergePatchPlusJSONBody(server string, botID ID, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody) (*http.Request, error) {
+func NewPatchDiscordBotRequestWithApplicationMergePatchPlusJSONBody(server string, botID ID, params *PatchDiscordBotParams, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewPatchDiscordBotRequestWithBody(server, botID, "application/merge-patch+json", bodyReader)
+	return NewPatchDiscordBotRequestWithBody(server, botID, params, "application/merge-patch+json", bodyReader)
 }
 
 // NewPatchDiscordBotRequestWithBody constructs an http.Request for the PatchDiscordBot method, with any body, and a specified content type
-func NewPatchDiscordBotRequestWithBody(server string, botID ID, contentType string, body io.Reader) (*http.Request, error) {
+func NewPatchDiscordBotRequestWithBody(server string, botID ID, params *PatchDiscordBotParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -13062,6 +14458,19 @@ func NewPatchDiscordBotRequestWithBody(server string, botID ID, contentType stri
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("If-Match", headerParam0)
+
+	}
 
 	return req, nil
 }
@@ -14137,6 +15546,481 @@ func NewPatchPaperclipsRequestWithBody(server string, itemID ID, params *PatchPa
 	return req, nil
 }
 
+// NewImportPersonaRequest calls the generic ImportPersona builder with application/json body
+func NewImportPersonaRequest(server string, params *ImportPersonaParams, body ImportPersonaJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewImportPersonaRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewImportPersonaRequestWithBody constructs an http.Request for the ImportPersona method, with any body, and a specified content type
+func NewImportPersonaRequestWithBody(server string, params *ImportPersonaParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/import")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IfMatch != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", *params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-Match", headerParam0)
+		}
+
+		if params.IfNoneMatch != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "If-None-Match", *params.IfNoneMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-None-Match", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListPersonasRequest constructs an http.Request for the ListPersonas method
+func NewListPersonasRequest(server string, params *ListPersonasParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/items")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "workspace", params.Workspace, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewDeletePersonaRequest constructs an http.Request for the DeletePersona method
+func NewDeletePersonaRequest(server string, personaID PersonaID, params *DeletePersonaParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "persona_id", personaID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/items/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "workspace", params.Workspace, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("If-Match", headerParam0)
+
+	}
+
+	return req, nil
+}
+
+// NewGetPersonaRequest constructs an http.Request for the GetPersona method
+func NewGetPersonaRequest(server string, personaID PersonaID, params *GetPersonaParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "persona_id", personaID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/items/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "workspace", params.Workspace, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSavePersonaRequest calls the generic SavePersona builder with application/json body
+func NewSavePersonaRequest(server string, personaID PersonaID, params *SavePersonaParams, body SavePersonaJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSavePersonaRequestWithBody(server, personaID, params, "application/json", bodyReader)
+}
+
+// NewSavePersonaRequestWithBody constructs an http.Request for the SavePersona method, with any body, and a specified content type
+func NewSavePersonaRequestWithBody(server string, personaID PersonaID, params *SavePersonaParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "persona_id", personaID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/items/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IfMatch != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", *params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-Match", headerParam0)
+		}
+
+		if params.IfNoneMatch != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "If-None-Match", *params.IfNoneMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-None-Match", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewExportPersonaRequest constructs an http.Request for the ExportPersona method
+func NewExportPersonaRequest(server string, personaID PersonaID, params *ExportPersonaParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "persona_id", personaID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/items/%s/export", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "workspace", params.Workspace, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPreviewPersonaRequest calls the generic PreviewPersona builder with application/json body
+func NewPreviewPersonaRequest(server string, personaID PersonaID, params *PreviewPersonaParams, body PreviewPersonaJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPreviewPersonaRequestWithBody(server, personaID, params, "application/json", bodyReader)
+}
+
+// NewPreviewPersonaRequestWithBody constructs an http.Request for the PreviewPersona method, with any body, and a specified content type
+func NewPreviewPersonaRequestWithBody(server string, personaID PersonaID, params *PreviewPersonaParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "persona_id", personaID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/items/%s/preview", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IfMatch != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", *params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-Match", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewReloadPersonasRequest calls the generic ReloadPersonas builder with application/json body
+func NewReloadPersonasRequest(server string, body ReloadPersonasJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReloadPersonasRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewReloadPersonasRequestWithBody constructs an http.Request for the ReloadPersonas method, with any body, and a specified content type
+func NewReloadPersonasRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/personas/reload")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetPhotonStatusRequest constructs an http.Request for the GetPhotonStatus method
 func NewGetPhotonStatusRequest(server string) (*http.Request, error) {
 	var err error
@@ -14261,6 +16145,195 @@ func NewGetProxyModelRequest(server string, id string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewListSessionQuestionsRequest constructs an http.Request for the ListSessionQuestions method
+func NewListSessionQuestionsRequest(server string, sessionID ID, params *ListSessionQuestionsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/questions/sessions/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetQuestionSetRequest constructs an http.Request for the GetQuestionSet method
+func NewGetQuestionSetRequest(server string, setID ID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "set_id", setID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/questions/sets/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAnswerQuestionSetRequest calls the generic AnswerQuestionSet builder with application/json body
+func NewAnswerQuestionSetRequest(server string, setID ID, body AnswerQuestionSetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAnswerQuestionSetRequestWithBody(server, setID, "application/json", bodyReader)
+}
+
+// NewAnswerQuestionSetRequestWithBody constructs an http.Request for the AnswerQuestionSet method, with any body, and a specified content type
+func NewAnswerQuestionSetRequestWithBody(server string, setID ID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "set_id", setID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/questions/sets/%s/answer", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDismissQuestionSetRequest calls the generic DismissQuestionSet builder with application/json body
+func NewDismissQuestionSetRequest(server string, setID ID, body DismissQuestionSetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewDismissQuestionSetRequestWithBody(server, setID, "application/json", bodyReader)
+}
+
+// NewDismissQuestionSetRequestWithBody constructs an http.Request for the DismissQuestionSet method, with any body, and a specified content type
+func NewDismissQuestionSetRequestWithBody(server string, setID ID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "set_id", setID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/extensions/questions/sets/%s/dismiss", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -16366,6 +18439,234 @@ func NewGetServerRequest(server string, params *GetServerParams) (*http.Request,
 	return req, nil
 }
 
+// NewDisablePairingRequest constructs an http.Request for the DisablePairing method
+func NewDisablePairingRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/server/iroh")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewConfigurePairingRequestWithApplicationMergePatchPlusJSONBody calls the generic ConfigurePairing builder with application/merge-patch+json body
+func NewConfigurePairingRequestWithApplicationMergePatchPlusJSONBody(server string, params *ConfigurePairingParams, body ConfigurePairingApplicationMergePatchPlusJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewConfigurePairingRequestWithBody(server, params, "application/merge-patch+json", bodyReader)
+}
+
+// NewConfigurePairingRequestWithBody constructs an http.Request for the ConfigurePairing method, with any body, and a specified content type
+func NewConfigurePairingRequestWithBody(server string, params *ConfigurePairingParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/server/iroh")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("If-Match", headerParam0)
+
+	}
+
+	return req, nil
+}
+
+// NewListPairedBrowsersRequest constructs an http.Request for the ListPairedBrowsers method
+func NewListPairedBrowsersRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/server/iroh/browsers")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRevokePairedBrowserRequest constructs an http.Request for the RevokePairedBrowser method
+func NewRevokePairedBrowserRequest(server string, signerID IrohSignerID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "signer_id", signerID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/server/iroh/browsers/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRenamePairedBrowserRequestWithApplicationMergePatchPlusJSONBody calls the generic RenamePairedBrowser builder with application/merge-patch+json body
+func NewRenamePairedBrowserRequestWithApplicationMergePatchPlusJSONBody(server string, signerID IrohSignerID, body RenamePairedBrowserApplicationMergePatchPlusJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRenamePairedBrowserRequestWithBody(server, signerID, "application/merge-patch+json", bodyReader)
+}
+
+// NewRenamePairedBrowserRequestWithBody constructs an http.Request for the RenamePairedBrowser method, with any body, and a specified content type
+func NewRenamePairedBrowserRequestWithBody(server string, signerID IrohSignerID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "signer_id", signerID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/server/iroh/browsers/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewCreatePairingInvitationRequest calls the generic CreatePairingInvitation builder with application/json body
+func NewCreatePairingInvitationRequest(server string, body CreatePairingInvitationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreatePairingInvitationRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreatePairingInvitationRequestWithBody constructs an http.Request for the CreatePairingInvitation method, with any body, and a specified content type
+func NewCreatePairingInvitationRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/server/iroh/invitations")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewShutdownServerRequest calls the generic ShutdownServer builder with application/json body
 func NewShutdownServerRequest(server string, body ShutdownServerJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -16545,6 +18846,30 @@ func NewListSessionsRequest(server string, params *ListSessionsParams) (*http.Re
 		if params.Pinned != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "pinned", *params.Pinned, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Children != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "children", *params.Children, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Empty != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "empty", *params.Empty, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {

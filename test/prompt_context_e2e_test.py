@@ -102,7 +102,10 @@ class ResponsesPromptContextTests(PromptContextTests):
         self.assertNotIn(
             "NEW_MEMORY_SHOULD_NOT_REWRITE_STARTUP", instructions(following)
         )
-        self.assertIn("NEW_MEMORY_SHOULD_NOT_REWRITE_STARTUP", self.memory.read_text())
+        written = (self.app.home / "memories" / ".v2").glob("*/memory.md")
+        self.assertTrue(
+            any("NEW_MEMORY_SHOULD_NOT_REWRITE_STARTUP" in p.read_text() for p in written)
+        )
 
 
 class ChatPromptContextTests(ResponsesPromptContextTests):

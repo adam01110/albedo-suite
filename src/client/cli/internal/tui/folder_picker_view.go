@@ -68,17 +68,31 @@ func (m FolderPicker) visibleRows() (first, last int) {
 	return first, last
 }
 
-func (m FolderPicker) Page() terminalui.Page {
+func (m *FolderPicker) Page() terminalui.Page {
+	return m.PageWithFooter(chrome.FooterLine)
+}
+
+func (m *FolderPicker) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	width := cmp.Or(m.Width, 80)
 	heading, title := "sessions by folder", ""
 	if !m.browse {
 		heading, title = "move session", chrome.DefaultStyles.Faint.Render(sessionTitle(m.session))
 	}
-	frame := terminalui.Page{
+	if m.listHits == nil {
+		m.listHits = map[int]int{}
+	} else {
+		clear(m.listHits)
+	}
+	if m.sessionHits == nil {
+		m.sessionHits = map[int]string{}
+	} else {
+		clear(m.sessionHits)
+	}
+	frame := terminalui.Page{ListBounds: &m.listBounds, DetailBounds: &m.detailBounds,
 		Title:       chrome.Brand("albedo") + " " + chrome.DefaultStyles.Muted.Render(heading),
 		Meta:        title,
 		Filter:      chrome.PromptLead() + m.input.View(),
-		List:        m.list,
+		List:        func(w, h int) []string { return m.list(w, h) },
 		DetailWidth: halfPane,
 		Detail: func(w, h int) []string {
 			pane := m.preview(w-1, h)
@@ -87,7 +101,7 @@ func (m FolderPicker) Page() terminalui.Page {
 			}
 			return pane
 		},
-		Footer: m.footer(width),
+		Footer: m.footer(render, width),
 	}
 	if m.waitingForFolders() {
 		frame.Detail = nil
@@ -102,7 +116,7 @@ const narrowKeys = 28
 // footer is the keys on the left and the most pressing thing to say on the
 // right: an urgent one whole, for footerLine to place, a quiet one in what
 // the keys leave.
-func (m FolderPicker) footer(width int) string {
+func (m FolderPicker) footer(render chrome.FooterRenderer, width int) string {
 	hints := m.hints()
 	keys := " " + chrome.KeyHints(hints...)
 	if m.sessionsError != "" && width-ansi.StringWidth(keys) < narrowKeys {
@@ -113,7 +127,7 @@ func (m FolderPicker) footer(width int) string {
 	if !urgent {
 		status, _ = m.status(width - ansi.StringWidth(keys) - 3)
 	}
-	return chrome.FooterLine(width, hints, status, urgent)
+	return render(width, hints, status, urgent)
 }
 
 // status is the most pressing thing to say in room columns: a move in
@@ -149,15 +163,15 @@ func (m FolderPicker) hints() []chrome.Hint {
 		hints = append(hints, m.retryHint())
 	}
 	if m.inSessions {
-		return append(hints, chrome.Hint{Key: "↑↓", Does: "move"}, chrome.Hint{Key: "enter", Does: "open"}, chrome.Hint{Key: "←", Does: "folders"})
+		return append(hints, chrome.Hint{Key: chrome.VerticalKeys, Does: "select"}, chrome.Hint{Key: "enter", Does: "open"}, chrome.Hint{Key: "left", Does: "folders"})
 	}
 	row, ok := m.highlighted()
 	if ok {
-		hints = append(hints, chrome.Hint{Key: "↑↓", Does: "move"}, chrome.Hint{Key: "tab", Does: "open"})
+		hints = append(hints, chrome.Hint{Key: chrome.VerticalKeys, Does: "select"}, chrome.Hint{Key: "tab", Does: "open"})
 	}
 	hints = append(hints, chrome.Hint{Key: "shift+tab", Does: "up"})
 	if ok && len(m.sessionsFor(row)) > 0 {
-		hints = append(hints, chrome.Hint{Key: "→", Does: "sessions"})
+		hints = append(hints, chrome.Hint{Key: "right", Does: "sessions"})
 	}
 	if ok && m.probe(row.hostKey).State == "needs_auth" {
 		hints = append(hints, chrome.Hint{Key: "ctrl+l", Does: "sign in"})
@@ -224,6 +238,9 @@ func (m FolderPicker) list(width, height int) []string {
 		r := i - 1
 		if split > 0 && i > split+1 {
 			r = i - 2
+		}
+		if m.listHits != nil {
+			m.listHits[i-windowStart(n, selectedAt, height)] = r
 		}
 		row := m.rows[r]
 		return m.row(row, r == m.cursor, row.path == here, width, tagW, now)
@@ -457,7 +474,7 @@ func (m FolderPicker) preview(width, height int) []string {
 	}
 	lines := []string{m.paneRule(row.path, languages, width), ""}
 	if m.inSessions && height-len(lines)-len(body)-sessionHead < min(3, len(sessions)) {
-		lines = append(lines[:1], m.sessionRows(sessions, width, height-1)...)
+		lines = append(lines[:1], m.sessionRows(sessions, width, height-1, 1)...)
 		return append(lines, make([]string, max(0, height-len(lines)))...)[:height]
 	}
 	if len(body) == 0 {
@@ -466,7 +483,7 @@ func (m FolderPicker) preview(width, height int) []string {
 	for _, l := range body {
 		lines = append(lines, "  "+l)
 	}
-	lines = append(lines, m.sessionBlock(sessions, width, height-len(lines)-sessionHead)...)
+	lines = append(lines, m.sessionBlock(sessions, width, height-len(lines)-sessionHead, len(lines))...)
 	return append(lines, make([]string, max(0, height-len(lines)))...)[:height]
 }
 
@@ -505,7 +522,7 @@ func (m FolderPicker) hostPane(row folderRow, width, height int) []string {
 	for _, l := range body {
 		lines = append(lines, "  "+ansi.Truncate(l, max(0, width-2), "…"))
 	}
-	lines = append(lines, m.sessionBlock(m.sessionsFor(row), width, height-len(lines)-sessionHead)...)
+	lines = append(lines, m.sessionBlock(m.sessionsFor(row), width, height-len(lines)-sessionHead, len(lines))...)
 	return append(lines, make([]string, max(0, height-len(lines)))...)[:height]
 }
 
@@ -514,15 +531,15 @@ const sessionHead = 3
 
 // sessionBlock is the sessions working in the previewed folder under their
 // rule, in at most room rows. Stepped into, it follows the cursor.
-func (m FolderPicker) sessionBlock(sessions []daemon.Session, width, room int) []string {
+func (m FolderPicker) sessionBlock(sessions []daemon.Session, width, room, top int) []string {
 	if len(sessions) == 0 || room <= 0 {
 		return nil
 	}
-	return append([]string{"", plainRule("sessions", width), ""}, m.sessionRows(sessions, width, room)...)
+	return append([]string{"", plainRule("sessions", width), ""}, m.sessionRows(sessions, width, room, top+sessionHead)...)
 }
 
 // sessionRows are the sessions in at most room rows, without their rule.
-func (m FolderPicker) sessionRows(sessions []daemon.Session, width, room int) []string {
+func (m FolderPicker) sessionRows(sessions []daemon.Session, width, room, top int) []string {
 	now := time.Now()
 	rows := make([]string, len(sessions))
 	for i, s := range sessions {
@@ -553,7 +570,14 @@ func (m FolderPicker) sessionRows(sessions []daemon.Session, width, room int) []
 	if len(rows) > room && !m.inSessions {
 		rows = append(rows[:room-1], chrome.DefaultStyles.Faint.Render(fmt.Sprintf("   … %d more", len(sessions)-room+1)))
 	}
-	return scrollWindow(rows, m.sessionCursor, width, min(room, len(rows)))
+	height := min(room, len(rows))
+	start := windowStart(len(rows), m.sessionCursor, height)
+	return drawFrom(len(rows), func(i int) string {
+		if m.sessionHits != nil && (m.inSessions || len(sessions) <= room || i < room-1) {
+			m.sessionHits[top+i-start] = sessions[i].ID
+		}
+		return rows[i]
+	}, start, width, height)
 }
 
 func (m FolderPicker) sessionsIn(p string) []daemon.Session {
@@ -721,4 +745,8 @@ func knownLanguageColor(color *string) string {
 		return *color
 	}
 	return ""
+}
+
+func (m FolderPicker) Keys(width int, render chrome.FooterRenderer) string {
+	return m.footer(render, width)
 }

@@ -6,6 +6,7 @@ import (
 	"albedo/cli/internal/terminalui"
 	"cmp"
 	"fmt"
+	"image"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -128,6 +129,10 @@ func svSep() string { return chrome.DefaultStyles.Decor.Render(" │ ") }
 // Page shows the grouped session list beside its preview when there is room,
 // and the list alone on narrow terminals.
 func (m *SessionViewer) Page() terminalui.Page {
+	return m.PageWithFooter(chrome.FooterLine)
+}
+
+func (m *SessionViewer) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	m.ensure()
 	width := cmp.Or(m.Width, 80)
 	now := m.clock()
@@ -136,13 +141,16 @@ func (m *SessionViewer) Page() terminalui.Page {
 		filter += "\n" + chips
 	}
 	return terminalui.Page{
-		Title:       chrome.Located(m.brandName(), sessionText(m.workspacePlace())),
-		Meta:        m.totalCost(),
-		Filter:      filter,
-		List:        func(w, h int) []string { return m.column(w, h, now) },
-		Detail:      func(w, h int) []string { return m.preview(w, h, now) },
-		DetailWidth: halfPane,
-		Footer:      m.footer(width, now),
+		Title:        chrome.Located(m.brandName(), sessionText(m.workspacePlace())),
+		Meta:         m.totalCost(),
+		Filter:       filter,
+		List:         func(w, h int) []string { return m.column(w, h, now) },
+		Detail:       func(w, h int) []string { return m.preview(w, h, now) },
+		DetailWidth:  halfPane,
+		FilterBounds: &m.filterBounds,
+		ListBounds:   &m.listBounds,
+		DetailBounds: &m.detailBounds,
+		Footer:       m.footer(render, width, now),
 	}
 }
 
@@ -162,20 +170,58 @@ func (m SessionViewer) totalCost() string {
 	return chrome.DefaultStyles.Faint.Render("total ") + chrome.DefaultStyles.Muted.Render(cost)
 }
 
+type chipSpan struct {
+	token      string
+	start, end int
+}
+
 // filterChips is the active listing filter below the search line.
 func (m *SessionViewer) filterChips() string {
+	m.chipSpans = m.chipSpans[:0]
 	if m.ArchiveView || len(m.Filter) == 0 {
 		return ""
 	}
 	chips := make([]string, len(m.Filter))
+	// The first label lines up with search text after the prompt.
+	x := chrome.PromptMarkWidth - 1
+	used := x
 	for i, chip := range m.Filter {
 		chips[i] = chrome.Chip(chip.Token, chip.Typed)
+		used += ansi.StringWidth(chips[i])
 	}
-	return " " + strings.Join(chips, " ")
+	gap := 1
+	if used+2*(len(chips)-1) <= cmp.Or(m.Width, 80) {
+		gap = 2
+	}
+	for i, chip := range m.Filter {
+		end := x + ansi.StringWidth(chips[i])
+		m.chipSpans = append(m.chipSpans, chipSpan{chip.Token, x, end})
+		x = end + gap
+	}
+	return strings.Repeat(" ", chrome.PromptMarkWidth-1) + strings.Join(chips, strings.Repeat(" ", gap))
+}
+
+// filterChipAt returns the token under a visible chip cell. Gaps and the
+// truncation marker have no action.
+func (m *SessionViewer) filterChipAt(x, y int) string {
+	if m.ArchiveView || !m.canShowFilterPopup() || !image.Pt(x, y).In(m.filterBounds) || y != m.filterBounds.Min.Y+1 || len(m.chipSpans) == 0 {
+		return ""
+	}
+	width := m.filterBounds.Dx()
+	if x == width-1 && m.chipSpans[len(m.chipSpans)-1].end > width {
+		return ""
+	}
+	for _, span := range m.chipSpans {
+		if x >= span.start && x < span.end {
+			return span.token
+		}
+	}
+	return ""
 }
 
 // filterOverlay composites the filter menu or typeahead over the rendered page.
 func (m *SessionViewer) filterOverlay(base string) string {
+	m.suggestionBounds = image.Rectangle{}
 	if m.ArchiveView {
 		return base
 	}
@@ -188,16 +234,14 @@ func (m *SessionViewer) filterOverlay(base string) string {
 	return base
 }
 
+func (m *SessionViewer) canShowFilterPopup() bool {
+	return cmp.Or(m.Width, 80) >= 18 && cmp.Or(m.Height, 24)-m.filterBounds.Max.Y >= 3
+}
+
 func (m *SessionViewer) floatPopup(base string, items []daemon.FilterSuggestion, start int, menu bool) string {
 	width, height := cmp.Or(m.Width, 80), cmp.Or(m.Height, 24)
-	y := 2
-	if height >= 12 {
-		y++
-	}
-	if len(m.Filter) > 0 {
-		y++
-	}
-	if len(items) == 0 || width < 18 || height-y < 3 {
+	y := m.filterBounds.Max.Y
+	if len(items) == 0 || !m.canShowFilterPopup() {
 		return base
 	}
 	maxTok, maxDesc := 0, 0
@@ -214,7 +258,8 @@ func (m *SessionViewer) floatPopup(base string, items []daemon.FilterSuggestion,
 	if menu {
 		hintText = "space"
 	}
-	inner := min(width-4, maxTok+2+maxDesc+len(hintText)+6)
+	inset, columnGap := chrome.MenuSpacing(width)
+	inner := min(width-4-2*inset, maxTok+columnGap+maxDesc+len(hintText)+6)
 	rows := make([]string, len(visible))
 	for i, item := range visible {
 		token := item.Token
@@ -223,7 +268,7 @@ func (m *SessionViewer) floatPopup(base string, items []daemon.FilterSuggestion,
 		}) {
 			token = chrome.DefaultStyles.Prompt.Bold(true).Render(item.Token)
 		}
-		pad := strings.Repeat(" ", maxTok-ansi.StringWidth(item.Token)+2)
+		pad := strings.Repeat(" ", maxTok-ansi.StringWidth(item.Token)+columnGap)
 		row := token + pad + chrome.DefaultStyles.Faint.Render(item.Description)
 		if i == selected {
 			hint := ""
@@ -243,16 +288,14 @@ func (m *SessionViewer) floatPopup(base string, items []daemon.FilterSuggestion,
 			rows[i] = text
 		}
 	}
-	popup := chrome.PopoverStyle().Render(strings.Join(rows, "\n"))
+	popup := chrome.PopoverStyle().Padding(0, inset).Render(strings.Join(rows, "\n"))
 	xOff := 0
 	if runes := []rune(m.SearchInput.Value()); start > 0 && start <= len(runes) {
 		xOff = ansi.StringWidth(string(runes[:start]))
 	}
-	margin := 1
-	if width >= terminalui.SideWidth {
-		margin = 2
-	}
-	x := max(1, min(margin+ansi.StringWidth(chrome.PromptLead())+xOff, width-lipgloss.Width(popup)-1))
+	x := max(1, min(ansi.StringWidth(chrome.PromptLead())+xOff, width-lipgloss.Width(popup)-1))
+	m.suggestionBounds = image.Rect(x+1, y+1, x+1+inner+2*inset, y+1+len(visible))
+	m.suggestionFirst = first
 	return lipgloss.NewCompositor(
 		lipgloss.NewLayer(base),
 		lipgloss.NewLayer(popup).X(x).Y(y).Z(1),
@@ -268,10 +311,15 @@ func (m SessionViewer) brandName() string {
 }
 
 // footer is the keys and the status, or the question while one is asked.
-func (m SessionViewer) footer(width int, now time.Time) string {
+func (m SessionViewer) footer(render chrome.FooterRenderer, width int, now time.Time) string {
 	if m.confirm.Asking() {
-		return m.confirm.Footer(width, "")
+		return m.confirm.RenderFooter(render, width, "")
 	}
+	status, urgent := m.footerStatus(now)
+	return render(width, m.hints(), status, urgent)
+}
+
+func (m SessionViewer) footerStatus(now time.Time) (string, bool) {
 	status, urgent := m.counts(now), false
 	switch {
 	case m.notice != "":
@@ -279,31 +327,52 @@ func (m SessionViewer) footer(width int, now time.Time) string {
 	case m.Loading:
 		status = chrome.DefaultStyles.Faint.Render("loading…")
 	}
-	return chrome.FooterLine(width, m.hints(), status, urgent)
+	return status, urgent
+}
+
+func (m SessionViewer) rowActions() []chrome.Hint {
+	actions := []chrome.Hint{{Key: "ctrl+r", Does: "rename"}}
+	item, _ := m.Highlighted()
+	if !m.ArchiveView {
+		label := "pin"
+		if session, ok := m.session(item.ID); ok && session.Pinned {
+			label = "unpin"
+		}
+		actions = append(actions, chrome.Hint{Key: "ctrl+s", Does: label})
+	}
+	label := "archive"
+	if m.archivedIDs[item.ID] {
+		label = "restore"
+	}
+	actions = append(actions, chrome.Hint{Key: "ctrl+a", Does: label})
+	if m.ArchiveView {
+		actions = append(actions, chrome.Hint{Key: "ctrl+d", Does: "delete"})
+	}
+	return actions
 }
 
 // hints are the keys for the list, the archive, or a rename in progress.
 func (m SessionViewer) hints() []chrome.Hint {
 	switch {
 	case m.rename.Active():
-		return []chrome.Hint{{Key: "enter", Does: "save"}, {Key: "esc", Does: "cancel"}, {Key: "", Does: "empty restores the automatic title"}}
+		return append(chrome.RenameHints(), chrome.Hint{Does: "blank restores title"})
 	case m.ArchiveView:
 		if _, ok := m.Highlighted(); !ok {
 			return []chrome.Hint{{Key: "esc", Does: "back"}}
 		}
-		return []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "enter", Does: "open"}, {Key: "ctrl+x", Does: "delete"}, {Key: "ctrl+r", Does: "rename"}, {Key: "ctrl+a", Does: "restore"}, {Key: "esc", Does: "back"}}
+		return slices.Concat([]chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "open"}}, m.rowActions(), []chrome.Hint{{Key: "esc", Does: "back"}})
 	}
 	esc := "quit"
 	if m.HasActive {
 		esc = "back"
 	}
 	if m.filterMenu {
-		return []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "space", Does: "toggle"}, {Key: "enter", Does: "apply"}, {Key: "esc", Does: "close"}}
+		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "space", Does: "toggle"}, {Key: "enter", Does: "apply"}, {Key: "esc", Does: "close"}}
 	}
 	if item, ok := m.Highlighted(); !ok || m.section[item.ID] == secAction {
-		return []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "tab", Does: "switch"}, {Key: "enter", Does: "open"}, {Key: "ctrl+t", Does: "filters"}, {Key: "ctrl+f", Does: "folders"}, {Key: "@", Does: "hosts"}, {Key: "esc", Does: esc}}
+		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "open"}, {Key: "ctrl+t", Does: "filters"}, {Key: "tab", Does: "groups"}, {Key: "ctrl+f", Does: "folders"}, {Key: "esc", Does: esc}}
 	}
-	return []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "tab", Does: "switch"}, {Key: "enter", Does: "open"}, {Key: "ctrl+r", Does: "rename"}, {Key: "ctrl+s", Does: "pin"}, {Key: "ctrl+a", Does: "archive"}, {Key: "ctrl+t", Does: "filters"}, {Key: "ctrl+f", Does: "folders"}, {Key: "@", Does: "hosts"}, {Key: "esc", Does: esc}}
+	return slices.Concat([]chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "open"}, {Key: "ctrl+t", Does: "filters"}}, m.rowActions(), []chrome.Hint{{Key: "tab", Does: "groups"}, {Key: "ctrl+f", Does: "folders"}, {Key: "esc", Does: esc}})
 }
 
 // counts is how many sessions the list holds, and how many of them today.
@@ -327,7 +396,8 @@ func (m SessionViewer) counts(now time.Time) string {
 
 // column renders items with section headings at exactly width × height,
 // scrolled to keep the cursor visible.
-func (m SessionViewer) column(width, height int, now time.Time) []string {
+func (m *SessionViewer) column(width, height int, now time.Time) []string {
+	rows := m.measureListRows(height)
 	if len(m.Filtered) == 0 {
 		message := "   No matching sessions"
 		switch {
@@ -339,6 +409,39 @@ func (m SessionViewer) column(width, height int, now time.Time) []string {
 		return scrollWindow([]string{chrome.DefaultStyles.Faint.Render(message)}, -1, width, height)
 	}
 
+	out := make([]string, height)
+	cols := svLayout(width)
+	for i, row := range rows {
+		var line string
+		switch {
+		case row.id != "":
+			item := m.Filtered[row.index]
+			session, _ := m.session(row.id)
+			line = m.row(item, session, row.section, row.index == m.Cursor, width, cols, now)
+		case row.overflow:
+			line = chrome.DefaultStyles.Faint.Render("   ···")
+		case row.section != secAction:
+			line = chrome.SectionRule(sectionTitles[row.section], m.sectionCounts[row.section], width)
+		}
+		out[i] = chrome.Fit(line, width)
+	}
+	return out
+}
+
+// Keep the painted ID so a refresh between drawing and clicking cannot
+// turn the same screen row into an action on another session.
+type sessionListRow struct {
+	id             string
+	index, section int
+	overflow       bool
+}
+
+func (m *SessionViewer) measureListRows(height int) []sessionListRow {
+	m.visibleRows = slices.Grow(m.visibleRows[:0], height)[:height]
+	clear(m.visibleRows)
+	if len(m.Filtered) == 0 {
+		return m.visibleRows
+	}
 	selectedAt, total := -1, 0
 	for _, group := range m.groups {
 		if group.section != secAction {
@@ -355,28 +458,29 @@ func (m SessionViewer) column(width, height int, now time.Time) []string {
 	start := 0
 	if total > height {
 		start = min(max(0, selectedAt-height/2), total-height)
+		// Keep the row under the pointer between the two presses of a
+		// double-click. A refresh may have moved it outside the old window.
+		prior := min(m.windowStart, total-height)
+		if m.clickedID != "" && m.Filtered[m.Cursor].ID == m.clickedID && selectedAt >= prior && selectedAt < prior+height &&
+			(height < 3 || (prior == 0 || selectedAt > prior) && (prior+height == total || selectedAt < prior+height-1)) {
+			start = prior
+		}
 	}
+	m.windowStart = start
 	end := min(total, start+height)
-	out := make([]string, height)
-	blank := strings.Repeat(" ", width)
-	for i := range out {
-		out[i] = blank
-	}
 	// Overflow markers replace edge rows rather than adding to the window.
 	first, last := start, end
 	if total > height && height >= 3 {
-		more := chrome.Fit(chrome.DefaultStyles.Faint.Render("   ···"), width)
 		if start > 0 {
-			out[0] = more
+			m.visibleRows[0].overflow = true
 			first++
 		}
 		if end < total {
-			out[height-1] = more
+			m.visibleRows[height-1].overflow = true
 			last--
 		}
 	}
 
-	cols := svLayout(width)
 	position := 0
 	for _, group := range m.groups {
 		if group.section != secAction {
@@ -384,19 +488,17 @@ func (m SessionViewer) column(width, height int, now time.Time) []string {
 				position++
 			}
 			if position >= first && position < last {
-				out[position-start] = chrome.Fit(chrome.SectionRule(sectionTitles[group.section], m.sectionCounts[group.section], width), width)
+				m.visibleRows[position-start].section = group.section
 			}
 			position++
 		}
 		for offset := max(0, first-position); offset < min(group.count, last-position); offset++ {
 			index := group.first + offset
-			item := m.Filtered[index]
-			session, _ := m.session(item.ID)
-			out[position+offset-start] = chrome.Fit(m.row(item, session, group.section, index == m.Cursor, width, cols, now), width)
+			m.visibleRows[position+offset-start] = sessionListRow{id: m.Filtered[index].ID, index: index, section: group.section}
 		}
 		position += group.count
 	}
-	return out
+	return m.visibleRows
 }
 
 // scrollWindow shows exactly width × height of lines, centred on selectedAt
@@ -464,15 +566,16 @@ func (m SessionViewer) row(item PickerItem, s daemon.Session, sec int, selected 
 	}
 
 	if sec == secAction {
-		glyph, title, hint, fg := chrome.Icon.NewSession+" ", "New session", "in "+sessionText(filepath.Base(m.Workspace)), chrome.DefaultStyles.You
+		glyph, hint, fg := chrome.Icon.NewSession+" ", "in "+sessionText(filepath.Base(m.Workspace)), chrome.DefaultStyles.You
 		switch item.ID {
 		case "settings":
-			glyph, title, hint, fg = chrome.Icon.Settings+" ", "settings", "connections and preferences", chrome.DefaultStyles.Muted
+			glyph, hint, fg = chrome.Icon.Settings+" ", "connections and preferences", chrome.DefaultStyles.Muted
 		case "archive":
-			glyph, title, hint, fg = chrome.Icon.Archive+" ", "Archive", counted(len(m.archivedIDs), "session"), chrome.DefaultStyles.Muted
+			glyph, hint, fg = chrome.Icon.Archive+" ", counted(len(m.archivedIDs), "session"), chrome.DefaultStyles.Muted
 		case "login":
-			glyph, title, hint, fg = chrome.Icon.Accounts+" ", "Accounts", "sign-ins", chrome.DefaultStyles.Muted
+			glyph, hint, fg = chrome.Icon.Accounts+" ", "sign-ins", chrome.DefaultStyles.Muted
 		}
+		title := item.Label
 		titleWidth := min(ansi.StringWidth(title), cols.title)
 		return fill(bar + st(fg).Render(glyph) + st(lipgloss.NewStyle()).Render(" ") +
 			st(titleStyle.Inherit(fg)).Render(chrome.Cell(title, titleWidth, false)) +
@@ -568,7 +671,7 @@ func (m SessionViewer) preview(width, height int, now time.Time) []string {
 	case !ok:
 		return paneBox(nil, inner, width, height)
 	case !isSession:
-		return paneBox(m.actionPreview(item.ID, inner, height), inner, width, height)
+		return paneBox(m.actionPreview(item, inner, height), inner, width, height)
 	}
 
 	var top []string
@@ -588,6 +691,12 @@ func (m SessionViewer) preview(width, height int, now time.Time) []string {
 	meta = append(meta, chrome.DefaultStyles.Faint.Render(presentation.AssistantAge(s.LastAssistantAt, now)))
 	if c := m.previews[s.ID]; c != nil && !c.loading && !c.err {
 		meta = append(meta, chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%d messages", s.TranscriptCount)))
+		switch {
+		case c.olderFailed:
+			meta = []string{chrome.DefaultStyles.Warning.Render("Earlier messages unavailable · scroll up to retry")}
+		case c.request != nil:
+			meta = []string{chrome.DefaultStyles.Faint.Render("loading earlier messages…")}
+		}
 	}
 	top = append(top, strings.Join(meta, chrome.DefaultStyles.Decor.Render(" · ")))
 	switch {
@@ -602,26 +711,23 @@ func (m SessionViewer) preview(width, height int, now time.Time) []string {
 }
 
 // actionPreview is a centred splash for the New session and Accounts rows.
-func (m SessionViewer) actionPreview(id string, inner, height int) []string {
+func (m SessionViewer) actionPreview(item PickerItem, inner, height int) []string {
 	var lines []string
-	switch id {
+	switch item.ID {
 	case "new":
-		if logo := svLogo(); height >= len(logo)+8 {
+		if logo := svLogo(); height >= len(logo)+6 {
 			lines = append(append(lines, ""), logo...)
 		}
-		lines = append(lines, "", chrome.GradientText("New session", true), "",
-			chrome.DefaultStyles.Muted.Render("start fresh in ")+lipgloss.NewStyle().Render(sessionText(m.workspacePlace())), "",
-			chrome.DefaultStyles.Faint.Render("enter ")+chrome.DefaultStyles.Muted.Render("begin"))
+		lines = append(lines, "", chrome.GradientText(item.Label, true), "",
+			chrome.DefaultStyles.Muted.Render("start fresh in ")+lipgloss.NewStyle().Render(sessionText(m.workspacePlace())))
 	case "settings":
-		lines = []string{"", chrome.DefaultStyles.Bold.Render("settings"), "", chrome.DefaultStyles.Muted.Render("connections and preferences"), "", chrome.DefaultStyles.Faint.Render("enter open")}
+		lines = []string{"", chrome.DefaultStyles.Bold.Render(item.Label), "", chrome.DefaultStyles.Muted.Render("connections and preferences")}
 	case "archive":
-		lines = []string{"", "", chrome.DefaultStyles.Muted.Bold(true).Render("▤ Archive"), "",
-			chrome.DefaultStyles.Muted.Render("Sessions kept out of the main list."), "",
-			chrome.DefaultStyles.Faint.Render("enter ") + chrome.DefaultStyles.Muted.Render("browse")}
+		lines = []string{"", "", chrome.DefaultStyles.Muted.Bold(true).Render("▤ " + item.Label), "",
+			chrome.DefaultStyles.Muted.Render("Sessions kept out of the main list.")}
 	default:
-		lines = []string{"", "", chrome.DefaultStyles.Muted.Bold(true).Render("◇ Accounts"), "",
-			chrome.DefaultStyles.Muted.Render("sign in to Claude, ChatGPT, Gemini"), chrome.DefaultStyles.Muted.Render("or a key; rotation and sign-out."), "",
-			chrome.DefaultStyles.Faint.Render("enter ") + chrome.DefaultStyles.Muted.Render("manage")}
+		lines = []string{"", "", chrome.DefaultStyles.Muted.Bold(true).Render("◇ " + item.Label), "",
+			chrome.DefaultStyles.Muted.Render(item.Detail)}
 	}
 	for i, l := range lines {
 		lines[i] = strings.Repeat(" ", max(0, (inner-ansi.StringWidth(l))/2)) + l
@@ -649,73 +755,79 @@ func (m SessionViewer) transcript(s daemon.Session, width, height int) []string 
 		return note("loading conversation…")
 	case c.err:
 		return note("Could not load this preview.", "Open the session to read its messages.")
-	case len(c.Items) == 0:
+	case len(c.entries) == 0:
 		return note("no messages yet")
 	}
 
-	// Consecutive tool calls collapse into one line of names with counts.
-	type block struct {
-		counts     map[string]int
-		kind, text string
-		tools      []string
-	}
-	var blocks []*block
-	for _, it := range c.Items {
-		text := sessionText(it.Preview)
-		if it.Type == "assistant" {
-			text = svMarkdownMarks.Replace(text)
-		}
-		if it.Type != "tool" {
-			blocks = append(blocks, &block{kind: it.Type, text: text})
-			continue
-		}
-		if len(blocks) == 0 || blocks[len(blocks)-1].kind != "tool" {
-			blocks = append(blocks, &block{kind: "tool", counts: map[string]int{}})
-		}
-		b := blocks[len(blocks)-1]
-		for name := range strings.SplitSeq(text, ", ") {
-			if b.counts[name] == 0 {
-				b.tools = append(b.tools, name)
-			}
-			b.counts[name]++
-		}
-	}
-	// the same rails as the transcript: one per turn, dimmer through tools
-	r := NewTranscriptRenderer()
-	lanes := map[string]lane{"user": laneYou, "assistant": laneAgent, "tool": laneBusy}
-	var lines []string
-	prev := laneNone
-	for bi, b := range blocks {
-		own := lanes[b.kind]
-		textStyle, maxLines := lipgloss.NewStyle(), 3
-		if b.kind == "tool" {
-			textStyle, maxLines = chrome.DefaultStyles.Faint, 2
-			for i, name := range b.tools {
-				if n := b.counts[name]; n > 1 {
-					b.tools[i] = fmt.Sprintf("%s ×%d", name, n)
+	if c.width != width || c.flags != m.previewFlags {
+		// Paging can join a turn split between two responses. Remember the
+		// visible entry as well as the row inside its rendered block.
+		oldRows, oldSpans := c.rows, c.spans
+		oldTop := max(0, len(oldRows)-c.offset-c.height)
+		c.rows, c.spans = renderPreview(c.entries, TranscriptRenderer{BodyWidth: width, Workspace: s.Workspace}, m.previewFlags, true)
+		if (c.expanded || c.offset != 0) && oldTop < len(oldRows) {
+			for _, old := range oldSpans {
+				if oldTop < old.start || oldTop >= old.end {
+					continue
 				}
+				for _, span := range c.spans {
+					if span.id != old.id || span.seq != old.seq || span.kind != old.kind {
+						continue
+					}
+					row := placeWithin(c.rows[span.start:span.end], oldTop-old.start, old.end-old.start, oldRows[oldTop], true)
+					c.offset = len(c.rows) - height - (span.start + row)
+					break
+				}
+				break
 			}
-			b.text = strings.Join(b.tools, ", ")
 		}
-		if bi > 0 && joint(prev, own) == laneNone {
-			lines = append(lines, "")
-		}
-		for _, l := range svWrap(b.text, max(1, width-railWidth), maxLines) {
-			lines = append(lines, r.rail(own)+textStyle.Render(l))
-		}
-		prev = own
+		c.width, c.flags = width, m.previewFlags
+	} else if c.height != height && c.offset < 0 {
+		c.offset = 0
 	}
-	lines = append([]string{""}, lines...)
-	if len(lines) > height {
-		lines = lines[len(lines)-height:]
-		lines[0] = chrome.DefaultStyles.Faint.Render("··· earlier")
-	}
-	return lines
+	c.height = height
+	c.maxOffset = max(0, len(c.rows)-height)
+	c.offset = min(c.offset, c.maxOffset)
+	start := max(0, len(c.rows)-height-c.offset)
+	return c.rows[start:min(len(c.rows), start+height)]
 }
 
-// svMarkdownMarks drops emphasis and code markers that only cost width in a
-// one-paragraph excerpt.
-var svMarkdownMarks = strings.NewReplacer("**", "", "__", "", "`", "")
+type previewSpan struct {
+	id         string
+	kind       EntryKind
+	seq        int64
+	start, end int
+}
+
+func previewRows(entries []HistoryEntry, renderer TranscriptRenderer, flags DisplayFlags) []string {
+	rows, _ := renderPreview(entries, renderer, flags, false)
+	return rows
+}
+
+func renderPreview(entries []HistoryEntry, renderer TranscriptRenderer, flags DisplayFlags, track bool) ([]string, []previewSpan) {
+	var rows []string
+	var spans []previewSpan
+	appendBlock := func(entry HistoryEntry, block []string) {
+		if track && len(block) > 0 {
+			spans = append(spans, previewSpan{entry.ID, entry.Kind, entry.Seq, len(rows), len(rows) + len(block)})
+		}
+		rows = append(rows, block...)
+	}
+	for i, entry := range entries {
+		block, _ := renderer.Settle(entries[:i], entry, flags)
+		// Inter-turn signoffs are synthetic; the following user entry
+		// supplies their durable boundary. The final signoff stays at zero.
+		if entry.Kind == EntryTurnEnd && entry.Seq == 0 && i+1 < len(entries) {
+			entry.Seq = entries[i+1].Seq
+			entry.ID = entries[i+1].ID
+		}
+		appendBlock(entry, block)
+	}
+	if len(entries) > 0 {
+		appendBlock(entries[len(entries)-1], renderer.OpenBurst(entries, flags))
+	}
+	return rows, spans
+}
 
 // svWrap word-wraps plain text into at most maxLines lines of width columns.
 func svWrap(text string, width, maxLines int) []string {
@@ -726,4 +838,53 @@ func svWrap(text string, width, maxLines int) []string {
 		lines[maxLines-1] = ansi.Truncate(last+" …", width, "…")
 	}
 	return lines
+}
+
+func (m SessionViewer) Keys(width int, render chrome.FooterRenderer) string {
+	if m.confirm.Asking() {
+		return render(width, m.confirm.Hints(""), "", false)
+	}
+
+	if m.confirm.Asking() || m.rename.Active() {
+		return m.footer(render, width, m.clock())
+	}
+	hints := m.hints()
+	if m.filterMenu {
+		hints = append(hints, chrome.Hint{Key: chrome.TabKeys, Does: "select", AliasFor: chrome.VerticalKeys}, chrome.Hint{Key: chrome.NextPreviousKeys, Does: "select", AliasFor: chrome.VerticalKeys}, chrome.Hint{Key: "ctrl+t", Does: "close", AliasFor: "esc"})
+	} else {
+		hints = append(hints, chrome.Hint{Key: chrome.PreviousNextKeys, Does: "select", AliasFor: chrome.VerticalKeys})
+		if _, _, suggestions := m.suggestions(); len(suggestions) > 0 {
+			for i := range hints {
+				switch hints[i].Key {
+				case "tab":
+					hints[i].Does = "complete"
+				case "esc":
+					hints[i].Does = "dismiss"
+				}
+			}
+			hints = append(hints, chrome.Hint{Key: "shift+tab", Does: "next suggestion"})
+		} else {
+			hints = append(hints, chrome.Hint{Key: "shift+tab", Does: "groups", AliasFor: "tab"})
+			if m.SearchInput.Value() == "" {
+				hints = append(hints, chrome.Hint{Key: chrome.HorizontalKeys, Does: "groups", AliasFor: "tab"})
+			}
+		}
+		if m.ArchiveView {
+			if _, ok := m.Highlighted(); ok {
+				hints = append(hints, chrome.Hint{Key: "ctrl+x", Does: "delete", AliasFor: "ctrl+d"})
+			}
+		} else {
+			if m.SearchInput.Value() == "" {
+				hints = append(hints,
+					chrome.Hint{Key: "/", Does: "root folder"},
+					chrome.Hint{Key: "~", Does: "home folder"},
+					chrome.Hint{Key: "@", Does: "hosts"},
+				)
+			}
+			if len(m.typedOrder) > 0 && m.SearchInput.Value() == "" {
+				hints = append(hints, chrome.Hint{Key: "backspace", Does: "remove filter"})
+			}
+		}
+	}
+	return render(width, hints, "", false)
 }

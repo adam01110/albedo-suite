@@ -197,9 +197,9 @@ fn turn_to_chat(
       )
   }
   use item <- result.map(
-    json.parse(
-      json.to_string(replay.message(content, thinking, details, calls)),
-      types.replay_decoder(ChatCompletions),
+    types.replay_from_json(
+      ChatCompletions,
+      replay.message(content, thinking, details, calls),
     )
     |> result.map_error(fn(error) {
       types.InvalidEvent(

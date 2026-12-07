@@ -23,7 +23,6 @@ import (
 	"albedo/cli/internal/daemon/protocol"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
-	"github.com/sahilm/fuzzy"
 )
 
 func propConfig(seed int64, max int) *quick.Config {
@@ -649,7 +648,7 @@ func TestPropFuzzyNamesCompleteness(t *testing.T) {
 			}
 			names := []string{name}
 			matches := fuzzyNames(query, names)
-			if len(matches) != 1 || matches[0].Index != 0 || matches[0].Str != name {
+			if len(matches) != 1 || matches[0].index != 0 || matches[0].str != name {
 				t.Logf("name=%q query=%q matches=%+v", name, query, matches)
 				return false
 			}
@@ -679,14 +678,14 @@ func TestPropFuzzyNamesInvariants(t *testing.T) {
 		seen := map[int]bool{}
 		previous := pickersearch.Rank{}
 		for i, match := range matches {
-			if match.Index < 0 || match.Index >= len(names) || seen[match.Index] || match.Str != names[match.Index] {
+			if match.index < 0 || match.index >= len(names) || seen[match.index] || match.str != names[match.index] {
 				t.Logf("query=%q names=%v match=%+v", query, names, match)
 				return false
 			}
-			seen[match.Index] = true
-			rank, _, ok := pickersearch.Match(words, match.Str)
+			seen[match.index] = true
+			rank, _, ok := pickersearch.Match(words, match.str)
 			if !ok {
-				t.Logf("query=%q matched %q that matchFields rejects", query, match.Str)
+				t.Logf("query=%q matched %q that matchFields rejects", query, match.str)
 				return false
 			}
 			if i > 0 && previous.Compare(rank) < 0 {
@@ -695,9 +694,9 @@ func TestPropFuzzyNamesInvariants(t *testing.T) {
 			}
 			previous = rank
 			last := -1
-			for _, hit := range match.MatchedIndexes {
-				if hit <= last || hit >= len(match.Str) || !utf8.RuneStart(match.Str[hit]) {
-					t.Logf("query=%q name=%q hits=%v", query, match.Str, match.MatchedIndexes)
+			for _, hit := range match.matched {
+				if hit <= last || hit >= len(match.str) || !utf8.RuneStart(match.str[hit]) {
+					t.Logf("query=%q name=%q hits=%v", query, match.str, match.matched)
 					return false
 				}
 				last = hit
@@ -708,7 +707,7 @@ func TestPropFuzzyNamesInvariants(t *testing.T) {
 			return false
 		}
 		for i := range matches {
-			if query == "" && (matches[i].Index != i || matches[i].Str != names[i]) {
+			if query == "" && (matches[i].index != i || matches[i].str != names[i]) {
 				return false
 			}
 		}
@@ -734,10 +733,10 @@ func TestPropFuzzyNamesPermutationInvariance(t *testing.T) {
 		for i := range names {
 			rotated[i] = names[(i+at)%n]
 		}
-		ranks := func(matches []fuzzy.Match) []pickersearch.Rank {
+		ranks := func(matches []nameMatch) []pickersearch.Rank {
 			out := make([]pickersearch.Rank, len(matches))
 			for i, match := range matches {
-				out[i], _, _ = pickersearch.Match(pickersearch.Words(query), match.Str)
+				out[i], _, _ = pickersearch.Match(pickersearch.Words(query), match.str)
 			}
 			return out
 		}
@@ -749,10 +748,10 @@ func TestPropFuzzyNamesPermutationInvariance(t *testing.T) {
 		}
 		wantSet, gotSet := map[string]bool{}, map[string]bool{}
 		for _, match := range want {
-			wantSet[match.Str] = true
+			wantSet[match.str] = true
 		}
 		for _, match := range got {
-			gotSet[match.Str] = true
+			gotSet[match.str] = true
 		}
 		return reflect.DeepEqual(wantSet, gotSet)
 	}

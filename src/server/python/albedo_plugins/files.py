@@ -17,15 +17,16 @@ import re
 import stat
 import sys
 import tempfile
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
 from io import BufferedReader
 from pathlib import Path
-from collections.abc import Awaitable, Callable, Generator
-from typing import Generic, Iterable, NoReturn, Sequence, TypeVar, cast
+from typing import Generic, NoReturn, Sequence, TypeVar, cast
 
-from albedo_api import Host, PythonApi, ReadyList, Text
+import albedo_hook as hook
 import albedo_trace
-from albedo_plugins import hook
+from albedo_api import Host, HostError, PythonApi, Text, scoped_host
+from albedo_file_values import Rows, refuse_listing
 
 
 def _record_edit(path: Path) -> None:
@@ -52,7 +53,6 @@ host: Host
 READ_LIMIT = 16_000
 READ_CHUNK_BYTES = 64 * 1024
 CAT_LIMIT = 4 * 1024 * 1024
-LISTED_ROW = re.compile(r"^( *\d+) \|(?: |$)", re.MULTILINE)
 LINE_SEPARATORS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 LINE_BOUNDARIES = re.compile(rf"\r\n|[{re.escape(LINE_SEPARATORS)}]")
 LINE_WIDTH = 160
@@ -86,26 +86,6 @@ class Match:
         if self.context:
             fields["context"] = True
         return fields
-
-
-class Rows(ReadyList):
-    """A list that prints one row per line, so a REPL result reads like output.
-    Like Text, it may be awaited or used directly."""
-
-    def __init__(
-        self, items: Iterable[object] = (), truncated: bool = False, note: str = ""
-    ) -> None:
-        super().__init__(items)
-        self.truncated = truncated
-        self.note = note
-
-    def __repr__(self) -> str:
-        if not self:
-            return f"[]\n{self.note}" if self.note else "[]"
-        body = "\n".join(str(item) for item in self)
-        return body + ("\n[truncated]" if self.truncated else "")
-
-    __str__ = __repr__
 
 
 Result = TypeVar("Result")
@@ -318,24 +298,6 @@ def _fff_scope(target, glob, hidden, limit):
             for g in globs
         ],
     }
-
-
-def refuse_listing(content: str) -> None:
-    """Raise ValueError when `content` is mostly `Files.read` rows: numbered
-    lines in rising order, however the text beside the numbers was changed."""
-    numbers = [
-        int(row) for row in LISTED_ROW.findall(content) if row == f"{int(row):>6}"
-    ]
-    lines = content.count("\n") + (not content.endswith("\n"))
-    if len(numbers) * 2 <= lines or any(
-        after <= before for before, after in zip(numbers, numbers[1:])
-    ):
-        return
-    raise ValueError(
-        f"content is a files.read listing (numbered lines {numbers[0]}-{numbers[-1]}), "
-        "not file text. files.cat(path) returns the text to transform, files.edit "
-        "changes part of a file, and Path(path).write_text(content) writes this as is"
-    )
 
 
 def _readable(path: str | os.PathLike[str]) -> Path:
@@ -1493,11 +1455,25 @@ def _globs(glob: str | Sequence[str] | None) -> list[str]:
     return [glob] if isinstance(glob, str) else list(glob or [])
 
 
+_MAX_EDIT_BYTES = 8 * 1024 * 1024
+
+
 def _snapshot(target: Path) -> tuple[bytes, tuple[int, int, int, int, int]]:
     """Bytes plus identity: an edit refuses to publish over a concurrent change."""
     for _ in range(3):
         before = target.stat()
-        data = target.read_bytes()
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f"cannot edit {target}: expected a regular file")
+        if before.st_size > _MAX_EDIT_BYTES:
+            raise ValueError(
+                f"cannot edit {target}: file exceeds {_MAX_EDIT_BYTES} bytes"
+            )
+        with target.open("rb") as stream:
+            data = stream.read(_MAX_EDIT_BYTES + 1)
+        if len(data) > _MAX_EDIT_BYTES:
+            raise ValueError(
+                f"cannot edit {target}: file exceeds {_MAX_EDIT_BYTES} bytes"
+            )
         after = target.stat()
         identity = (
             after.st_dev,
@@ -1701,9 +1677,13 @@ def _missing(target: Path, original: str | os.PathLike[str]) -> str:
     )
 
 
+class FilesError(HostError):
+    pass
+
+
 def setup(api: PythonApi) -> dict[str, object]:
     global host, _fff
-    host = api.host
+    host = scoped_host(api.host, FilesError)
     _fff = _FFF(api.host)
     api.on_shutdown(_fff.close)
-    return {"files": Files(), "FilesError": api.HostError}
+    return {"files": Files(), "FilesError": FilesError}

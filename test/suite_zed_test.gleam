@@ -587,9 +587,11 @@ fn gemini_duplicate_call_ids() {
         <> "},\"finishReason\":\"STOP\"}]}}",
     )
   let calls =
-    list.map(events, fn(event) {
-      let assert types.ArgumentsDelta(index, name, _) = event
-      #(index, name)
+    list.filter_map(events, fn(event) {
+      case event {
+        types.ArgumentsDelta(index, name, _) -> Ok(#(index, name))
+        _ -> Error(Nil)
+      }
     })
   calls |> should.equal([#(0, "tool-0"), #(1, "tool-1")])
   let #(_, _, turn) = feed(reducer, "{\"status\":\"stream_ended\"}")

@@ -219,9 +219,9 @@ func (m *ChatModel) handleOperationResults(msg tea.Msg) (tea.Cmd, bool) {
 					*m = updated
 					return cmd, true
 				}
-				message := "Not sure whether that message was accepted — checking."
+				message := "Not sure whether that message was accepted. Checking…"
 				if msg.Continue {
-					message = "Not sure whether the continuation was accepted — checking."
+					message = "Not sure whether the continuation was accepted. Checking…"
 				}
 				m.AddError(message)
 				m.refreshViewportContent()

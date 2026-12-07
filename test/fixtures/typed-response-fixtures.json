@@ -1,6 +1,6 @@
 {
  "harness.py": {
-  "sha256": "30f1470b6f05c86b454bcaedc03be0bd9d6be782d043d0d6c3d81785f020b907",
+  "sha256": "7d9c5d269900000e7321053d11022f839e364fb4cbaff2fd7f9de2842d10a069",
   "replacements": [
    [
     "def prompt_text(request):",
@@ -43,11 +43,11 @@
   ]
  },
  "image_limits_test.py": {
-  "sha256": "0d75e7d58dd854a5ec781e6577430f211c642b263f8ccfaf2992dd6462cac21b",
+  "sha256": "40500b0ffcf083b0f0252e6ea37068ae6614daa56bafad6c0dec1e0efee161ae",
   "replacements": [
    [
-    "                item.get(\"content\")\n",
-    "                harness.message_text(item)\n"
+    "harness.strip_timestamp(last.get(\"content\"))",
+    "harness.strip_timestamp(harness.message_text(last))"
    ]
   ]
  },

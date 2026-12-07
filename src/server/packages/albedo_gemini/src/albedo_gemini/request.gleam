@@ -395,10 +395,16 @@ fn sibling_media(model: String) -> Bool {
   list.contains(sibling_media_models, string.lowercase(model))
 }
 
-fn arguments(encoded: String) -> Json {
-  json.parse(encoded, decode.dynamic)
-  |> result.map(types.encode_value)
-  |> result.unwrap(json.object([]))
+/// Gemini requires a JSON object for a replayed function call.
+pub fn arguments(encoded: String) -> Json {
+  case json.parse(encoded, decode.dynamic) {
+    Ok(value) ->
+      case decode.run(value, decode.dict(decode.string, decode.dynamic)) {
+        Ok(_) -> types.encode_value(value)
+        Error(_) -> json.object([#("value", types.encode_value(value))])
+      }
+    Error(_) -> json.object([])
+  }
 }
 
 /// Adjacent turns of one role merge: Gemini expects a run of tool results

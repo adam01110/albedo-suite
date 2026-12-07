@@ -37,7 +37,9 @@ tags:
   - name: auth
   - name: work
   - name: paperclips
+  - name: questions
   - name: artifacts
+  - name: browser
   - name: web-search
   - name: skills
   - name: schedule
@@ -48,7 +50,374 @@ tags:
   - name: proxy
   - name: terminals
   - name: transfers
+  - name: personas
 paths:
+  /extensions/personas/items:
+    get:
+      operationId: listPersonas
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      summary: List imported personas available in a workspace
+      tags:
+        - personas
+      description: >-
+        Workspace definitions shadow global definitions with the same
+        filename-derived ID. No files are imported by reading this catalog.
+      parameters:
+        - name: workspace
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/PersonaWorkspace'
+      responses:
+        '200':
+          description: Active persona metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonaPage'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+  /extensions/personas/items/{persona_id}:
+    parameters:
+      - name: persona_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PersonaID'
+    get:
+      operationId: getPersona
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      summary: Read an imported persona definition
+      tags:
+        - personas
+      responses:
+        '200':
+          description:
+            Current active definition with resolved instruction content.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonaDefinition'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      parameters:
+        - name: workspace
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/PersonaWorkspace'
+    delete:
+      operationId: deletePersona
+      x-albedo-audience: extension
+      x-albedo-recovery: refresh-before-edit
+      summary: Archive a persona without removing revisions used by sessions
+      tags:
+        - personas
+      description: >-
+        Acts on the exact supplied scope. Existing sessions and forks retain
+        their pinned revisions.
+      parameters:
+        - name: workspace
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/PersonaWorkspace'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Persona archived.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '503':
+          $ref: '#/components/responses/Problem503'
+    put:
+      operationId: savePersona
+      x-albedo-audience: extension
+      x-albedo-recovery: refresh-before-edit
+      summary: Create or edit a catalog persona without writing source files
+      tags:
+        - personas
+      description: >-
+        Create requires If-None-Match: *. Replace requires the inspected
+        If-Match. Includes resolve relative to the existing source or
+        conventional filename. Editing does not change existing session
+        snapshots or overwrite files.
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: '#/components/schemas/ETag'
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: '*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonaWrite'
+      responses:
+        '200':
+          description: Saved immutable definition.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonaDefinition'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '503':
+          $ref: '#/components/responses/Problem503'
+  /extensions/personas/items/{persona_id}/preview:
+    post:
+      operationId: previewPersona
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      summary: Resolve an unsaved persona draft without changing the catalog
+      tags:
+        - personas
+      parameters:
+        - name: persona_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/PersonaID'
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: '#/components/schemas/ETag'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonaWrite'
+      responses:
+        '200':
+          description:
+            Composed instruction preview; no revision or source changes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonaPreview'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '503':
+          $ref: '#/components/responses/Problem503'
+  /extensions/personas/items/{persona_id}/export:
+    get:
+      operationId: exportPersona
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      summary: Export a standalone persona Markdown file
+      tags:
+        - personas
+      parameters:
+        - name: persona_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/PersonaID'
+        - name: workspace
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/PersonaWorkspace'
+      responses:
+        '200':
+          description:
+            Canonical Markdown with imported blocks flattened into its body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonaExport'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+  /extensions/personas/reload:
+    post:
+      operationId: reloadPersonas
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+      summary: >-
+        Import changed conventional persona files without overwriting catalog
+        edits
+      tags:
+        - personas
+      description: >-
+        Explicit scan of daemon-home/personas and workspace/.albedo/personas,
+        including changed instruction blocks. Invalid files retain last good
+        revisions; diverged catalog heads report conflicts; deleted files do not
+        archive; existing sessions stay pinned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonaReloadRequest'
+      responses:
+        '200':
+          description: Per-file reload outcomes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonaReloadResult'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+  /extensions/personas/import:
+    post:
+      operationId: importPersona
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+      summary: Explicitly import a persona file and its instruction blocks
+      tags:
+        - personas
+      description: >-
+        Requires exactly one conditional header. If-None-Match creates a catalog
+        head; If-Match replaces the observed revision. Validation fails without
+        changing the saved definition. An unchanged import retains its revision.
+        No automatic lost-response retry.
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            $ref: '#/components/schemas/ETag'
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            const: '*'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonaImport'
+      responses:
+        '200':
+          description: Imported immutable definition.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonaDefinition'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '503':
+          $ref: '#/components/responses/Problem503'
   /transfers/protocol:
     get:
       operationId: getTransferProtocol
@@ -1148,7 +1517,8 @@ paths:
         Client text frames are JSON objects:
         {key,type:"session",session_id,tail:0,
 
-        after_generation?,after_seq?}, {key,type:"sessions",scope:"roots"},
+        after_generation?,after_seq?}, {key,type:"sessions",scope:"roots" or
+        "all"},
 
         {key,type:"stop"}, or {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes.
 
@@ -1340,6 +1710,526 @@ paths:
               $ref: '#/components/schemas/ShutdownRequest'
         description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
       x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/iroh/invitations:
+    post:
+      operationId: createPairingInvitation
+      summary: Turn pairing on and issue a five-minute invitation
+      description: >-
+        A new invitation replaces the open one. A request with an invalid
+        web_url is refused before that, so the open invitation stays usable.
+        When the listing's measures_relay is true, the invitation first measures
+        n0's public relays and saves the closest as the automatic relay, which
+        takes a few seconds. When measuring fails, the built-in relay is saved
+        instead. Turning pairing off meanwhile refuses the invitation. The
+        daemon answers within 33 seconds of the request's arrival.
+      tags:
+        - server
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 4096 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IrohInviteRequest'
+      responses:
+        '201':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IrohInvitation'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/iroh/browsers:
+    get:
+      operationId: listPairedBrowsers
+      summary: List paired browsers
+      tags:
+        - server
+      responses:
+        '200':
+          description:
+            Successful result. The ETag validates the pairing addresses,
+            relay_source and default_relay included.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IrohBrowsers'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /server/iroh/browsers/{signer_id}:
+    get:
+      operationId: checkPairedBrowser
+      summary: Check a browser grant using the companion bearer
+      tags:
+        - server
+      security:
+        - IrohCompanionBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IrohSignerId'
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: internal-companion
+      x-albedo-go-client: false
+      x-albedo-recovery: safe-read
+    patch:
+      operationId: renamePairedBrowser
+      summary: Rename a paired browser
+      tags:
+        - server
+      parameters:
+        - $ref: '#/components/parameters/IrohSignerId'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/IrohRenameRequest'
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+    delete:
+      operationId: revokePairedBrowser
+      summary: Remove a paired browser
+      tags:
+        - server
+      parameters:
+        - $ref: '#/components/parameters/IrohSignerId'
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/iroh/browsers/{signer_id}/connected:
+    post:
+      operationId: recordPairedBrowserConnection
+      summary: Check a browser grant and record a completed iroh authentication
+      tags:
+        - server
+      security:
+        - IrohCompanionBearer: []
+      parameters:
+        - $ref: '#/components/parameters/IrohSignerId'
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: internal-companion
+      x-albedo-go-client: false
+      x-albedo-recovery: no-automatic-replay
+  /server/iroh:
+    delete:
+      operationId: disablePairing
+      summary: Turn pairing off and keep the paired browsers
+      description: >-
+        From a paired app, the companion that carries the request delivers this
+        answer before it closes, so the app learns the outcome.
+      tags:
+        - server
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+    patch:
+      operationId: configurePairing
+      summary: Choose the web address and relay used for pairing
+      description: >-
+        A field left out keeps its value, and null restores the default. A new
+        relay restarts the companion and cancels the open invitation. Other apps
+        paired through the old relay need a new invitation. A paired app moves
+        the relay with preparePairingRelayMove instead, and a change from a
+        paired app that would move the relay is refused with iroh_move_required.
+        If-Match carries the ETag from the pairing listing or the last address
+        change, so a change made from older addresses is refused. A relay is
+        checked by the pairing helper's own parser and saved as the helper
+        writes it: iroh_relay_refused when the helper refuses it, and
+        iroh_unavailable when the helper is missing. A null relay goes back to
+        default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is
+        checked the same way, and refused with iroh_relay_refused when the
+        helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's
+        public relays again and saves the closest as the automatic relay, or the
+        built-in relay when measuring fails. That takes a few seconds, and is a
+        relay change like any other when the closest relay differs.
+      tags:
+        - server
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/IrohAddressPatch'
+      responses:
+        '200':
+          description: The addresses now in effect.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IrohAddresses'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+      x-albedo-problem-codes:
+        - invalid_request
+        - iroh_move_required
+        - iroh_relay_refused
+        - iroh_unavailable
+        - precondition_failed
+        - precondition_required
+  /server/iroh/moves:
+    post:
+      operationId: preparePairingRelayMove
+      summary: Prepare a paired app's relay move
+      description: >-
+        Only a paired app may call this. The companion connects to the new relay
+        as well, while the relay in use keeps working, and the answer comes once
+        it is online there: 202 with a one-time move token. Nothing is saved.
+        The app then connects through the new relay with its saved key and
+        confirms with confirmPairingRelayMove over that connection within
+        expires_in seconds, or the move is dropped and the relay in use stays. A
+        change that moves nothing answers 200 with the addresses. If-Match
+        carries the ETag from the pairing listing. iroh_relay_unreachable means
+        the companion could not reach the new relay, and iroh_move_pending that
+        another paired app is moving the relay. The same app asking again
+        replaces its own pending move.
+      tags:
+        - server
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 4096 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IrohMoveRequest'
+      responses:
+        '200':
+          description: Nothing had to move. The addresses now in effect.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IrohAddresses'
+        '202':
+          description: The move waits for confirmation through the new relay.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IrohMove'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-go-client: false
+      x-albedo-recovery: no-automatic-replay
+      x-albedo-problem-codes:
+        - invalid_request
+        - iroh_move_pending
+        - iroh_relay_refused
+        - iroh_relay_unreachable
+        - iroh_unavailable
+        - precondition_failed
+        - precondition_required
+  /server/iroh/moves/{move}:
+    post:
+      operationId: confirmPairingRelayMove
+      summary: Confirm a relay move through the new relay
+      description: >-
+        Only the paired app that prepared the move may confirm it, and only
+        through a connection on the new relay; through the old relay it gets
+        iroh_move_unproven. The daemon then saves the new relay and drops the
+        old one, and other paired apps need a new invitation. Save the new relay
+        only after this answer. A confirmation repeated while the moved relay
+        stands gets the same answer, so an app that lost the answer can ask
+        again through the new relay. iroh_move_not_found means no such move
+        waits, and the relay did not change. After any other problem, read the
+        pairing listing over the new connection: its relay is the one in effect.
+      tags:
+        - server
+      parameters:
+        - name: move
+          in: path
+          required: true
+          description: The token from preparePairingRelayMove.
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      responses:
+        '200':
+          description: The move is saved. The addresses now in effect.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IrohAddresses'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-go-client: false
+      x-albedo-recovery: no-automatic-replay
+      x-albedo-problem-codes:
+        - invalid_request
+        - iroh_move_not_found
+        - iroh_move_unproven
+  /server/iroh/delivered/{stream}:
+    post:
+      operationId: confirmIrohDelivery
+      summary: Confirm that a retiring companion delivered its last answer
+      description: >-
+        A paired app's request to turn pairing off retires the companion that
+        carried it. The daemon then admits no new work under that companion's
+        token, and writes retire with the stream from the request's
+        X-Albedo-Iroh-Stream header to the companion's input. The companion
+        sends this once the app has received the answer, or once its wait for
+        that ends, and the daemon then stops it. Only the retiring companion's
+        token and that stream are accepted.
+      tags:
+        - server
+      security:
+        - IrohCompanionBearer: []
+      parameters:
+        - name: stream
+          in: path
+          required: true
+          description: The stream that carried the retiring request.
+          schema:
+            type: string
+            pattern: ^[0-9]{1,20}$
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: internal-companion
+      x-albedo-go-client: false
+      x-albedo-recovery: no-automatic-replay
+  /server/iroh/ready:
+    post:
+      operationId: registerIrohCompanion
+      summary: Publish the running companion endpoint
+      tags:
+        - server
+      security:
+        - IrohCompanionBearer: []
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 4096 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IrohEndpoint'
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: internal-companion
+      x-albedo-go-client: false
+      x-albedo-recovery: no-automatic-replay
+  /server/iroh/redeem:
+    post:
+      operationId: redeemPairingInvitation
+      summary:
+        Redeem the current invitation for the verified browser signing key
+      description:
+        A 403 problem has code iroh_invitation_used when the code is the live
+        invitation's, that invitation already paired a different signer, and
+        this signer was never removed. Every other refusal has code
+        iroh_invitation_forbidden.
+      tags:
+        - server
+      security:
+        - IrohCompanionBearer: []
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 4096 bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IrohRedemption'
+      responses:
+        '204':
+          description: Accepted.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: internal-companion
+      x-albedo-go-client: false
       x-albedo-recovery: no-automatic-replay
   /settings:
     get:
@@ -1649,10 +2539,11 @@ paths:
           $ref: '#/components/responses/Problem404'
       description:
         JSON defaults to roots, or all with parent/family. Parent and family are
-        exclusive. Explicit roots with either is invalid. SSE accepts the same
-        scope filters, excluding sort/limit/next; no cursor or replay.
-        Subscribe, wait for ready, then read pages. Closure or overflow repeats
-        this flow.
+        exclusive. Explicit roots with either is invalid. `children` lists child
+        sessions, which needs scope all. `search` matches a title, an id prefix,
+        or the last segment of the working directory. SSE accepts the same scope
+        filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait
+        for ready, then read pages. Closure or overflow repeats this flow.
       parameters:
         - name: scope
           in: query
@@ -1714,6 +2605,22 @@ paths:
           in: query
           required: false
           description: true lists only pinned sessions, false only the others.
+          schema:
+            type: boolean
+        - name: children
+          in: query
+          required: false
+          description:
+            true lists only sessions with a parent, false only roots. Requires
+            scope all when true.
+          schema:
+            type: boolean
+        - name: empty
+          in: query
+          required: false
+          description:
+            true lists only sessions with no transcript rows, false only
+            sessions with transcript rows.
           schema:
             type: boolean
         - name: sort
@@ -2727,6 +3634,7 @@ paths:
         - identity_invalid
         - id_conflict
         - input_conflict
+        - observed_answer_changed
         - identity_expired
         - session_busy
         - session_not_found
@@ -4222,28 +5130,30 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ReloadResult'
+                oneOf:
+                  - $ref: '#/components/schemas/ReloadResult'
+                  - $ref: '#/components/schemas/PersonaReloadResult'
         '400':
           $ref: '#/components/responses/Problem400'
         '401':
           $ref: '#/components/responses/Problem401'
         '403':
           $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
         '405':
           $ref: '#/components/responses/Problem405'
         '406':
           $ref: '#/components/responses/Problem406'
-        '503':
-          $ref: '#/components/responses/Problem503'
+        '409':
+          $ref: '#/components/responses/Problem409'
         '413':
           $ref: '#/components/responses/Problem413'
         '415':
           $ref: '#/components/responses/Problem415'
-        '404':
-          $ref: '#/components/responses/Problem404'
-        '409':
-          $ref: '#/components/responses/Problem409'
-      description:
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description: >-
         Session reload requires idle. Both targets return separate outcomes,
         preserving confirmed success when the other fails. Lost-response replay
         is not automatic.
@@ -5131,6 +6041,10 @@ paths:
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - invalid_request
+        - continuation_expired
+        - invalid_continuation
     post:
       operationId: createWork
       summary: Create a work resource
@@ -5373,6 +6287,281 @@ paths:
         - $ref: '#/components/parameters/IfMatch'
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
+  /extensions/questions/sessions/{session_id}:
+    get:
+      operationId: listSessionQuestions
+      summary: List user-facing question sets for a session
+      tags:
+        - questions
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - all
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionSetList'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Requires enabled extension questions. Lists open (default) or all
+        user-facing question sets for the session.
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+  /extensions/questions/sets/{set_id}:
+    get:
+      operationId: getQuestionSet
+      summary: Read one question set
+      tags:
+        - questions
+      parameters:
+        - name: set_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionSet'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description: Requires enabled extension questions.
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+  /extensions/questions/sets/{set_id}/answer:
+    post:
+      operationId: answerQuestionSet
+      summary: Submit answers to an open user-facing question set
+      tags:
+        - questions
+      parameters:
+        - name: set_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestionAnswerRequest'
+      responses:
+        '200':
+          description: Question set settled and answers queued to the session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionSet'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Atomically settles an open user-facing question set and posts the
+        structured answers to the asking session's inbox with steer delivery.
+        `via` names the client that settled it, such as `terminal` or `web`, and
+        the answer the session reads says so.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+  /extensions/questions/sets/{set_id}/dismiss:
+    post:
+      operationId: dismissQuestionSet
+      summary: Dismiss an open user-facing question set without answering
+      tags:
+        - questions
+      parameters:
+        - name: set_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestionDismissRequest'
+      responses:
+        '200':
+          description: Question set dismissed and notice queued to the session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionSet'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Atomically dismisses an open user-facing question set and notifies the
+        asking session via its inbox.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+  /extensions/browser/sessions:
+    get:
+      operationId: listBrowserSessions
+      summary: List the sessions that have a browser to view
+      tags:
+        - browser
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrowserSessionPage'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Requires enabled extension browser. Every session whose kernel holds at
+        least one registered browser, so a client can offer a view only where
+        there is one, with one request for all of its windows.
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /extensions/browser/sessions/{session_id}:
+    get:
+      operationId: listBrowserViews
+      summary: List the browsers a session's kernel registered for viewing
+      tags:
+        - browser
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrowserViewPage'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Requires enabled extension browser. A browser is listed once its kernel
+        registered the CDP endpoint of a `browser.spawn()` or
+        `browser.connect()` handle; a session holds at most 8. The endpoint
+        itself never leaves the daemon.
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /extensions/browser/view/{session_id}/{browser_id}:
+    get:
+      operationId: openBrowserView
+      summary: Upgrade to a WebSocket view of a session's browser
+      tags:
+        - browser
+      description: 'WebSocket upgrade endpoint for watching one registered
+        browser and driving it. Authenticated and origin-checked like other
+        daemon routes.
+
+        Text frames from the server are JSON objects:
+        {type:"ready",targets:[Target],active}, {type:"targets",targets,active}
+        on any change, {type:"error",detail} when a command fails,
+        {type:"closed",detail} when the browser is gone, and {type:"pong"}.
+
+        Target is {id,url,title}, a page target only.
+
+        Binary frames from the server carry one screencast frame: a 4-byte
+        big-endian N, N bytes of UTF-8 JSON metadata
+        {seq,width,height,offsetTop, pageScaleFactor,scrollX,scrollY,target},
+        and then the JPEG.
+
+        Text frames from the client are JSON objects: {type:"ack",seq} after
+        drawing a frame, {type:"resize",width,height,dpr}, {type:"target",id},
+        {type:"mouse",event,x,y,button,buttons,clickCount,
+        modifiers,deltaX,deltaY}, {type:"key",event,key,code,keyCode,text,
+        modifiers}, {type:"text",text}, {type:"navigate",url},
+        {type:"history",delta}, {type:"reload"}, {type:"ping"}. Binary client
+        frames are ignored. The view never sends protocol traffic the client did
+        not ask for.'
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+        - name: browser_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      responses:
+        '101':
+          description: WebSocket connection established.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
   /extensions/artifacts/items:
     get:
       operationId: listArtifacts
@@ -5412,6 +6601,10 @@ paths:
             $ref: '#/components/schemas/ID'
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - invalid_request
+        - continuation_expired
+        - invalid_continuation
   /extensions/artifacts/items/{artifact_id}:
     get:
       operationId: getArtifact
@@ -5521,11 +6714,11 @@ paths:
         '404':
           $ref: '#/components/responses/Problem404'
       description:
-        '`albedo web` forwards `/frame/...` here; see robot-docs/artifacts.md. A
-        wrong key answers 404. `path` may contain `/`; one ending in `/` serves
-        its index.html, and an empty one the entry of that version. Under
-        `latest` files are `no-cache` and the bridge is told to follow; the
-        files of a numbered version are immutable.'
+        '`albedo web` forwards `/frame/...` here; see
+        extensions/artifacts/README.md. A wrong key answers 404. `path` may
+        contain `/`; one ending in `/` serves its index.html, and an empty one
+        the entry of that version. Under `latest` files are `no-cache` and the
+        bridge is told to follow; the files of a numbered version are immutable.'
       parameters:
         - name: frame
           in: path
@@ -5548,6 +6741,69 @@ paths:
             type: string
             maxLength: 512
       x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+  /extensions/artifacts/frame/{frame}/{version}/.albedo/file:
+    get:
+      operationId: getArtifactFileByName
+      summary: Serve one file of one artifact version by name
+      tags:
+        - artifacts
+      responses:
+        '200':
+          description:
+            The file, as `getArtifactFile` serves it. An HTML file has the page
+            bridge injected at the start of its head.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '304':
+          description:
+            The file named by `If-None-Match` is still the one served.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+      description:
+        A file whose name holds `#`, `?`, or `%`, which a paired browser cannot
+        put in a path; see extensions/artifacts/README.md. `name` is taken
+        exactly as given, with no further decoding, and must be a valid file
+        path. A wrong key, an invalid name, or a missing file answers 404.
+      parameters:
+        - name: frame
+          in: path
+          required: true
+          description: The artifact's id and capability key, joined by a dot.
+          schema:
+            type: string
+            maxLength: 128
+        - name: version
+          in: path
+          required: true
+          description: A version number, or `latest` for the newest.
+          schema:
+            type: string
+            pattern: ^([1-9][0-9]*|latest)$
+        - name: name
+          in: query
+          required: true
+          description: The file's path inside the version.
+          schema:
+            type: string
+            maxLength: 512
+      x-albedo-audience: extension
+      x-albedo-go-client: false
       x-albedo-recovery: safe-read
   /extensions/artifacts/frame/{frame}/{version}/.albedo/state:
     post:
@@ -5574,6 +6830,8 @@ paths:
           $ref: '#/components/responses/Problem404'
         '413':
           $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
       parameters:
         - name: frame
           in: path
@@ -5597,7 +6855,8 @@ paths:
               $ref: '#/components/schemas/ArtifactState'
         description:
           JSON sent as text/plain, so a sandboxed page can send it without a
-          preflight.
+          preflight. application/json is accepted too, and a request with no
+          Content-Type reads as text; any other type is 415.
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
   /extensions/artifacts/frame/{frame}/{version}/.albedo/errors:
@@ -5625,6 +6884,8 @@ paths:
           $ref: '#/components/responses/Problem404'
         '413':
           $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
       parameters:
         - name: frame
           in: path
@@ -5648,7 +6909,8 @@ paths:
               $ref: '#/components/schemas/ArtifactError'
         description:
           JSON sent as text/plain, so a sandboxed page can send it without a
-          preflight.
+          preflight. application/json is accepted too, and a request with no
+          Content-Type reads as text; any other type is 415.
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
   /extensions/artifacts/frame/{frame}/{version}/.albedo/version:
@@ -5753,6 +7015,10 @@ paths:
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - invalid_request
+        - continuation_expired
+        - invalid_continuation
     post:
       operationId: createPaperclips
       summary: Create a paperclips resource
@@ -6085,6 +7351,10 @@ paths:
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - invalid_request
+        - continuation_expired
+        - invalid_continuation
     post:
       operationId: createSchedule
       summary: Create a schedule resource
@@ -6410,6 +7680,11 @@ paths:
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - invalid_request
+        - continuation_expired
+        - invalid_continuation
+        - link_migration_conflict
     post:
       operationId: mergeLinkGroups
       summary: Merge two observed workspace groups
@@ -6561,6 +7836,10 @@ paths:
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - invalid_request
+        - continuation_expired
+        - invalid_continuation
     post:
       operationId: createHook
       summary: Create a hook and disclose its secret once
@@ -6895,6 +8174,10 @@ paths:
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - invalid_request
+        - continuation_expired
+        - invalid_continuation
     post:
       operationId: deliverWebhook
       summary: Accept signed external data durably
@@ -7167,6 +8450,11 @@ paths:
       responses:
         '201':
           description: Successful result.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            ETag:
+              $ref: '#/components/headers/DiscordBotETag'
           content:
             application/json:
               schema:
@@ -7212,6 +8500,9 @@ paths:
       responses:
         '200':
           description: Successful result.
+          headers:
+            ETag:
+              $ref: '#/components/headers/DiscordBotETag'
           content:
             application/json:
               schema:
@@ -7240,12 +8531,15 @@ paths:
       x-albedo-recovery: safe-read
     patch:
       operationId: patchDiscordBot
-      summary: Edit a Discord bot at an observed revision
+      summary: Edit a Discord bot at an observed ETag
       tags:
         - discord
       responses:
         '200':
           description: Successful result.
+          headers:
+            ETag:
+              $ref: '#/components/headers/DiscordBotETag'
           content:
             application/json:
               schema:
@@ -7270,15 +8564,19 @@ paths:
           $ref: '#/components/responses/Problem404'
         '412':
           $ref: '#/components/responses/Problem412'
+        '428':
+          $ref: '#/components/responses/Problem428'
       description:
-        A token or enabled change restarts or stops the bot process. A stale
-        revision is 412 precondition_failed.
+        A token or enabled change restarts or stops the bot process. A missing
+        If-Match header is 428 precondition_required and a stale ETag is 412
+        precondition_failed.
       parameters:
         - name: bot_id
           in: path
           required: true
           schema:
             $ref: '#/components/schemas/ID'
+        - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
         content:
@@ -7288,6 +8586,10 @@ paths:
         description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
       x-albedo-audience: extension
       x-albedo-recovery: refresh-before-edit
+      x-albedo-problem-codes:
+        - invalid_request
+        - precondition_required
+        - precondition_failed
     delete:
       operationId: deleteDiscordBot
       summary: Delete a Discord bot and its channel and DM settings
@@ -7312,24 +8614,29 @@ paths:
           $ref: '#/components/responses/Problem406'
         '503':
           $ref: '#/components/responses/Problem503'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
         '404':
           $ref: '#/components/responses/Problem404'
         '412':
           $ref: '#/components/responses/Problem412'
+        '428':
+          $ref: '#/components/responses/Problem428'
       parameters:
         - name: bot_id
           in: path
           required: true
           schema:
             $ref: '#/components/schemas/ID'
-        - name: revision
-          in: query
-          required: true
-          schema:
-            type: integer
-            minimum: 1
+        - $ref: '#/components/parameters/IfMatch'
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
+      x-albedo-problem-codes:
+        - invalid_request
+        - precondition_required
+        - precondition_failed
   /extensions/discord/bots/{bot_id}/guilds:
     get:
       operationId: listDiscordGuilds
@@ -7402,6 +8709,7 @@ paths:
           $ref: '#/components/responses/Problem404'
       description:
         Delivery off removes the channel; threads follow their parent channel.
+        Any change to the bot's channels gives it a new DiscordBotETag.
       parameters:
         - name: bot_id
           in: path
@@ -7490,7 +8798,7 @@ paths:
           $ref: '#/components/responses/Problem404'
       description:
         A null name is resolved from Discord when the bot is online. Allowing
-        removes a pending request.
+        removes a pending request and gives the bot a new DiscordBotETag.
       parameters:
         - name: bot_id
           in: path
@@ -7537,7 +8845,9 @@ paths:
           $ref: '#/components/responses/Problem503'
         '404':
           $ref: '#/components/responses/Problem404'
-      description: The owner cannot be removed (400).
+      description:
+        The owner cannot be removed (400). Removing a person gives the bot a new
+        DiscordBotETag.
       parameters:
         - name: bot_id
           in: path
@@ -9318,6 +10628,11 @@ components:
         Daemon operator token, supplied out of band. Browser clients use fetch
         for authenticated JSON and SSE. No query tokens or authentication
         cookies.
+    IrohCompanionBearer:
+      type: http
+      scheme: bearer
+      description:
+        Private lifetime token issued to the daemon-owned iroh companion.
     WebhookSignature:
       type: apiKey
       in: header
@@ -9326,6 +10641,13 @@ components:
         Default header only. Each hook may configure another header and prefix.
         HMAC-SHA256 over exact raw bytes; bearer is not an alternative.
   parameters:
+    IrohSignerId:
+      description: Ed25519 public signing key in lowercase hexadecimal.
+      name: signer_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/IrohEndpointId'
     AttachmentToken:
       name: Albedo-Attachment-Token
       in: header
@@ -9385,6 +10707,17 @@ components:
       description:
         Opaque strong validator for the complete canonical JSON representation.
         Mutation envelopes carry their resource validator inside the body.
+      schema:
+        $ref: '#/components/schemas/ETag'
+    DiscordBotETag:
+      description:
+        Strong validator for the Discord bot's configuration, from a revision
+        that advances on every configuration write - its name, owner, enabled
+        flag, token, channels, and DM allow list - a token change included,
+        though the token is never shown. It does not change with the bot's live
+        gateway state, user, or pending DM requests. PATCH and DELETE compare
+        If-Match with the revision inside the write's transaction. A client
+        whose copy is older gets 412 and reads the bot again.
       schema:
         $ref: '#/components/schemas/ETag'
     Location:
@@ -9520,6 +10853,576 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    IrohEndpointId:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    IrohInviteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/IrohBrowserName'
+        web_url:
+          description:
+            A web address for this invitation only, checked like a saved one
+            before the invitation is made. It is not saved. The response's
+            web_url is the address the invitation opens.
+          allOf:
+            - $ref: '#/components/schemas/IrohWebUrl'
+    IrohRenameRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          $ref: '#/components/schemas/IrohBrowserName'
+    IrohBrowserName:
+      type: string
+      minLength: 1
+      maxLength: 80
+      description:
+        Trimmed browser label, up to 80 UTF-8 bytes and free of control
+        characters.
+    IrohInvitation:
+      type: object
+      additionalProperties: false
+      required: [code, endpoint_id, relay, web_url, expires_at]
+      properties:
+        code:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        endpoint_id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        relay:
+          $ref: '#/components/schemas/IrohRelay'
+        web_url:
+          $ref: '#/components/schemas/IrohWebUrl'
+        name:
+          type: string
+          pattern: '^[A-Za-z0-9-]{1,32}$'
+          description:
+            The daemon machine's short host name, for display in the invitation.
+            Left out when the host name is not a plain label.
+        expires_at:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
+          description:
+            Unix timestamp in seconds, shown to the reader only. 0 means no
+            expiry is shown, when the daemon's clock gives a time past 32 bits.
+            The invitation still expires five minutes after it was issued.
+    IrohEndpoint:
+      type: object
+      additionalProperties: false
+      required: [endpoint_id, relay]
+      properties:
+        endpoint_id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        relay:
+          $ref: '#/components/schemas/IrohRelay'
+    IrohRelay:
+      type: string
+      maxLength: 512
+      pattern: '^https://'
+    IrohWebUrl:
+      type: string
+      maxLength: 512
+      pattern: '^https?://'
+      description:
+        The web client an invitation link opens. HTTPS, or HTTP on the loopback
+        interface, with a host every supported browser can open. The daemon
+        writes the scheme and host in lower case.
+    IrohRelaySource:
+      type: string
+      enum: [saved, environment, automatic, unchosen]
+      description: >-
+        Where the relay in effect comes from. saved: the user saved it.
+        environment: no relay is saved, and ALBEDO_IROH_RELAY names it.
+        automatic: the daemon chose it as the closest of n0's public relays, or
+        took the built-in relay when it could not measure; it stays until the
+        relay is reset. unchosen: nothing chose a relay yet, so the built-in
+        relay is in effect. measures_relay in the listing says whether the next
+        invitation measures and chooses.
+    IrohAddresses:
+      type: object
+      additionalProperties: false
+      required: [web_url, relay, relay_source]
+      properties:
+        web_url:
+          $ref: '#/components/schemas/IrohWebUrl'
+        relay:
+          $ref: '#/components/schemas/IrohRelay'
+        relay_source:
+          $ref: '#/components/schemas/IrohRelaySource'
+    IrohMoveRequest:
+      type: object
+      additionalProperties: false
+      required: [relay]
+      properties:
+        relay:
+          description: >-
+            An HTTPS origin with no path, query, or fragment, or null for the
+            default relay. A null relay with no default_relay measures n0's
+            public relays first, and moves to the closest.
+          oneOf:
+            - $ref: '#/components/schemas/IrohRelay'
+            - type: 'null'
+    IrohMove:
+      type: object
+      additionalProperties: false
+      required: [move, relay, expires_in]
+      properties:
+        move:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+          description: The one-time token that confirms this move.
+        relay:
+          $ref: '#/components/schemas/IrohRelay'
+        expires_in:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: Seconds left to confirm through the new relay.
+    IrohAddressPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        web_url:
+          oneOf:
+            - $ref: '#/components/schemas/IrohWebUrl'
+            - type: 'null'
+        relay:
+          description: An HTTPS origin with no path, query, or fragment.
+          oneOf:
+            - $ref: '#/components/schemas/IrohRelay'
+            - type: 'null'
+    IrohRedemption:
+      type: object
+      additionalProperties: false
+      required: [code, signer_id, name]
+      properties:
+        code:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        signer_id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        name:
+          $ref: '#/components/schemas/IrohBrowserName'
+    IrohBrowser:
+      description: A grant keyed by the browser public signing key.
+      type: object
+      additionalProperties: false
+      required: [id, name, paired_at, last_connected_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        name:
+          $ref: '#/components/schemas/IrohBrowserName'
+        paired_at:
+          type: integer
+          format: int64
+          description: Unix timestamp in seconds.
+        last_connected_at:
+          type: integer
+          format: int64
+          description: Unix timestamp in seconds.
+    IrohBrowsers:
+      type: object
+      additionalProperties: false
+      required:
+        [browsers, enabled, measures_relay, web_url, relay, relay_source]
+      properties:
+        web_url:
+          $ref: '#/components/schemas/IrohWebUrl'
+        relay:
+          $ref: '#/components/schemas/IrohRelay'
+        relay_source:
+          $ref: '#/components/schemas/IrohRelaySource'
+        default_relay:
+          description:
+            The relay in effect after the saved relay is reset to its default,
+            ALBEDO_IROH_RELAY, when the daemon has it. Left out otherwise, and a
+            reset then measures n0's public relays and chooses the closest.
+          allOf:
+            - $ref: '#/components/schemas/IrohRelay'
+        enabled:
+          type: boolean
+          description:
+            Whether pairing is on. The companion may still be starting.
+        measures_relay:
+          type: boolean
+          description: >-
+            Whether the next invitation first measures n0's public relays and
+            saves the closest as the automatic relay. True only while pairing is
+            off, no relay is saved or set by ALBEDO_IROH_RELAY, no automatic
+            relay is saved, and no app is paired. Otherwise the next invitation
+            uses the relay listed here.
+        browsers:
+          type: array
+          items:
+            $ref: '#/components/schemas/IrohBrowser'
+    PromptSource:
+      type: object
+      additionalProperties: false
+      required: [name, path]
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          x-max-utf8-bytes: 128
+        path:
+          type: string
+          maxLength: 4096
+          x-max-utf8-bytes: 4096
+        workspace:
+          type: [string, 'null']
+          maxLength: 4096
+          x-max-utf8-bytes: 4096
+        id:
+          type: [string, 'null']
+          maxLength: 64
+          x-max-utf8-bytes: 64
+        revision:
+          type: [integer, 'null']
+          minimum: 1
+    PromptSet:
+      type: object
+      additionalProperties: false
+      description:
+        Resolved prompt values; sources are descriptive provenance, not
+        references.
+      properties:
+        system:
+          type: [string, 'null']
+          maxLength: 1048576
+          x-max-utf8-bytes: 1048576
+        compaction:
+          anyOf:
+            - $ref: '#/components/schemas/PersonaCompactionPolicy'
+            - type: 'null'
+        sources:
+          type: array
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/PromptSource'
+      x-albedo-validation:
+        At least one meaningful system or compaction value is required.
+    PromptMetadata:
+      type: object
+      additionalProperties: false
+      required: [has_system, has_compaction, sources]
+      properties:
+        has_system:
+          type: boolean
+        has_compaction:
+          type: boolean
+        sources:
+          type: array
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/PromptSource'
+    AssistantName:
+      type: [string, 'null']
+      maxLength: 128
+      x-max-utf8-bytes: 128
+      description:
+        Display-safe assistant identity, independent of prompt content.
+    PersonaID:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: ^[a-z0-9][a-z0-9_-]*$
+      description: Persona filename without the .md suffix.
+    PersonaWorkspace:
+      type: string
+      maxLength: 4096
+      description:
+        Exact workspace scope, or the empty string for global definitions.
+    PersonaMetadata:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/PersonaID'
+        revision:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 1024
+        workspace:
+          $ref: '#/components/schemas/PersonaWorkspace'
+        model:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+        effort:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        source:
+          type: string
+          maxLength: 4096
+      required:
+        - id
+        - revision
+        - name
+        - description
+        - workspace
+        - model
+        - effort
+        - source
+      additionalProperties: false
+    PersonaDefinition:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/PersonaID'
+        revision:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 1024
+        workspace:
+          $ref: '#/components/schemas/PersonaWorkspace'
+        model:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+        effort:
+          type:
+            - string
+            - 'null'
+          maxLength: 100
+        source:
+          type: string
+          maxLength: 4096
+        instructions:
+          type: string
+          maxLength: 1048576
+        archived:
+          type: boolean
+        compaction:
+          anyOf:
+            - $ref: '#/components/schemas/PersonaCompactionPolicy'
+            - type: 'null'
+          description:
+            Persona-specific compaction instructions, separate from main persona
+            instructions.
+        body:
+          type: string
+          x-max-utf8-bytes: 1048576
+          description: >-
+            Authored Markdown before composition. Omitted when identical to
+            instructions; clients use instructions as the lossless fallback.
+        includes:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            maxLength: 4096
+          description:
+            Ordered relative Markdown includes, resolved at save/import time.
+      required:
+        - id
+        - revision
+        - name
+        - description
+        - workspace
+        - model
+        - effort
+        - source
+        - instructions
+        - archived
+        - includes
+      additionalProperties: false
+    PersonaPage:
+      type: object
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/PersonaMetadata'
+      required:
+        - items
+      additionalProperties: false
+    PersonaWrite:
+      type: object
+      additionalProperties: false
+      required:
+        - workspace
+        - name
+        - description
+        - model
+        - effort
+        - body
+        - includes
+      properties:
+        workspace:
+          $ref: '#/components/schemas/PersonaWorkspace'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 1024
+        model:
+          type:
+            - string
+            - 'null'
+          maxLength: 256
+        effort:
+          type:
+            - string
+            - 'null'
+          maxLength: 64
+        body:
+          type: string
+          x-max-utf8-bytes: 1048576
+          description: Authored Markdown before includes are composed.
+        includes:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            maxLength: 4096
+          description:
+            Ordered relative Markdown includes, resolved at save/import time.
+        compaction:
+          anyOf:
+            - $ref: '#/components/schemas/PersonaCompactionPolicy'
+            - type: 'null'
+          description:
+            Persona-specific compaction instructions, separate from main persona
+            instructions.
+    PersonaCompactionPolicy:
+      type: object
+      additionalProperties: false
+      required:
+        - mode
+        - instructions
+      properties:
+        mode:
+          type: string
+          enum:
+            - augment
+            - replace_system
+        instructions:
+          type: string
+          minLength: 1
+          x-max-utf8-bytes: 32768
+          description: Must contain non-whitespace text.
+    PersonaReloadRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - workspace
+      properties:
+        workspace:
+          $ref: '#/components/schemas/PersonaWorkspace'
+    PersonaReloadConflict:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - workspace
+        - message
+      properties:
+        id:
+          $ref: '#/components/schemas/PersonaID'
+        workspace:
+          $ref: '#/components/schemas/PersonaWorkspace'
+        message:
+          type: string
+    PersonaReloadError:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - message
+      properties:
+        path:
+          type: string
+        message:
+          type: string
+    PersonaReloadResult:
+      type: object
+      additionalProperties: false
+      required:
+        - imported
+        - unchanged
+        - conflicts
+        - errors
+      properties:
+        imported:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonaMetadata'
+        unchanged:
+          type: array
+          items:
+            type: string
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonaReloadConflict'
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonaReloadError'
+    PersonaPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - instructions
+      properties:
+        instructions:
+          type: string
+          x-max-utf8-bytes: 1048576
+    PersonaImport:
+      type: object
+      properties:
+        workspace:
+          $ref: '#/components/schemas/PersonaWorkspace'
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description:
+            Absolute local path to the persona Markdown file to import
+            explicitly.
+      required:
+        - workspace
+        - path
+      additionalProperties: false
+    PersonaExport:
+      type: object
+      properties:
+        filename:
+          type: string
+          maxLength: 67
+        content:
+          type: string
+          maxLength: 1100000
+          description: >-
+            Standalone Markdown with YAML frontmatter and resolved includes
+            flattened into the body.
+      required:
+        - filename
+        - content
+      additionalProperties: false
     TransferPreflight:
       type: object
       additionalProperties: false
@@ -10722,7 +12625,21 @@ components:
           type: boolean
         transport:
           type: string
-          enum: [stdio, http]
+          enum: [stdio, socket, http]
+        socket:
+          anyOf:
+            - type: string
+              maxLength: 103
+              description:
+                Absolute unix socket path, at most 104 bytes including the NUL
+                terminator.
+            - type: 'null'
+        channel:
+          type: boolean
+          default: false
+          description:
+            Whether sessions may subscribe to this server's channel
+            notifications.
         command:
           anyOf:
             - type: string
@@ -10757,6 +12674,12 @@ components:
             - type: string
               maxLength: 256
             - type: 'null'
+        oauth:
+          type: boolean
+          description:
+            False never signs in with OAuth, so an HTTP server that asks for
+            authorization fails to connect. Stdio and socket servers keep it
+            true.
         enabled_tools:
           anyOf:
             - type: array
@@ -10787,6 +12710,8 @@ components:
         [
           enabled,
           transport,
+          socket,
+          channel,
           command,
           arguments,
           cwd,
@@ -10794,6 +12719,7 @@ components:
           environment,
           headers,
           bearer_token_env_var,
+          oauth,
           enabled_tools,
           disabled_tools,
           startup_timeout_ms,
@@ -10860,7 +12786,21 @@ components:
           type: boolean
         transport:
           type: string
-          enum: [stdio, http]
+          enum: [stdio, socket, http]
+        socket:
+          anyOf:
+            - type: string
+              maxLength: 103
+              description:
+                Absolute unix socket path, at most 104 bytes including the NUL
+                terminator.
+            - type: 'null'
+        channel:
+          type: boolean
+          default: false
+          description:
+            Whether sessions may subscribe to this server's channel
+            notifications.
         command:
           anyOf:
             - type: string
@@ -10903,6 +12843,12 @@ components:
             - type: string
               maxLength: 256
             - type: 'null'
+        oauth:
+          type: boolean
+          description:
+            False never signs in with OAuth, so an HTTP server that asks for
+            authorization fails to connect. Stdio and socket servers keep it
+            true.
         enabled_tools:
           anyOf:
             - type: array
@@ -10928,11 +12874,11 @@ components:
         secrets:
           $ref: '#/components/schemas/MCPSecretsPatch'
       description:
-        Partial merge patch. Public and secret sources cannot overlap. HTTP and
-        stdio fields are validated against transport on the complete candidate.
-        Public environment/header entries accept null removal; a null whole map
-        clears it. Switching credential sources removes the former source in the
-        same patch.
+        Partial merge patch. Public and secret sources cannot overlap. HTTP,
+        stdio and socket fields are validated against transport on the complete
+        candidate. Public environment/header entries accept null removal; a null
+        whole map clears it. Switching credential sources removes the former
+        source in the same patch.
       additionalProperties: false
     MCPSettings:
       type: object
@@ -11183,19 +13129,21 @@ components:
           maxLength: 1024
         kind:
           type: string
-          enum: [integer, text, limit, map, choices, info]
+          enum: [integer, boolean, text, limit, map, choices, info]
           description:
-            integer takes a whole number from minimum to maximum; text takes a
-            non-empty string of at most 4096 bytes; limit takes a whole number
-            from minimum to maximum, or -1 for no limit; map takes an object of
-            at most 64 names to text, each name 1 to 64 bytes without whitespace
-            or =, each value text, and unset reads as empty; choices takes an
-            object like map whose values are each one of options or a name in
-            the section's options_from map, a row left out being unset. An info
-            field reports live text from its owner and cannot be patched.
+            integer takes a whole number from minimum to maximum; boolean takes
+            true or false; text takes a non-empty string of at most 4096 bytes;
+            limit takes a whole number from minimum to maximum, or -1 for no
+            limit; map takes an object of at most 64 names to text, each name 1
+            to 64 bytes without whitespace or =, each value text, and unset
+            reads as empty; choices takes an object like map whose values are
+            each one of options or a name in the section's options_from map, a
+            row left out being unset. An info field reports live text from its
+            owner and cannot be patched.
         default:
           anyOf:
             - type: integer
+            - type: boolean
             - type: string
             - type: 'null'
           description:
@@ -11206,15 +13154,18 @@ components:
           anyOf:
             - type: integer
             - type: 'null'
-          description: The smallest integer accepted; null for text and map.
+          description:
+            The smallest integer accepted; null for boolean, text, and map.
         maximum:
           anyOf:
             - type: integer
             - type: 'null'
-          description: The largest integer accepted; null for text and map.
+          description:
+            The largest integer accepted; null for boolean, text, and map.
         value:
           anyOf:
             - type: integer
+            - type: boolean
             - type: string
             - type: object
               additionalProperties:
@@ -11341,6 +13292,7 @@ components:
             additionalProperties:
               anyOf:
                 - type: integer
+                - type: boolean
                 - type: string
                 - type: object
                   additionalProperties:
@@ -12255,6 +14207,14 @@ components:
       properties:
         configuration_etag:
           $ref: '#/components/schemas/ETag'
+        prompts:
+          description:
+            Bounded metadata of the immutable prompt values on this session.
+          anyOf:
+            - $ref: '#/components/schemas/PromptMetadata'
+            - type: 'null'
+        assistant_name:
+          $ref: '#/components/schemas/AssistantName'
         id:
           $ref: '#/components/schemas/ID'
         name:
@@ -12615,6 +14575,14 @@ components:
     SessionConfiguration:
       type: object
       properties:
+        prompts:
+          description:
+            Bounded metadata of the immutable prompt values on this session.
+          anyOf:
+            - $ref: '#/components/schemas/PromptMetadata'
+            - type: 'null'
+        assistant_name:
+          $ref: '#/components/schemas/AssistantName'
         id:
           $ref: '#/components/schemas/ID'
         name:
@@ -12738,7 +14706,7 @@ components:
         model:
           $ref: '#/components/schemas/ID'
         effort:
-          description:
+          description: >-
             Saved reasoning choice. inherit follows the profile override or
             model default; default bypasses the profile override. Other strings
             select an explicit supported level. Null restores legacy unset
@@ -12749,15 +14717,19 @@ components:
             - type: 'null'
         fast:
           type: boolean
-          description:
+          description: >-
             Enable provider fast mode; enabling requires a supported capability
             and may affect billing.
         cyber_access:
-          type: [string, 'null']
-          enum: [daybreak_blue, null]
+          type:
+            - string
+            - 'null'
+          enum:
+            - daybreak_blue
+            - null
           description: Select Blue for this session; null explicitly clears it.
         context_window:
-          description:
+          description: >-
             Tokens this session compacts against instead of the model's
             catalogued window. Null uses the model's window.
           anyOf:
@@ -12769,9 +14741,19 @@ components:
           $ref: '#/components/schemas/PreferencePatch'
         selection:
           $ref: '#/components/schemas/SelectionPatch'
+        prompts:
+          anyOf:
+            - $ref: '#/components/schemas/PromptSet'
+            - type: 'null'
+          description:
+            Replace or clear resolved prompt values; omission preserves them.
+        assistant_name:
+          $ref: '#/components/schemas/AssistantName'
+          description:
+            Independently replace or clear the assistant display identity.
         catalog_revision:
           $ref: '#/components/schemas/ID'
-      description:
+      description: >-
         Skill and instruction changes require catalog_revision. All fields
         validate and commit together.
       additionalProperties: false
@@ -12797,6 +14779,15 @@ components:
     NewSessionRequest:
       type: object
       properties:
+        prompts:
+          anyOf:
+            - $ref: '#/components/schemas/PromptSet'
+            - type: 'null'
+          description:
+            Resolved prompt values; null or omission uses legacy prompt
+            behavior.
+        assistant_name:
+          $ref: '#/components/schemas/AssistantName'
         kind:
           const: new
         workspace:
@@ -12845,6 +14836,15 @@ components:
     NewSessionIntent:
       type: object
       properties:
+        prompts:
+          anyOf:
+            - $ref: '#/components/schemas/PromptSet'
+            - type: 'null'
+          description:
+            Resolved prompt values; null or omission uses legacy prompt
+            behavior.
+        assistant_name:
+          $ref: '#/components/schemas/AssistantName'
         kind:
           const: new
         workspace:
@@ -12922,6 +14922,15 @@ components:
     ChildSessionRequest:
       type: object
       properties:
+        prompts:
+          anyOf:
+            - $ref: '#/components/schemas/PromptSet'
+            - type: 'null'
+          description:
+            Resolved prompt values; null or omission uses legacy prompt
+            behavior.
+        assistant_name:
+          $ref: '#/components/schemas/AssistantName'
         kind:
           const: child
         parent_id:
@@ -12958,6 +14967,15 @@ components:
     ChildSessionIntent:
       type: object
       properties:
+        prompts:
+          anyOf:
+            - $ref: '#/components/schemas/PromptSet'
+            - type: 'null'
+          description:
+            Resolved prompt values; null or omission uses legacy prompt
+            behavior.
+        assistant_name:
+          $ref: '#/components/schemas/AssistantName'
         kind:
           const: child
         parent_id:
@@ -14480,11 +16498,12 @@ components:
           contentEncoding: base64
       description:
         Strict base64 of a picture, or of a whole audio or video clip; decoded
-        headers and provider constraints are validated before admission. A clip
-        of a type the session's model does not read is refused with 409
-        image_rejected. Clips that would take what the session's next request
-        carries past 64 MiB of clips are refused with 409 media_budget; the
-        shake route frees room.
+        headers and storage limits are validated before admission. Pictures are
+        fitted to the model's edge limit when sent to the provider, without
+        changing the stored original. A clip of a type the session's model does
+        not read is refused with 409 image_rejected. Clips that would take what
+        the session's next request carries past 64 MiB of clips are refused with
+        409 media_budget; the shake route frees room.
       required: [mime_type, data]
       additionalProperties: false
     UploadReference:
@@ -14585,6 +16604,15 @@ components:
         text:
           type: string
           maxLength: 1048576
+        observed_answer:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: >
+            Assistant message ID from session activity. Input admission requires
+            the session to remain idle and waiting on that answer. A mismatch
+            returns 409 observed_answer_changed. Supply only when admitting a
+            new input.
         images:
           type: array
           description:
@@ -14942,6 +16970,39 @@ components:
           updated_at,
           bytes,
         ]
+    BrowserView:
+      type: object
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        owned:
+          type: boolean
+          description:
+            Whether the kernel spawned this browser or attached to it.
+        registered_at:
+          $ref: '#/components/schemas/Counter'
+      required: [id, owned, registered_at]
+      additionalProperties: false
+    BrowserViewPage:
+      type: object
+      properties:
+        browsers:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserView'
+          maxItems: 8
+      required: [browsers]
+      additionalProperties: false
+    BrowserSessionPage:
+      type: object
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ID'
+      required: [sessions]
+      additionalProperties: false
     ArtifactPage:
       type: object
       properties:
@@ -16778,7 +18839,11 @@ components:
       properties:
         target:
           type: string
-          enum: [session, models, both]
+          enum:
+            - session
+            - models
+            - both
+            - personas
           default: both
       additionalProperties: false
     ReloadResult:
@@ -19369,14 +21434,18 @@ components:
           x-max-utf8-bytes: 4096
           maxLength: 4096
         delay_seconds:
-          type: integer
-          minimum: 0
-          maximum: 31536000
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 31536000
+            - type: 'null'
           default: 0
         every_seconds:
-          type: integer
-          minimum: 60
-          maximum: 31536000
+          anyOf:
+            - type: integer
+              minimum: 60
+              maximum: 31536000
+            - type: 'null'
       required: [session_id, kind, prompt]
       additionalProperties: false
       allOf:
@@ -19385,10 +21454,14 @@ components:
               kind:
                 const: once
           then:
-            not:
-              required: [every_seconds]
+            properties:
+              every_seconds:
+                type: 'null'
           else:
             required: [every_seconds]
+            properties:
+              every_seconds:
+                type: integer
     SchedulePatch:
       type: object
       properties:
@@ -19401,9 +21474,11 @@ components:
           x-max-utf8-bytes: 4096
           maxLength: 4096
         delay_seconds:
-          type: integer
-          minimum: 0
-          maximum: 31536000
+          anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 31536000
+            - type: 'null'
         every_seconds:
           anyOf:
             - type: integer
@@ -19729,9 +21804,12 @@ components:
           $ref: '#/components/schemas/DiscordID'
         enabled:
           type: boolean
-        revision:
-          type: integer
-          minimum: 1
+        etag:
+          allOf:
+            - $ref: '#/components/schemas/ETag'
+          description:
+            The bot's configuration revision, as the DiscordBotETag header
+            describes.
         state:
           type: string
           enum: [disabled, connecting, online, reconnecting, failed]
@@ -19766,7 +21844,7 @@ components:
           name,
           owner_id,
           enabled,
-          revision,
+          etag,
           state,
           detail,
           user,
@@ -19831,9 +21909,6 @@ components:
     DiscordBotPatch:
       type: object
       properties:
-        revision:
-          type: integer
-          minimum: 1
         name:
           type: string
           minLength: 1
@@ -19847,7 +21922,6 @@ components:
           pattern: ^[0-9]{17,20}$
         enabled:
           type: boolean
-      required: [revision]
       additionalProperties: false
     DiscordDeletion:
       type: object
@@ -21005,4 +23079,175 @@ components:
         - session_id
         - state
         - result
+      additionalProperties: false
+    QuestionOption:
+      type: object
+      properties:
+        label:
+          type: string
+        description:
+          type: string
+      required:
+        - label
+        - description
+      additionalProperties: false
+    QuestionItem:
+      type: object
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        question:
+          type: string
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionOption'
+        multi:
+          type: boolean
+        recommended:
+          type: array
+          items:
+            type: integer
+        placeholder:
+          type: string
+      required:
+        - id
+        - label
+        - question
+        - options
+        - multi
+        - recommended
+        - placeholder
+      additionalProperties: false
+    QuestionAnswerEntry:
+      type: object
+      properties:
+        selected:
+          type: array
+          items:
+            type: string
+        indices:
+          type: array
+          items:
+            type: integer
+        custom:
+          type: string
+        skipped:
+          type: boolean
+        value: {}
+      required:
+        - selected
+        - indices
+        - custom
+        - skipped
+        - value
+      additionalProperties: false
+    QuestionSet:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/ID'
+        session_id:
+          $ref: '#/components/schemas/ID'
+        asker_name:
+          type: string
+        target_session_id:
+          anyOf:
+            - $ref: '#/components/schemas/ID'
+            - type: 'null'
+        target_name:
+          type: string
+        title:
+          type: string
+        blocking:
+          type: boolean
+        status:
+          type: string
+          enum:
+            - open
+            - answered
+            - dismissed
+            - withdrawn
+        questions:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionItem'
+        answers:
+          anyOf:
+            - type: object
+              additionalProperties:
+                $ref: '#/components/schemas/QuestionAnswerEntry'
+            - type: 'null'
+        resolved:
+          anyOf:
+            - type: object
+              additionalProperties: true
+            - type: 'null'
+        reason:
+          type: string
+        revision:
+          type: integer
+        created_at:
+          type: integer
+        updated_at:
+          type: integer
+        settled_at:
+          anyOf:
+            - type: integer
+            - type: 'null'
+        settled_via:
+          type: string
+      required:
+        - id
+        - session_id
+        - asker_name
+        - target_session_id
+        - target_name
+        - title
+        - blocking
+        - status
+        - questions
+        - answers
+        - resolved
+        - reason
+        - revision
+        - created_at
+        - updated_at
+        - settled_at
+        - settled_via
+      additionalProperties: false
+    QuestionSetList:
+      type: object
+      properties:
+        sets:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionSet'
+      required:
+        - sets
+      additionalProperties: false
+    QuestionAnswerRequest:
+      type: object
+      properties:
+        answers:
+          type: object
+          additionalProperties: true
+        revision:
+          type: integer
+        via:
+          type: string
+      required:
+        - answers
+      additionalProperties: false
+    QuestionDismissRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+        revision:
+          type: integer
+        via:
+          type: string
       additionalProperties: false

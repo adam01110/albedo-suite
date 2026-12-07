@@ -15,35 +15,49 @@ to command mode -- only rem.run() -- and says so at connect.
 
 from __future__ import annotations
 
-from albedo_output import JobOutput, plain
-
 import asyncio
 import base64
 import contextlib
 import json
 import os
+import secrets
 import shlex
 import struct
 import time
-import secrets
+from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from collections.abc import Callable, Generator, Iterator
 from typing import Any, NotRequired, TypedDict, cast
 
-from albedo_protocol import RemoteCall, RemoteMessage, parse_remote
-
-from albedo_capture import MAX_CLIP_BYTES
-from albedo_api import OutputCapture, PythonApi, ReadyList, Text, check_timeout, excerpt
+import albedo_hook as hook
 import albedo_notices
-from albedo_values import InvalidValue, decode
 import albedo_shell
 import albedo_rtk
 import albedo_ssh
-from albedo_plugins import hook
-from albedo_plugins.files import refuse_listing
-from albedo_plugins.run import NOTICE_RETRY, JobFailed, PendingText, notice, notices
+from albedo_api import (
+    HostError,
+    HostNow,
+    OutputCapture,
+    PythonApi,
+    ReadyList,
+    Text,
+    check_timeout,
+    excerpt,
+)
+from albedo_capture import MAX_CLIP_BYTES
+from albedo_file_values import refuse_listing
+from albedo_output import JobOutput, plain, read_window
+from albedo_plugins.run import (
+    NOTICE_RETRY,
+    RETAINED_LIMIT,
+    JobFailed,
+    PendingText,
+    notice,
+    notices,
+)
+from albedo_protocol import RemoteCall, RemoteMessage, parse_remote
+from albedo_values import InvalidValue, decode
 
 CONNECT_TIMEOUT = 60  # seconds before an unreachable target gives up
 HANDSHAKE_TIMEOUT = 60  # seconds for the remote kernel to say ready
@@ -52,6 +66,7 @@ COMMAND_TIMEOUT = 120  # degraded-mode command default
 WRITE_BYTES_PER_SECOND = 128 * 1024  # conservative floor for upload deadlines
 MAX_FRAME = 8 * 1024 * 1024  # control-frame ceiling, as in the kernel
 STDERR_TAIL = 65536  # bytes of ssh diagnostics kept for failures
+VIEW_TIMEOUT = 3.0  # seconds a host has to list or page its jobs; the daemon waits 10
 # one byte past the clip limit. an oversized file comes back over it.
 READ = MAX_CLIP_BYTES + 1
 
@@ -80,6 +95,7 @@ COMMAND_SCALARS = 4096  # a command's preview, as local jobs report it
 
 _fallback_live: dict[str, LiveJob] = {}  # degraded-mode jobs still running over ssh
 _fallback_jobs: dict[str, FallbackJob] = {}
+_fallback_done: dict[str, FallbackJob] = {}  # finished degraded-mode jobs, oldest first
 
 
 def _live_job(id: str, command: str, service: bool, cell: str | None = None) -> LiveJob:
@@ -106,11 +122,7 @@ def _report_live() -> None:
         for c in connections:
             if c.closed:
                 continue
-            job_cells = {
-                str(c._mirrors[h]["job"]): ref._cell
-                for h, ref in c._refs.items()
-                if h in c._mirrors and ref._cell is not None and "job" in c._mirrors[h]
-            }
+            job_cells = c._job_cells()
             for job in c._live.values():
                 cell = job_cells.get(job["id"])
                 live.append({**job, "cell": cell} if cell is not None else job)
@@ -188,57 +200,49 @@ def parse_target(arg: str) -> dict[str, str | None]:
     return {"host": arg if remote_cwd is None else head, "remote_cwd": remote_cwd}
 
 
+_settings_call: HostNow | None = None
+
+
 def _settings() -> dict[str, str]:
-    """The `remote` section of extensions.json, each key missing from it taken
-    from the older `ssh` section; errors raise."""
-    home = os.environ.get("ALBEDO_HOME") or os.path.expanduser("~/.albedo")
-    try:
-        with open(os.path.join(home, "extensions.json"), "rb") as handle:
-            sections = json.load(handle)
-    except FileNotFoundError:
+    if _settings_call is None:
         return {}
-    if not isinstance(sections, dict):
-        raise RemoteError("extensions.json must hold an object")
-    section: dict[str, object] = {}
-    for name in ("ssh", "remote"):
-        part = sections.get(name)
-        if part is None:
-            continue
-        if not isinstance(part, dict):
-            raise RemoteError(f"extensions.json {name} section must be an object")
-        section.update(part)
-    result: dict[str, str] = {}
-    for key in ("host", "remoteCwd", "python"):
-        if key not in section:
-            continue
-        value = section[key]
-        if not isinstance(value, str):
-            raise RemoteError(f"extensions.json remote.{key} must be a string")
-        result[key] = value
-    return result
+    try:
+        section = _settings_call("remote.settings", {})
+    except HostError as error:
+        raise RemoteError(str(error)) from error
+    return cast(dict[str, str], section)
 
 
 def resolve(
     host: str | None = None, remote_cwd: str | None = None, python: str | None = None
 ) -> dict[str, str | None]:
     """The target a connection runs against, or a misuse error naming every source."""
-    if host is None and configured:
+    settings: dict[str, str] | None = None
+    use_configured_target = host is None and bool(configured)
+    if use_configured_target:
         target = dict(configured)
     else:
         if host is None:
-            host = os.environ.get("ALBEDO_SSH") or _settings().get("host")
+            host = os.environ.get("ALBEDO_SSH") or None
+        if host is None:
+            settings = _settings()
+            host = settings.get("host")
         if host is None:
             raise RemoteError(
                 "no remote target: pass host=, call remote.configure(), set $ALBEDO_SSH, "
                 'or add a "remote" section to extensions.json'
             )
         target = parse_target(host)
-        if target["remote_cwd"] is None:
-            target["remote_cwd"] = _settings().get("remoteCwd")
     if remote_cwd is not None:
         target["remote_cwd"] = remote_cwd
-    if python is None:
-        python = _settings().get("python")
+    use_settings_cwd = not use_configured_target and target["remote_cwd"] is None
+    if use_settings_cwd or python is None:
+        if settings is None:
+            settings = _settings()
+        if use_settings_cwd:
+            target["remote_cwd"] = settings.get("remoteCwd")
+        if python is None:
+            python = settings.get("python")
     target["python"] = python
     return target
 
@@ -621,6 +625,11 @@ class RemoteConnection:
         self._mirrors: dict[str, dict[str, Any]] = {}
         self._handshake: asyncio.Future[dict[str, Any]] | None = None
         self._live: dict[str, LiveJob] = {}
+        # Job list and read requests in flight, apart from `_pending`: watching
+        # the jobs never counts as using the connection.
+        self._views: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # Every job this host started that its book may still hold, oldest first.
+        self._started: dict[str, None] = {}
         self._stderr_tail = bytearray()
         self._reader: asyncio.Task[None] | None = None
         self._drain: asyncio.Task[None] | None = None
@@ -757,6 +766,11 @@ class RemoteConnection:
             self._lost()
 
     def _dispatch(self, frame: RemoteMessage) -> None:
+        if frame["type"] == "job_list" or frame["type"] == "job_read":
+            view = self._views.get(frame["id"])
+            if view is not None and not view.done():
+                view.set_result(dict(frame))
+            return
         self._used_at = loop.time()
         if (
             frame["type"] == "invoked"
@@ -791,6 +805,9 @@ class RemoteConnection:
             if "job" in frame:
                 _report_live()
         elif frame["type"] == "job_start":
+            self._started[frame["id"]] = None
+            for id in list(self._started)[: -4 * MAX_LISTED_JOBS]:
+                del self._started[id]
             self._live[frame["id"]] = _live_job(
                 frame["id"],
                 str(frame.get("command", "")),
@@ -855,6 +872,9 @@ class RemoteConnection:
     async def _send(self, frame: dict[str, Any]) -> None:
         self._require_open()
         self._used_at = loop.time()
+        await self._write(frame)
+
+    async def _write(self, frame: dict[str, Any]) -> None:
         if self._stdin is None:
             raise RemoteLost(f"the connection to {self.host} is closed")
         data = json.dumps(frame).encode()
@@ -880,7 +900,7 @@ class RemoteConnection:
                     + bytes(self._stderr_tail).decode(errors="replace").strip()[:500]
                 )
             )
-        for future in self._pending.values():
+        for future in [*self._pending.values(), *self._views.values()]:
             if not future.done():
                 future.set_exception(
                     RemoteLost(f"the connection to {self.host} was lost")
@@ -922,7 +942,7 @@ class RemoteConnection:
             except Exception as error:
                 # The host route may not be up yet; anything else means the
                 # daemon is gone, or the session is shutting down.
-                if getattr(error, "code", "") != "unknown":
+                if getattr(error, "code", "") not in ("not_found", "unknown"):
                     return
                 await asyncio.sleep(NOTICE_RETRY)
 
@@ -1175,7 +1195,7 @@ class RemoteConnection:
         except asyncio.TimeoutError:
             return {
                 "ok": False,
-                "error": "remote job stop was not confirmed after 15s",
+                "error": "Albedo could not confirm that the remote job stopped within 15 seconds. It may still be running. Check the job before starting the work again.",
             }
         except Exception as error:
             return {
@@ -1184,6 +1204,79 @@ class RemoteConnection:
             }
         finally:
             self._pending.pop(job_id, None)
+
+    def _job_cells(self) -> dict[str, str]:
+        """The local cell behind each remote job a reference here holds."""
+        return {
+            str(self._mirrors[h]["job"]): ref._cell
+            for h, ref in self._refs.items()
+            if h in self._mirrors
+            and ref._cell is not None
+            and "job" in self._mirrors[h]
+        }
+
+    async def _ask_book(self, request: dict[str, object]) -> dict[str, Any]:
+        """The remote kernel's answer to a `job_list` or `job_read`, refused
+        after VIEW_TIMEOUT so a slow or dead link never holds the daemon's ask."""
+        view = secrets.token_hex(16)
+        future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._views[view] = future
+        try:
+            async with asyncio.timeout(VIEW_TIMEOUT):
+                await self._write({**request, "id": view})
+                return await future
+        except TimeoutError:
+            raise RemoteTimeout(
+                f"{self.host} did not answer within {VIEW_TIMEOUT:g}s"
+            ) from None
+        finally:
+            self._views.pop(view, None)
+
+    async def list_jobs(self) -> list[dict[str, object]]:
+        """The remote kernel's job book, or the jobs it still runs when it
+        cannot say in time."""
+        if self.closed or self.degraded is not None:
+            return []
+        cells = self._job_cells()
+        try:
+            reply = await self._ask_book({"type": "job_list"})
+        except Exception:
+            reply = {}
+        listed = reply.get("jobs")
+        if reply.get("ok") is not True or not isinstance(listed, list):
+            return [
+                _live_record(job, cells.get(job["id"])) for job in self._live.values()
+            ]
+        return [
+            {**job, "parent_id": cells.get(str(job["id"]))}
+            for job in listed
+            if job.get("kind", "command") == "command"
+        ]
+
+    async def read_job(self, request: dict[str, object]) -> dict[str, object] | None:
+        """A page of a job this host started, or None for another's."""
+        if (
+            self.closed
+            or self.degraded is not None
+            or request["job"] not in self._started
+        ):
+            return None
+        reply = await self._ask_book(request)
+        if reply.get("ok") is True:
+            job = reply["job"]
+            return {
+                **reply,
+                "job": {**job, "parent_id": self._job_cells().get(job["id"])},
+            }
+        error = str(reply.get("error", ""))
+        match reply.get("code"):
+            case "not_found":
+                return None
+            case "lost":
+                raise LookupError(error)
+            case "invalid":
+                raise ValueError(error)
+        raise RemoteError(error or f"{self.host} could not read the job")
 
     # --- ssh conveniences, both modes ---
 
@@ -1623,6 +1716,9 @@ class FallbackJob(JobOutput):
             self.duration = loop.time() - self.started
             _fallback_live.pop(self.id, None)
             _fallback_jobs.pop(self.id, None)
+            _fallback_done[self.id] = self
+            for id in list(_fallback_done)[:-RETAINED_LIMIT]:
+                del _fallback_done[id]
             self._connection._used_at = loop.time()
             _report_live()
             self._owe_unread()
@@ -1649,7 +1745,7 @@ class FallbackJob(JobOutput):
             try:
                 await call("jobs.completed", {"key": posted, **self._notice()})
             except HostErrorType as error:
-                if getattr(error, "code", "") == "unknown":
+                if getattr(error, "code", "") in ("not_found", "unknown"):
                     await asyncio.sleep(NOTICE_RETRY)
                     continue
                 self.capture.write(f"\n[completion notice not delivered: {error}]\n")
@@ -1881,6 +1977,74 @@ async def stop_remote_job(job_id: str) -> dict[str, object] | None:
     return None
 
 
+def _live_record(job: LiveJob, cell: str | None) -> dict[str, object]:
+    """A running remote job as the job book lists it, from what its start said."""
+    return {
+        "id": job["id"],
+        "command": job["command"],
+        "state": "running",
+        "exit_code": None,
+        "timed_out": False,
+        "service": job["service"],
+        "kind": "command",
+        "parent_id": cell,
+        "started_at": job["started"],
+        "ended_at": None,
+        "bytes": 0,
+    }
+
+
+def _fallback_record(job: FallbackJob) -> dict[str, object]:
+    """An ssh command-mode job as the job book lists it, like a local run job."""
+    begun = (time.time() - loop.time() + job.started) * 1000
+    return {
+        "id": job.id,
+        "command": job.command[:COMMAND_SCALARS],
+        "state": "running" if job.duration is None else "exited",
+        "exit_code": job.exit_code,
+        "timed_out": job.timed_out,
+        "service": False,
+        "kind": "command",
+        "parent_id": job.cell,
+        "started_at": int(begun),
+        "ended_at": None if job.duration is None else int(begun + job.duration * 1000),
+        "bytes": job.capture.seen,
+    }
+
+
+async def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
+    """The daemon's `job_list` and `job_read` for jobs on other hosts: the
+    commands run here in ssh command mode, and each remote kernel's own book."""
+    kernels = [c for c in connections if not c.closed and c.degraded is None]
+    if request["type"] == "job_list":
+        books = await asyncio.gather(*(c.list_jobs() for c in kernels))
+        commands = [*_fallback_jobs.values(), *_fallback_done.values()]
+        return {
+            "ok": True,
+            "jobs": [*map(_fallback_record, commands), *(j for b in books for j in b)],
+        }
+    id = cast(str, request["job"])
+    job = _fallback_jobs.get(id) or _fallback_done.get(id)
+    if job is None:
+        for connection in kernels:
+            if (page := await connection.read_job(request)) is not None:
+                return page
+        return None
+    start, end, text = read_window(
+        job.capture,
+        cast("int | None", request.get("offset")),
+        cast(int, request["limit"]),
+        job.duration is not None,
+    )
+    return {
+        "ok": True,
+        "job": _fallback_record(job),
+        "offset": start,
+        "next_offset": end,
+        "text": text,
+    }
+
+
 def cell_jobs(cell: str) -> list[tuple[str, str]]:
     """The remote jobs `cell` started that still run, on every host."""
     running = [
@@ -1900,6 +2064,8 @@ def cell_jobs(cell: str) -> list[tuple[str, str]]:
 
 
 def setup(api: PythonApi) -> dict[str, object]:
+    global _settings_call
+    _settings_call = api.host_now
     global loop, host_call, HostErrorType, capture_factory, send_frame
     global attach_media, session_modules, current_cell
     loop, host_call = api.loop, api.host
@@ -1914,6 +2080,8 @@ def setup(api: PythonApi) -> dict[str, object]:
         )
     if api.on_stop_job is not None:
         api.on_stop_job(stop_remote_job)
+    if api.on_job_view is not None:
+        api.on_job_view(view_jobs)
     current_cell = api.cell
     if api.on_cell_jobs is not None:
         api.on_cell_jobs(cell_jobs)

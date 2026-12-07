@@ -84,6 +84,8 @@ fn session(ledger: store.Store, id: String, stage: session_info.Stage) -> Nil {
         None,
         False,
         None,
+        None,
+        None,
       ),
     )
   // create starts every session idle; the stage is what a turn later writes.

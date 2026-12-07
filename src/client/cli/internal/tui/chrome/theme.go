@@ -112,15 +112,18 @@ func Chip(text string, emphasized bool) string {
 	return style.Background(lipgloss.Color(bg)).Render(" " + text + " ")
 }
 
+// MenuSpacing gives wide popovers room around their rows and between columns.
+func MenuSpacing(width int) (inset, columnGap int) {
+	if width >= 64 {
+		return 2, 3
+	}
+	return 1, 2
+}
+
 func PopoverStyle() lipgloss.Style {
-	style := lipgloss.NewStyle().
+	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(DefaultStyles.Decor.GetForeground())
-	if CurrentInk.bg != "" {
-		bg := lipgloss.Color(CurrentInk.bg)
-		return style.Background(bg).BorderBackground(bg)
-	}
-	return style
 }
 
 // NewTextInput is a text input in the theme: plain text and prompt whether
@@ -284,7 +287,16 @@ func Located(name, place string) string {
 }
 
 // Hint is a key and what it does.
-type Hint struct{ Key, Does string }
+type Hint struct {
+	Key, Does string
+	// Label overrides the printed key without changing its binding.
+	Label string
+	// AliasFor identifies the primary key for this binding in the F1 menu.
+	AliasFor string
+	// Lead keeps the hint ahead of every other one, as the composer's mode
+	// label (albedo-suite).
+	Lead bool
+}
 
 // KeyHints lists keys in the accent and what they do in Faint. A hint
 // without a key is a plain note.
@@ -296,9 +308,9 @@ func KeyHints(hints ...Hint) string {
 		case h.Key == "":
 			parts[i] = DefaultStyles.Faint.Render(h.Does)
 		case h.Does == "":
-			parts[i] = key.Render(HintKey(h.Key))
+			parts[i] = key.Render(HintKey(h.KeyLabel()))
 		default:
-			parts[i] = key.Render(HintKey(h.Key)) + " " + DefaultStyles.Faint.Render(h.Does)
+			parts[i] = key.Render(HintKey(h.KeyLabel())) + " " + DefaultStyles.Faint.Render(h.Does)
 		}
 	}
 	return strings.Join(parts, DefaultStyles.Decor.Render(" · "))

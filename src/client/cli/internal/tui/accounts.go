@@ -2,6 +2,7 @@ package tui
 
 import (
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalui"
 	"cmp"
 	"context"
 	"fmt"
@@ -257,7 +258,7 @@ func (m LoginModel) signOutConsequence(a daemon.Account) string {
 	if len(rest) > 0 {
 		return fmt.Sprintf("%s keeps running on %s.", label, strings.Join(rest, ", "))
 	}
-	return label + " models stop working until you sign in again. Sessions keep their history."
+	return label + " models stop working and its setup is removed. Sessions keep their history."
 }
 
 // lastOfService reports that signing out leaves its service nothing to run.
@@ -637,11 +638,11 @@ func (m LoginModel) accountPane(a daemon.Account, width int) []string {
 	back, all := g.allLimited()
 	switch {
 	case a.Source == "env":
-		lines = append(lines, paneNote("From the daemon's environment; change or remove it there.", width)...)
+		lines = append(lines, paneNote("This account comes from the daemon's environment. Change or remove it there.", width)...)
 	case a.Disabled:
 		lines = append(lines, paneNote("Disabled: it stays signed in, but rotation and pinned setups skip it. ctrl+t enables it again.", width)...)
 	case a.NeedsSignIn:
-		lines = append(lines, paneNote(service+" ended this sign-in. enter signs in again and keeps its place; rotation skips it until then.", width)...)
+		lines = append(lines, paneNote(service+" ended this sign-in. Press enter to sign in again and keep this account's place in the rotation. Rotation skips the account until then.", width)...)
 	case grouped && all:
 		lines = append(lines, paneNote(fmt.Sprintf("Every %s account is limited. Sessions on %s wait until %s.", service, service, clock(back)), width)...)
 		if other := m.readyServiceBesides(a.Provider); other != "" {
@@ -649,7 +650,7 @@ func (m LoginModel) accountPane(a daemon.Account, width int) []string {
 			lines = append(lines, paneNote("/model can switch them to "+other+".", width)...)
 		}
 	default:
-		lines = append(lines, paneNote("ctrl+x signs out this account. "+m.signOutConsequence(a), width)...)
+		lines = append(lines, paneNote("ctrl+d signs out this account. "+m.signOutConsequence(a), width)...)
 		if toggleable(a) {
 			lines = append(lines, paneNote("ctrl+t disables it without signing out; other accounts keep running.", width)...)
 		}
@@ -708,7 +709,7 @@ func (m LoginModel) keysPane() func(int) []string {
 
 func (m LoginModel) advancedPane(width int) []string {
 	lines := paneTitle("Setups", "advanced", width)
-	return append(lines, paneNote("enter opens the named setups behind your accounts: which model each starts on, endpoints, protocols, keys, and accounts pinned to one setup.", width)...)
+	return append(lines, paneNote("Press enter to view your named setups. View starting models, endpoints, protocols, keys, and accounts pinned to a setup.", width)...)
 }
 
 // pendingPane is the sign-in in flight: the link to finish it on another
@@ -753,7 +754,7 @@ func (m LoginModel) pendingPane(width int) []string {
 }
 
 // accountsHints are the keys for the highlighted row of the accounts list.
-func (m LoginModel) accountsHints(width int) []chrome.Hint {
+func (m LoginModel) accountsHints() []chrome.Hint {
 	if m.signingInline() {
 		if m.signInOver() {
 			return []chrome.Hint{{Key: "enter", Does: "try again"}, {Key: "esc", Does: "back"}}
@@ -769,7 +770,7 @@ func (m LoginModel) accountsHints(width int) []chrome.Hint {
 	}
 	row, ok := m.ChoosePicker.highlighted()
 	if !ok {
-		return []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "esc", Does: "back"}}
+		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "esc", Does: "back"}}
 	}
 	id, isAccount := strings.CutPrefix(row.key, rowAccount)
 	if !isAccount {
@@ -780,16 +781,16 @@ func (m LoginModel) accountsHints(width int) []chrome.Hint {
 		case rowAdvanced:
 			verb = "open"
 		}
-		return []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "enter", Does: verb}, {Key: "esc", Does: "back"}}
+		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: verb}, {Key: "esc", Does: "back"}}
 	}
 	a, _ := m.accountByID(id)
 	if a.Source == "env" {
-		return []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "esc", Does: "back"}}
+		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "esc", Does: "back"}}
 	}
 	if a.NeedsSignIn && !a.Disabled {
-		return []chrome.Hint{{Key: "enter", Does: "sign in again"}, {Key: "↑↓", Does: "move"}, {Key: "ctrl+t", Does: "disable"}, {Key: "ctrl+x", Does: "sign out"}, {Key: "esc", Does: "back"}}
+		return []chrome.Hint{{Key: "enter", Does: "sign in again"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+t", Does: "disable"}, {Key: "ctrl+d", Does: "sign out"}, {Key: "esc", Does: "back"}}
 	}
-	hints := []chrome.Hint{{Key: "↑↓", Does: "move"}}
+	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}
 	if m.destination == toolSignIns {
 		hints = append(hints, chrome.Hint{Key: "enter", Does: "sign out"})
 	}
@@ -797,52 +798,50 @@ func (m LoginModel) accountsHints(width int) []chrome.Hint {
 		hints = append(hints, chrome.Hint{Key: "ctrl+t", Does: toggleVerb(a)})
 	}
 	if g, ok := m.groupOf(a); ok && g.rotates() {
-		hints = append(hints, chrome.Hint{Key: "tab", Does: "rotation"}, chrome.Hint{Key: "alt+↑↓", Does: "order"})
+		hints = append(hints, chrome.Hint{Key: "tab", Does: "rotation"}, chrome.Hint{Key: chrome.AltVerticalKeys, Does: "order"})
 	}
-	if width >= 100 {
-		hints = append(hints, chrome.Hint{Key: "ctrl+r", Does: "rename"})
-	}
+	hints = append(hints, chrome.Hint{Key: "ctrl+r", Does: "rename"})
 	if m.destination != toolSignIns {
-		hints = append(hints, chrome.Hint{Key: "ctrl+x", Does: "sign out"})
+		hints = append(hints, chrome.Hint{Key: "ctrl+d", Does: "sign out"})
 	}
 	return append(hints, chrome.Hint{Key: "esc", Does: "back"})
 }
 
 // accountsFooter is the list's keys with the status or error beside them,
 // or the sign-out question.
-func (m LoginModel) accountsFooter(width int) string {
+func (m LoginModel) accountsFooter(render chrome.FooterRenderer, width int) string {
 	if m.Step == StepRemove {
-		return m.signOutFooter(width)
+		return m.signOutFooter(render, width)
 	}
 	if m.Step == StepSaving {
 		return chrome.StatusRows(width, chrome.DefaultStyles.Faint.Render(cmp.Or(m.listBusy, "saving…")))
 	}
 	if m.accountsEmpty() {
-		hints := []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "enter", Does: "choose"}, {Key: "esc", Does: "later"}}
+		hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "choose"}, {Key: "esc", Does: "later"}}
 		if m.Error != "" {
-			return chrome.FooterLine(width, hints, chrome.DefaultStyles.Error.Render(m.Error), true)
+			return render(width, hints, chrome.DefaultStyles.Error.Render(m.Error), true)
 		}
-		return chrome.FooterLine(width, hints, "", false)
+		return render(width, hints, "", false)
 	}
-	hints := m.accountsHints(width)
+	hints := m.accountsHints()
 	if m.Error != "" {
-		return chrome.FooterLine(width, hints, chrome.DefaultStyles.Error.Render(m.Error), true)
+		return render(width, hints, chrome.DefaultStyles.Error.Render(m.Error), true)
 	}
 	status := m.Status
 	if m.signingInline() {
 		status = ""
 	}
 	if status != "" {
-		return chrome.FooterLine(width, hints, chrome.DefaultStyles.Faint.Render(status), true)
+		return render(width, hints, chrome.DefaultStyles.Faint.Render(status), true)
 	}
-	return chrome.FooterLine(width, hints, "", false)
+	return render(width, hints, "", false)
 }
 
 // signOutFooter asks before signing out, saying what keeps running or
 // stops: the question and its consequence on one row when they fit.
-func (m LoginModel) signOutFooter(width int) string {
+func (m LoginModel) signOutFooter(render chrome.FooterRenderer, width int) string {
 	if m.Removing.Kind != "account" {
-		return m.confirm.Footer(width, m.Error)
+		return m.confirm.RenderFooter(render, width, m.Error)
 	}
 	question := " Sign out " + m.Removing.Label + "? "
 	consequence := m.confirm.Prompt
@@ -864,7 +863,7 @@ func (m LoginModel) signOutFooter(width int) string {
 		rows = append(rows, " "+chrome.DefaultStyles.Error.Render(ansi.Truncate(m.Error, max(1, width-1), "…")))
 		verb = "retry"
 	}
-	return strings.Join(append(rows, " "+chrome.KeyHints(chrome.Hint{Key: "enter", Does: verb}, chrome.Hint{Key: "esc", Does: "keep"})), "\n")
+	return strings.Join(append(rows, render(width, []chrome.Hint{{Key: "enter", Does: verb}, {Key: "esc", Does: "cancel"}}, "", false)), "\n")
 }
 
 // accountsKey handles the accounts list's own keys and reports whether it
@@ -887,7 +886,7 @@ func (m *LoginModel) accountsKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 	if account.Source == "env" {
 		m.Error = ""
-		m.Status = "environment accounts are read from the daemon's environment; change them there"
+		m.Status = "These accounts come from the daemon's environment. Change them there."
 		return true, nil
 	}
 	switch key {
@@ -896,7 +895,7 @@ func (m *LoginModel) accountsKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	case "ctrl+t":
 		if !toggleable(account) {
 			m.Error = ""
-			m.Status = "tool sign-ins have no switch; ctrl+x signs out"
+			m.Status = "tool sign-ins have no switch; ctrl+d signs out"
 			return true, nil
 		}
 		return true, m.toggleAccount(account)
@@ -959,7 +958,7 @@ func (m *LoginModel) saveRotation(g serviceGroup, order []string, mode string) t
 	targets := daemon.RotationTargets(g.Extension, before)
 	if len(targets) == 0 {
 		m.Error = ""
-		m.Status = "nothing runs " + g.Label + " yet, so there is no order to keep; sign in again or add a setup under advanced"
+		m.Status = "No account can run " + g.Label + " yet. Sign in again or add a setup under advanced."
 		return nil
 	}
 	providers := maps.Clone(before.Providers)
@@ -1110,7 +1109,7 @@ func (m *LoginModel) firstRunKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // firstRunList keeps the active connection choice visible on short terminals.
-func (m LoginModel) firstRunList(width, height int) []string {
+func (m LoginModel) firstRunList(width, height int, pick *terminalui.RowPick) []string {
 	width = max(1, width-1)
 	lines := []string{"", "  " + chrome.DefaultStyles.Bold.Render("connect a provider"), ""}
 	rows := m.firstRunRows()
@@ -1131,5 +1130,10 @@ func (m LoginModel) firstRunList(width, height int) []string {
 		}
 		lines = append(lines, "    "+label+detail)
 	}
-	return inset(scrollWindow(lines, selected, width, height))
+	return inset(drawWindow(len(lines), func(i int) string {
+		if i >= 3 {
+			pick.Row(i-windowStart(len(lines), selected, height), i-3, cursor)
+		}
+		return lines[i]
+	}, selected, width, height))
 }

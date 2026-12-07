@@ -13,6 +13,7 @@ import albedo_model/replay
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
+import gleam/int
 import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -45,19 +46,23 @@ pub fn encode_body_cached(
 
 /// Shared adaptive-thinking fields for Messages providers.
 pub fn adaptive_thinking_fields(effort: types.Effort) -> List(#(String, Json)) {
-  [
-    #(
-      "thinking",
-      json.object([
-        #("type", json.string("adaptive")),
-        #("display", json.string("summarized")),
-      ]),
-    ),
-    #(
-      "output_config",
-      json.object([#("effort", json.string(types.effort_name(effort)))]),
-    ),
-  ]
+  [adaptive_thinking(Some("summarized")), output_effort(effort)]
+}
+
+/// Bedrock Converse omits the display field from its Anthropic controls.
+pub fn adaptive_thinking(display: Option(String)) -> #(String, Json) {
+  let fields = case display {
+    Some(value) -> [#("display", json.string(value))]
+    None -> []
+  }
+  #("thinking", json.object([#("type", json.string("adaptive")), ..fields]))
+}
+
+pub fn output_effort(effort: types.Effort) -> #(String, Json) {
+  #(
+    "output_config",
+    json.object([#("effort", json.string(types.effort_name(effort)))]),
+  )
 }
 
 /// The detail type `anthropic_api/stream` records Claude's blocks under; the
@@ -506,4 +511,53 @@ fn tool_choice(kind: String, name: Option(String)) -> #(String, Json) {
     None -> fields
   }
   #("tool_choice", json.object(fields))
+}
+
+/// Validate and encode the Messages budgeted-thinking controls.
+pub fn budget_thinking_fields(
+  request: types.Request,
+  effort: types.Effort,
+  include_output_effort: Bool,
+) -> Result(List(#(String, json.Json)), types.Error) {
+  use <- bool.guard(
+    case request.options.tool_choice {
+      Some(types.AnyTool) | Some(types.NamedTool(_)) -> True
+      _ -> False
+    },
+    Error(types.InvalidRequest(
+      "Budgeted Anthropic thinking does not support forced tool_choice (any or tool); use auto or none",
+    )),
+  )
+  let desired = case effort {
+    types.NoReasoning | types.Minimal -> 1024
+    types.Low -> 4096
+    types.Medium -> 8192
+    types.High -> 16_384
+    types.XHigh | types.Max -> 32_768
+  }
+  use max_tokens <- result.try(types.required_output_limit(
+    request,
+    "Anthropic Messages",
+  ))
+  // Reserve output capacity after thinking, without changing the caller's cap.
+  let tokens = int.min(desired, max_tokens - 4000)
+  use <- bool.guard(
+    tokens < 1024,
+    Error(types.InvalidRequest(
+      "Budgeted Anthropic thinking requires max_tokens of at least 5024",
+    )),
+  )
+  let fields = [
+    #(
+      "thinking",
+      json.object([
+        #("type", json.string("enabled")),
+        #("budget_tokens", json.int(tokens)),
+      ]),
+    ),
+  ]
+  Ok(case include_output_effort {
+    True -> [output_effort(effort), ..fields]
+    False -> fields
+  })
 }

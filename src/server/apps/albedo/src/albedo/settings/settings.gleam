@@ -83,6 +83,9 @@ type Object =
   Dict(String, Dynamic)
 
 /// Publish the new global choices together with any state that follows them.
+/// It receives the choices and the save of the changed documents, which it
+/// runs once, under the settings lock. It also runs for a patch that changes
+/// no document, with a save that does nothing.
 pub type CommitDefaults =
   fn(Dict(String, Bool), fn() -> Result(Nil, Refusal)) -> Result(Nil, Refusal)
 
@@ -283,10 +286,19 @@ fn matched(inputs: Inputs, etag: String) -> Result(#(Object, Object), Refusal) {
   use prior <- result.try(group_value(inputs.group, groups))
   use revisions <- result.try(load(inputs.home, revisions_file))
   use _ <- result.try(case etag {
-    "" -> Error(#(428, "precondition_required", "If-Match is required"))
+    "" ->
+      Error(#(
+        428,
+        "precondition_required",
+        "If-Match is required. Read this settings group and send its current ETag with the change.",
+      ))
     _ -> {
       use current <- result.try(group_etag(inputs.group, prior, revisions))
-      ensure(etag == current, #(412, "precondition_failed", "settings changed"))
+      ensure(etag == current, #(
+        412,
+        "precondition_failed",
+        "These settings changed since you loaded them. Reload this settings group before applying your edits again.",
+      ))
     }
   })
   Ok(#(documents, revisions))
@@ -317,6 +329,28 @@ fn checked_candidates(
   })
 }
 
+/// Runs `commit` for any group, and for `extensions` through
+/// `commit_defaults` with the choices `value` holds.
+fn with_defaults(
+  inputs: Inputs,
+  value: Dynamic,
+  commit: fn() -> Result(Nil, Refusal),
+) -> Result(Nil, Refusal) {
+  case inputs.group {
+    "extensions" -> {
+      use choices <- result.try(
+        decode.run(
+          value,
+          decode.at(["defaults"], decode.dict(decode.string, decode.bool)),
+        )
+        |> result.replace_error(invalid()),
+      )
+      inputs.commit_defaults(choices, commit)
+    }
+    _ -> commit()
+  }
+}
+
 /// Publish the changed documents with the group's next revision, and answer
 /// the group, its validator and the candidate's validation.
 fn publish(
@@ -332,7 +366,12 @@ fn publish(
   let changed =
     dict.filter(next, fn(file, value) { Ok(value) != dict.get(documents, file) })
   use revisions <- result.try(case dict.is_empty(changed) {
-    True -> Ok(revisions)
+    // Nothing to save, but an `extensions` patch still publishes its
+    // defaults: SQLite may lag a file whose publication failed or that was
+    // edited by hand, and repeating the patch must bring it up to date.
+    True ->
+      with_defaults(inputs, value, fn() { Ok(Nil) })
+      |> result.replace(revisions)
     False -> {
       use counter <- result.try(
         decode.run(get_or(revisions, group, dynamic.int(0)), decode.int)
@@ -351,19 +390,7 @@ fn publish(
           }
         })
       }
-      use _ <- result.try(case group {
-        "extensions" -> {
-          use choices <- result.try(
-            decode.run(
-              value,
-              decode.at(["defaults"], decode.dict(decode.string, decode.bool)),
-            )
-            |> result.replace_error(invalid()),
-          )
-          inputs.commit_defaults(choices, commit)
-        }
-        _ -> commit()
-      })
+      use _ <- result.try(with_defaults(inputs, value, commit))
       Ok(updated)
     }
   })
@@ -568,7 +595,7 @@ fn profile_change(
       ensure(ids != [], #(
         400,
         "invalid_request",
-        "account_ids must not be empty",
+        "account_ids must contain at least one account ID. Send null to clear the list.",
       ))
     }
   })
@@ -578,7 +605,7 @@ fn profile_change(
       #(
         400,
         "credential_conflict",
-        "Clear account_id before selecting a rotation",
+        "Set account_id to null when selecting an account rotation.",
       ),
     ),
   )
@@ -887,7 +914,7 @@ fn validate_provider_accounts(
             Error(#(
               400,
               "invalid_request",
-              "account_ids must be a nonempty list",
+              "account_ids must be null or a list with at least one account ID.",
             ))
         }
     })
@@ -947,7 +974,11 @@ fn declared_candidate(
   use _ <- result.try(fields(patch, ["values"]))
   use values <- result.try(
     dict.get(patch, "values")
-    |> result.replace_error(#(400, "invalid_request", "values is required")),
+    |> result.replace_error(#(
+      400,
+      "invalid_request",
+      "Include a values object with the settings to change, grouped by section name.",
+    )),
   )
   use extensions <- result.try(
     dict.get(documents, "extensions.json") |> result.replace_error(invalid()),
@@ -1272,6 +1303,7 @@ fn mcp_server(
     Ok(Ok("http")) -> {
       use _ <- result.try(ensure(absent(public, "command"), invalid()))
       use _ <- result.try(ensure(absent(public, "cwd"), invalid()))
+      use _ <- result.try(ensure(absent(public, "socket"), invalid()))
       use _ <- result.try(ensure(
         get_or(public, "args", dynamic.list([])) == dynamic.list([]),
         invalid(),
@@ -1280,7 +1312,22 @@ fn mcp_server(
     }
     Ok(Ok("stdio")) -> {
       use _ <- result.try(ensure(absent(public, "url"), invalid()))
+      use _ <- result.try(ensure(absent(public, "socket"), invalid()))
       use _ <- result.try(ensure(absent(public, "bearerTokenEnvVar"), invalid()))
+      use _ <- result.try(none(public, "headers"))
+      use _ <- result.try(none(secrets, "headers"))
+      ensure(absent(secrets, "bearerToken"), invalid())
+    }
+    Ok(Ok("socket")) -> {
+      use _ <- result.try(ensure(absent(public, "command"), invalid()))
+      use _ <- result.try(ensure(absent(public, "cwd"), invalid()))
+      use _ <- result.try(ensure(
+        get_or(public, "args", dynamic.list([])) == dynamic.list([]),
+        invalid(),
+      ))
+      use _ <- result.try(ensure(absent(public, "url"), invalid()))
+      use _ <- result.try(ensure(absent(public, "bearerTokenEnvVar"), invalid()))
+      use _ <- result.try(none(public, "env"))
       use _ <- result.try(none(public, "headers"))
       use _ <- result.try(none(secrets, "headers"))
       ensure(absent(secrets, "bearerToken"), invalid())
@@ -1551,7 +1598,11 @@ fn invalid() -> Refusal {
 }
 
 fn unpublished() -> Refusal {
-  #(503, "settings_unavailable", "settings could not be published")
+  #(
+    503,
+    "settings_unavailable",
+    "Albedo could not complete the settings request.",
+  )
 }
 
 fn ensure(condition: Bool, refusal: Refusal) -> Result(Nil, Refusal) {

@@ -392,7 +392,7 @@ pub fn main() -> Nil {
         <<string.repeat("c", max_file - own_bytes + delta):utf8>>,
         0,
       )
-      let #(found, truncated) = memory.documents([where])
+      let assert Ok(#(found, truncated)) = memory.documents([where])
       let total =
         list.fold(found, 0, fn(sum, document) {
           sum + string.byte_size(document.2)

@@ -16,6 +16,7 @@ import albedo/session/session_control
 import albedo/storage/mail
 import albedo/workspace/worktree
 import albedo_sdk/host
+import albedo_sdk/peers
 import albedo_sdk/storage
 import albedo_sdk/store
 import gleam/dynamic.{type Dynamic}
@@ -51,7 +52,10 @@ pub fn context(
     fn(_, _) { Error("property tests stage no media") },
     resources.capability(),
     worktree.origins(),
+    peers.empty(),
+    fn(_, _, _) { Nil },
     storage.host(ledger),
+    fn() { Error(Nil) },
   )
 }
 

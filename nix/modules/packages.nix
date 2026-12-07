@@ -216,6 +216,9 @@
             # The lazy MCP properties start this server by its relative path.
             cp ${propertySources}/fake_mcp_record.py test/fake_mcp_record.py
             gleam compile-package --target erlang --package build/packages/gleeunit --out "$lib/gleeunit" --lib "$lib"
+            # gleeunit 1.11 lists its dev-only `testhelper`, which Hex does not
+            # ship, among the applications every test main starts.
+            sed -z -i 's/,[[:space:]]*testhelper\]/]/' "$lib/gleeunit/ebin/gleeunit.app"
             # Upstream's property helper and qcheck are dev dependencies the
             # shipment leaves out; both test suites use them.
             for package in gleam_regexp gleam_yielder prng qcheck; do

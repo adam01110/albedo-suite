@@ -5,16 +5,15 @@ import unittest
 from types import SimpleNamespace
 from typing import Any
 
-from albedo_api import Record
+from albedo_api import HostError as ApiHostError, Record
 
 mcp_module: Any = importlib.import_module("albedo_plugins.mcp")
 Mcp, setup = mcp_module.Mcp, mcp_module.setup
 
 
-class HostError(RuntimeError):
+class HostError(ApiHostError):
     def __init__(self, code):
-        super().__init__(code)
-        self.code = code
+        super().__init__(code, code)
 
 
 class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
@@ -50,7 +49,9 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
         raise AssertionError(method)
 
     async def test_setup_and_listing_never_load(self):
-        api = SimpleNamespace(host=self.host, HostError=HostError)
+        api = SimpleNamespace(
+            host=self.host, HostError=HostError, on_event=None, owns_resources=None
+        )
         bindings = await setup(api)
         self.assertFalse(hasattr(bindings["mcp"], "docs"))
         self.assertEqual(await self.mcp.tools(), [])
@@ -142,7 +143,12 @@ class Catalogue:
 class McpSetupTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.catalogue = Catalogue([operation("docs", "echo", "mcp_docs_echo_hash")])
-        self.api = SimpleNamespace(host=self.catalogue, HostError=HostError)
+        self.api = SimpleNamespace(
+            host=self.catalogue,
+            HostError=HostError,
+            on_event=None,
+            owns_resources=None,
+        )
 
     async def minted(self):
         return (await setup(self.api))["mcp"]
@@ -193,7 +199,13 @@ class EditorMcpTests(unittest.IsolatedAsyncioTestCase):
                 }
             raise AssertionError(method)
 
-        self.mcp = (await setup(SimpleNamespace(host=host, HostError=HostError)))["mcp"]
+        self.mcp = (
+            await setup(
+                SimpleNamespace(
+                    host=host, HostError=HostError, on_event=None, owns_resources=None
+                )
+            )
+        )["mcp"]
         self.calls.clear()
 
     async def test_editor_discovery_and_minted_call_do_not_load_configured_servers(
@@ -211,7 +223,7 @@ class EditorMcpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_call_failure_does_not_retry_on_editor_route(self):
         self.failure = "mcp"
-        with self.assertRaises(HostError):
+        with self.assertRaises(mcp_module.McpError):
             await self.mcp.call("editor_echo")
         self.assertEqual([method for method, _ in self.calls], ["mcp.call"])
 

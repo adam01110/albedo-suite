@@ -14,9 +14,14 @@ package_path=$(nix build --no-update-lock-file .#albedo-defaults --no-link --pri
 source_path=$(nix eval --no-update-lock-file --raw .#albedo-defaults.server.src.outPath)
 cacert=$(nix eval --no-update-lock-file --raw --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).cacert.outPath')
 export ERL_AFLAGS="-public_key cacerts_path '\"$cacert/etc/ssl/certs/ca-bundle.crt\"'"
+# Upstream's E2E cases use Python 3.14 syntax, like the kernel runtime.
+python=$(nix build --no-update-lock-file --no-link --print-out-paths --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).python314')/bin/python3
+# Loopback SSH cases install the remote kernel environment with uv.
+uv=$(nix build --no-update-lock-file --no-link --print-out-paths --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).uv')
+export PATH="${python%/*}:$uv/bin:$PATH"
 # Cases the flake checks already ran against the same package are skipped.
 skip=()
 for case in $(grep -oP -- '--case \K\S+' nix/modules/checks.nix); do
   skip+=(--skip-case "$case")
 done
-python3 scripts/test-e2e.py --source "$source_path" --package "$package_path" "${skip[@]}" "$@"
+"$python" scripts/test-e2e.py --source "$source_path" --package "$package_path" "${skip[@]}" "$@"

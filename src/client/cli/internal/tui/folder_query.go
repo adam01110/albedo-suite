@@ -10,9 +10,13 @@ import (
 
 	"albedo/cli/internal/pickersearch"
 	"albedo/cli/internal/tui/chrome"
-
-	"github.com/sahilm/fuzzy"
 )
+
+type nameMatch struct {
+	str     string
+	matched []int
+	index   int
+}
 
 // folderRequest is how the daemon is asked about a typed folder: ~,
 // absolute paths and host: locations as they are (a bare host: is its
@@ -94,28 +98,28 @@ func hostRows(kind queryKind, text string, known []daemon.KnownHost) []folderRow
 	for i, h := range known {
 		names[i] = bareHost(h.Host)
 	}
-	var matches []fuzzy.Match
+	var matches []nameMatch
 	switch {
 	case kind == queryHosts || name == "":
 		matches = fuzzyNames(name, names)
 	case name != "":
 		for i, n := range names {
 			if strings.HasPrefix(strings.ToLower(n), strings.ToLower(name)) || strings.HasPrefix(strings.ToLower(known[i].Label), strings.ToLower(name)) {
-				matches = append(matches, fuzzy.Match{Str: n, Index: i})
+				matches = append(matches, nameMatch{str: n, index: i})
 			}
 		}
 	}
 	var rows []folderRow
 	for _, match := range matches {
-		h := known[match.Index]
+		h := known[match.index]
 		target, label := h.Host, cmp.Or(h.Label, h.Host)
 		if user != "@" && user != "" {
 			target = user + bareHost(h.Host)
 			label = target
 		}
 		row := folderRow{path: label + ":", name: label, host: label, hostKey: target, source: h.Source, hostRow: true}
-		if shift := len(label) - len(match.Str); strings.HasSuffix(label, match.Str) {
-			for _, i := range match.MatchedIndexes {
+		if shift := len(label) - len(match.str); strings.HasSuffix(label, match.str) {
+			for _, i := range match.matched {
 				row.matched = append(row.matched, i+shift)
 			}
 		}
@@ -181,27 +185,27 @@ func recentFolders(sessions []daemon.Session, current string, now time.Time) []r
 
 // fuzzyNames matches segment against names via matchFields, best first; an
 // empty segment keeps them all in order.
-func fuzzyNames(segment string, names []string) []fuzzy.Match {
+func fuzzyNames(segment string, names []string) []nameMatch {
 	words := pickersearch.Words(segment)
 	if len(words) == 0 {
-		all := make([]fuzzy.Match, len(names))
+		all := make([]nameMatch, len(names))
 		for i, n := range names {
-			all[i] = fuzzy.Match{Str: n, Index: i}
+			all[i] = nameMatch{str: n, index: i}
 		}
 		return all
 	}
 	type scored struct {
-		match fuzzy.Match
+		match nameMatch
 		rank  pickersearch.Rank
 	}
 	var out []scored
 	for i, n := range names {
 		if rank, hits, ok := pickersearch.Match(words, n); ok {
-			out = append(out, scored{fuzzy.Match{Str: n, Index: i, MatchedIndexes: hits}, rank})
+			out = append(out, scored{nameMatch{str: n, index: i, matched: hits}, rank})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b scored) int { return b.rank.Compare(a.rank) })
-	res := make([]fuzzy.Match, len(out))
+	res := make([]nameMatch, len(out))
 	for i, s := range out {
 		res[i] = s.match
 	}
@@ -351,8 +355,8 @@ func (m *FolderPicker) rebuild() {
 		names[i] = row.name
 	}
 	for _, match := range fuzzyNames(segment, names) {
-		row := candidates[match.Index]
-		row.matched = match.MatchedIndexes
+		row := candidates[match.index]
+		row.matched = match.matched
 		m.rows = append(m.rows, row)
 	}
 	if q.kind == queryRecent {

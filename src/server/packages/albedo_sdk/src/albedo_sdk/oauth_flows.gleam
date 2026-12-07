@@ -13,6 +13,7 @@ import albedo_bytes/digest
 import albedo_bytes/ids
 import albedo_clock
 import albedo_file
+import albedo_file/info as file_info
 import albedo_json
 import albedo_oauth/listener
 import albedo_protect
@@ -746,12 +747,35 @@ fn create(
           process.kill(pid)
           Error(storage_unavailable)
         }
-        Ok(published) -> {
-          let flows =
-            dict.insert(owner.flows, id, Active(home, pid, published, False))
-          use encoded <- result.map(encode_login(home, published, [login]))
-          #(#(True, encoded), flows)
-        }
+        Ok(published) ->
+          case encode_login(home, published, [login]) {
+            Ok(encoded) ->
+              Ok(#(
+                #(True, encoded),
+                dict.insert(
+                  owner.flows,
+                  id,
+                  Active(home, pid, published, False),
+                ),
+              ))
+            // The flow runs and its record is saved, but the caller cannot
+            // hear of it: stop the flow and settle the record, so it is
+            // neither untracked nor left waiting on a flow nobody owns.
+            Error(failure) -> {
+              process.kill(pid)
+              let _ =
+                persisted(
+                  home,
+                  id,
+                  failed_record(
+                    owner,
+                    published,
+                    "Provider sign-in could not be described.",
+                  ),
+                )
+              Error(failure)
+            }
+          }
       }
     }
   }
@@ -965,24 +989,32 @@ fn store_credential(
       let raw_id = account(value).id
       use <- ensure(raw_id != "", storage_unavailable)
       let creds = settings_store.read_dynamic(home, "creds.json")
-      let #(public_id, next_creds) = case keep {
-        Some(keep) -> #(store, keep(creds, value))
+      use #(public_id, next_creds) <- result.try(case keep {
+        Some(keep) ->
+          keep(creds, value)
+          |> result.map(fn(next) { #(store, next) })
+          |> result.map_error(fn(detail) {
+            #(400, "invalid_credentials", detail)
+          })
         None -> signed_in(creds, store, value, account, raw_id, flow.provider)
-      }
+      })
       // A new account joins its service's profiles in the same commit; a
       // sign-in again keeps the account's id and place.
-      let config = case join, known_account(creds, store, public_id) {
-        Joins(first), False ->
-          Some(auth_accounts.joined(
-            settings_store.read_dynamic(home, "config.json"),
-            next_creds,
-            store,
-            flow.provider,
-            public_id,
-            first,
-          ))
-        _, _ -> None
-      }
+      use config <- result.try(
+        case join, known_account(creds, store, public_id) {
+          Joins(first), False ->
+            auth_accounts.joined(
+              settings_store.read_dynamic(home, "config.json"),
+              next_creds,
+              store,
+              flow.provider,
+              public_id,
+              first,
+            )
+            |> result.map(Some)
+          _, _ -> Ok(None)
+        },
+      )
       let next =
         finish(
           owner,
@@ -1465,9 +1497,20 @@ fn encode_login(
   record: Record,
   logins: List(Login),
 ) -> Result(String, Failure) {
-  use accounts <- result.map(
-    locked(home, fn() { Ok(account_projection(home, logins)) }),
-  )
+  // A sign-in that created no saved account, such as an MCP server's, whose
+  // id is its store key, reads no profiles, so a bad saved section cannot
+  // fail it.
+  use accounts <- result.map(case record.account_ids {
+    [] -> Ok([])
+    ids ->
+      locked(home, fn() {
+        let saved = auth_accounts.saved_account_ids(home)
+        case list.any(ids, list.contains(saved, _)) {
+          True -> account_projection(home, logins)
+          False -> Ok([])
+        }
+      })
+  })
   let created =
     list.filter(accounts, fn(account) {
       case decode.run(account, decode.at(["id"], decode.string)) {
@@ -1530,20 +1573,16 @@ fn locked(home: String, run: fn() -> Result(a, Failure)) -> Result(a, Failure) {
 
 /// Every record in `oauth-logins.json`, keyed by sign-in id.
 fn records(home: String) -> Result(Dict(String, Dynamic), Failure) {
-  let path = home <> "/oauth-logins.json"
-  case private_file(path) {
+  case private_bytes(home, "oauth-logins.json", 2_097_152) {
     Ok(None) -> Ok(dict.new())
-    Ok(Some(size)) if size <= 2_097_152 -> {
-      use bytes <- result.try(
-        read_file(path) |> result.replace_error(storage_unavailable),
-      )
+    Ok(Some(bytes)) -> {
       use value <- result.try(
         albedo_json.decode(bytes) |> result.replace_error(storage_unavailable),
       )
       decode.run(value, decode.dict(decode.string, decode.dynamic))
       |> result.replace_error(storage_unavailable)
     }
-    _ -> Error(storage_unavailable)
+    Error(_) -> Error(storage_unavailable)
   }
 }
 
@@ -1636,66 +1675,56 @@ fn retention(value: Dynamic) -> Result(#(Bool, Int), Failure) {
 /// The keyed digest of a submitted intent. Its key is created on first use.
 fn intent_digest(home: String, intent: String) -> Result(String, Failure) {
   let path = home <> "/.oauth-intent-key"
-  use key <- result.map(case private_file(path) {
+  use key <- result.map(case private_bytes(home, ".oauth-intent-key", 32) {
     Ok(None) -> {
       let key = crypto.strong_random_bytes(32)
-      case
-        albedo_file.write_private(path, key) == Ok(Nil) && sync_directory(home)
-      {
+      albedo_file.write_private_durable(path, key)
+      |> result.replace(key)
+      |> result.replace_error(storage_unavailable)
+    }
+    Ok(Some(key)) ->
+      case bit_array.byte_size(key) == 32 {
         True -> Ok(key)
         False -> Error(storage_unavailable)
       }
-    }
-    Ok(Some(32)) -> read_file(path) |> result.replace_error(storage_unavailable)
-    _ -> Error(storage_unavailable)
+    Error(_) -> Error(storage_unavailable)
   })
   digest.hex(digest.hmac_sha256(bit_array.from_string(intent), key))
+}
+
+/// The bytes of `home/name`, at most `limit` of them, `None` when it does not
+/// exist. It must be a regular file only its owner can read. The bytes come
+/// from the descriptor `albedo_file.read_within` opened and checked against
+/// the file it found, and the read stops one byte past `limit`, so a file
+/// that grew or was replaced after its size was read is refused without
+/// being read whole. A file that is not private reads as `NotRegular`.
+@internal
+pub fn private_bytes(
+  home: String,
+  name: String,
+  limit: Int,
+) -> Result(Option(BitArray), albedo_file.ContainedError) {
+  case private_file(home <> "/" <> name) {
+    Ok(None) -> Ok(None)
+    Error(Nil) -> Error(albedo_file.NotRegular)
+    Ok(Some(_)) ->
+      albedo_file.read_within(home, name, limit) |> result.map(Some)
+  }
 }
 
 /// The size of `path` when it is a regular file only its owner can read,
 /// `None` when it does not exist, and an error when it exists any other way.
 fn private_file(path: String) -> Result(Option(Int), Nil) {
-  case read_link_info(path) {
-    Error(reason) ->
-      case decode.run(reason, atom.decoder()) == Ok(atom.create("enoent")) {
-        True -> Ok(None)
+  case file_info.read_link(path) {
+    Error(file_info.Missing) -> Ok(None)
+    Error(file_info.Unreadable(_)) -> Error(Nil)
+    Ok(info) ->
+      case
+        info.kind == file_info.Regular && int.bitwise_and(info.mode, 0o077) == 0
+      {
+        True -> Ok(Some(info.size))
         False -> Error(Nil)
       }
-    Ok(info) -> {
-      // The fields of OTP's `#file_info{}` record.
-      let fields = {
-        use size <- decode.subfield([1], decode.int)
-        use kind <- decode.subfield([2], atom.decoder())
-        use mode <- decode.subfield([7], decode.int)
-        decode.success(#(size, kind, mode))
-      }
-      case decode.run(info, fields) {
-        Ok(#(size, kind, mode)) ->
-          case
-            kind == atom.create("regular") && int.bitwise_and(mode, 0o077) == 0
-          {
-            True -> Ok(Some(size))
-            False -> Error(Nil)
-          }
-        Error(_) -> Error(Nil)
-      }
-    }
-  }
-}
-
-fn sync_directory(home: String) -> Bool {
-  let modes = [
-    atom.create("read"),
-    atom.create("raw"),
-    atom.create("directory"),
-  ]
-  case open_file(home, modes) {
-    Ok(device) -> {
-      let synced = sync_file(device) == atom.create("ok")
-      let _ = close_file(device)
-      synced
-    }
-    Error(_) -> False
   }
 }
 
@@ -1708,7 +1737,7 @@ fn signed_in(
   account: fn(Dynamic) -> Account,
   raw_id: String,
   provider: String,
-) -> #(String, Dynamic) {
+) -> Result(#(String, Dynamic), Failure) {
   auth_accounts.signed_in(creds, store, credential, account, raw_id, provider)
 }
 
@@ -1753,26 +1782,12 @@ fn profile_uses(home: String, extension: String) -> Bool {
   }
 }
 
-fn account_projection(home: String, logins: List(Login)) -> List(Dynamic) {
+fn account_projection(
+  home: String,
+  logins: List(Login),
+) -> Result(List(Dynamic), Failure) {
   auth_accounts.saved_accounts(home, logins)
 }
-
-@external(erlang, "file", "read_link_info")
-fn read_link_info(path: String) -> Result(Dynamic, Dynamic)
-
-@external(erlang, "file", "read_file")
-fn read_file(path: String) -> Result(BitArray, Dynamic)
-
-type Device
-
-@external(erlang, "file", "open")
-fn open_file(path: String, modes: List(Atom)) -> Result(Device, Dynamic)
-
-@external(erlang, "file", "sync")
-fn sync_file(device: Device) -> Atom
-
-@external(erlang, "file", "close")
-fn close_file(device: Device) -> Dynamic
 
 @external(erlang, "logger", "warning")
 fn log_warning(format: String, arguments: List(String)) -> Nil

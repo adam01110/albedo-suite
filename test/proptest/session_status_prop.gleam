@@ -403,6 +403,8 @@ fn base_state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
       None,
       False,
       None,
+      None,
+      None,
     )
   session_state.State(
     title_job: None,

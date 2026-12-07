@@ -3,6 +3,7 @@ package tui
 import (
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -12,7 +13,6 @@ import (
 
 	"albedo/cli/internal/tui/chrome"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -30,6 +30,14 @@ func isTopLevelJob(job protocol.KernelJob, jobs []protocol.KernelJob) bool {
 	return job.ParentID == nil || !slices.ContainsFunc(jobs, func(j protocol.KernelJob) bool { return j.ID == *job.ParentID })
 }
 
+// startOrder is jobs oldest first. The daemon lists them by id, and job ids
+// are random, so its order would reshuffle every row as jobs come and go.
+func startOrder(jobs []protocol.KernelJob) []protocol.KernelJob {
+	return slices.SortedStableFunc(slices.Values(jobs), func(a, b protocol.KernelJob) int {
+		return cmp.Or(cmp.Compare(a.StartedAt, b.StartedAt), strings.Compare(a.ID, b.ID))
+	})
+}
+
 func jobLabel(job protocol.KernelJob) string {
 	if cmd := oneLine(job.Command); cmd != "" {
 		return cmd
@@ -37,11 +45,12 @@ func jobLabel(job protocol.KernelJob) string {
 	return "job " + job.ID
 }
 
-// agedJobs are the live jobs past their grace: the work the sidebar and the
-// idle status line call background. A job with no start time is settled.
+// agedJobs are the live jobs past their grace, oldest first: the work the
+// sidebar and the idle status line call background. A job with no start time
+// is settled.
 func (m ChatModel) agedJobs() []protocol.KernelJob {
 	jobs := make([]protocol.KernelJob, 0, len(m.Status.RunningJobs))
-	for _, job := range m.Status.RunningJobs {
+	for _, job := range startOrder(m.Status.RunningJobs) {
 		if isAgedJob(job) {
 			jobs = append(jobs, job)
 		}
@@ -207,57 +216,71 @@ func (m ChatModel) glanceRows(g sidebarGlance, limit int) []string {
 	return rows
 }
 
-func (m ChatModel) renderFooter() string {
+func (m ChatModel) footerLine(render chrome.FooterRenderer) string {
 	width := m.chatWidth()
 	right, compact := m.contextStat()
 	cost := chrome.DefaultStyles.Faint.Render(" · " + m.costStat())
 	right += cost
 	compact += cost
-	commands := chrome.Hint{Key: "i", Does: "type"}
-	modeStyle := chrome.DefaultStyles.You
+	if width < 90 {
+		right = compact
+	}
+	return render(width, m.keyHints(), right, false)
+}
+
+func (m ChatModel) Keys(width int, render chrome.FooterRenderer) string {
+	return render(width, m.keyHints(), "", false)
+}
+
+// modeHints lead the composer's keys with the vim mode and the key that
+// leaves it (albedo-suite): NORMAL in the theme's cyan, INSERT in its green.
+func (m ChatModel) modeHints() []chrome.Hint {
+	toggle, style := chrome.Hint{Key: "i", Does: "type", Lead: true}, chrome.DefaultStyles.You
 	if !m.vim.normal {
-		commands = chrome.Hint{Key: "esc", Does: "normal"}
-		modeStyle = chrome.DefaultStyles.Success
+		toggle, style = chrome.Hint{Key: "esc", Does: "normal", Lead: true}, chrome.DefaultStyles.Success
 	}
-	mode := chrome.Hint{Key: modeStyle.Bold(true).Render(m.vimMode())}
-	sessions := chrome.Hint{Key: "←", Does: "sessions"}
-	candidates := []struct {
-		right string
-		left  []chrome.Hint
-	}{
-		{left: []chrome.Hint{mode, sessions, commands, {Key: "shift+↑↓", Does: "your messages"}, {Key: "ctrl+j", Does: "diffs"}, {Key: "ctrl+o", Does: "agents"}}, right: right},
-		{left: []chrome.Hint{mode, sessions, commands, {Key: "ctrl+j", Does: "diffs"}, {Key: "ctrl+o", Does: "agents"}}, right: right},
-		{left: []chrome.Hint{mode, sessions, commands, {Key: "ctrl+o", Does: "agents"}}, right: compact},
-		{left: []chrome.Hint{mode, sessions, commands}, right: compact},
-		{left: []chrome.Hint{mode, commands, {Key: "ctrl+j", Does: "diffs"}}, right: compact},
-		{left: []chrome.Hint{mode, commands}, right: compact},
-		{left: []chrome.Hint{mode, {Key: "/", Does: ""}}, right: compact},
+	return []chrome.Hint{{Does: style.Bold(true).Render(m.vimMode()), Lead: true}, toggle}
+}
+
+func (m ChatModel) keyHints() []chrome.Hint {
+	if m.terms != nil {
+		return m.terms.hints()
 	}
-	if slices.ContainsFunc(m.History.Entries(), func(e HistoryEntry) bool { return e.Kind == EntryShell }) {
-		candidates = append([]struct {
-			right string
-			left  []chrome.Hint
-		}{
-			{left: []chrome.Hint{mode, sessions, commands, {Key: "ctrl+shift+o", Does: "shell output"}, {Key: "ctrl+shift+x", Does: "stop shell"}}, right: right},
-			{left: []chrome.Hint{mode, commands, {Key: "ctrl+shift+o", Does: "output"}, {Key: "ctrl+shift+x", Does: "stop"}}, right: compact},
-			{left: []chrome.Hint{mode, commands, {Key: "ctrl+shift+o", Does: "output"}}, right: compact},
-		}, candidates...)
+	if m.btw.open {
+		hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "scroll"}, {Key: chrome.PageKeys, Does: "page"}}
+		exit := "close"
+		if x := m.btw.exchange; x != nil && x.Status == "answered" && !m.btw.continuing {
+			hints = append(hints, chrome.Hint{Key: "enter", Does: "continue"})
+		} else if x != nil && x.Status == "running" {
+			exit = "cancel"
+		}
+		return append(hints, chrome.Hint{Key: "esc", Does: exit})
+	}
+	if matches := m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor()); len(matches) > 0 {
+		action := "run"
+		if !strings.HasPrefix(m.TextArea.Value(), "/") {
+			action = "complete"
+		}
+		return []chrome.Hint{{Key: "enter", Does: action}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "tab", Does: "complete"}, {Key: "esc", Does: "close"}}
 	}
 	if m.editing != nil {
-		candidates = append([]struct {
-			right string
-			left  []chrome.Hint
-		}{
-			{left: []chrome.Hint{{Key: "enter", Does: "save edit"}, {Key: "esc", Does: "cancel edit"}}, right: compact},
-		}, candidates...)
+		return []chrome.Hint{{Key: "enter", Does: "save"}, {Key: "esc", Does: "cancel"}}
 	}
-	for _, c := range candidates {
-		left := chrome.KeyHints(c.left...)
-		if gap := width - lipgloss.Width(left) - lipgloss.Width(c.right); gap > 0 {
-			return left + strings.Repeat(" ", gap) + c.right
-		}
+	if len(m.effortOptions) > 0 {
+		return []chrome.Hint{{Key: "enter", Does: "apply"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+x", Does: "inherit"}, {Key: "esc", Does: "cancel"}}
 	}
-	return ansi.Truncate(chrome.KeyHints(mode), width, "…")
+	hints := []chrome.Hint{{Key: "enter", Does: "send"}, {Key: "/", Does: "commands"}, {Key: "left", Does: "sessions"}, {Key: chrome.ShiftVerticalKeys, Does: "your messages"}, {Key: chrome.PageKeys, Does: "scroll"}, {Key: chrome.BoundaryKeys, Does: "first/last"}, {Key: "ctrl+j", Does: "diffs"}, {Key: "ctrl+k", Does: "compaction"}, {Key: "ctrl+o", Does: "agents"}, {Key: "ctrl+n", Does: "new session"}, {Key: "ctrl+g", Does: "editor"}, {Key: "ctrl+v", Does: "paste image"}, {Key: "ctrl+c", Does: "quit"}}
+	if m.TextArea.Value() != "" {
+		hints[len(hints)-1].Does = "clear"
+	}
+	if slices.ContainsFunc(m.History.Entries(), func(e HistoryEntry) bool { return e.Kind == EntryShell }) {
+		hints = append(hints, chrome.Hint{Key: "ctrl+shift+o", Does: "shell output"}, chrome.Hint{Key: "ctrl+shift+x", Does: "stop shell"})
+	}
+	// Escape in INSERT returns to NORMAL; only NORMAL's stops the turn.
+	if m.vim.normal && (m.Status.Running || len(m.pendingUsers) > 0) {
+		hints = append(hints, chrome.Hint{Key: "esc", Does: "stop"})
+	}
+	return append(m.modeHints(), hints...)
 }
 
 // contextStat is how much of the prompt was read from cache, fading as the

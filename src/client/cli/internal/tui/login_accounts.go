@@ -323,7 +323,7 @@ func (m *LoginModel) confirmRemoval(target removal) tea.Cmd {
 		m.confirm.Ask("sign out", target.ID, "sign out", consequence)
 		return nil
 	}
-	m.confirm.Ask("remove", target.ID, "remove", "This removes the setup and its saved key; accounts stay signed in. Remove setup "+target.Label+"?")
+	m.confirm.Ask("remove", target.ID, "remove", "This removes the setup and its saved key. Accounts stay signed in. Remove setup "+target.Label+"?")
 	return nil
 }
 
@@ -520,7 +520,7 @@ func (m *LoginModel) beginSignIn(login daemon.SignIn) tea.Cmd {
 		for _, flow := range login.Flows {
 			items = append(items, loginItem{ID: flow, Label: flow, Detail: flowDetail(flow), note: flowNote(flow)})
 		}
-		m.ChoosePicker = newLoginPick("Choose a sign-in flow", items, login.Flows[0], m.Width, m.Height)
+		m.ChoosePicker = newLoginPick("choose a sign-in flow", items, login.Flows[0], m.Width, m.Height)
 		return m.ChoosePicker.Init()
 	}
 	if len(login.Flows) == 1 {

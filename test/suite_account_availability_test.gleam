@@ -74,7 +74,7 @@ fn signing_in_again_keeps_an_account_disabled() -> Nil {
       "{\"accounts\":{\"store\":[{\"sub\":\"a\",\"token\":\"old\",\"enabled\":false,\"_albedo_account_id\":\"pub\"}]}}",
     )
   let fresh = json_value("{\"sub\":\"a\",\"token\":\"new\"}")
-  let #(id, next) =
+  let assert Ok(#(id, next)) =
     auth_accounts.signed_in(saved, "store", fresh, describe, "a", "store")
   assert id == "pub"
   // One saved account stays a single object, as it was stored.

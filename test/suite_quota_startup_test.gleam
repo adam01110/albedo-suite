@@ -48,7 +48,8 @@ fn startup_and_crash() -> Nil {
   // Failed polls must free their slot and retry after the existing backoff.
   let assert Ok(Nil) = process.receive(calls, 3000)
   stop(started.pid)
-  store.close(db)
+  let _ = store.close(db)
+  Nil
 }
 
 pub fn main() -> Nil {

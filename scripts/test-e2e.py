@@ -73,7 +73,7 @@ UPSTREAM_CASES = (
 def synchronize_kernel_upgrade_fixture(
     path,
     *,
-    expected_sha256="517397b1a5e5b5e4fa7ac246f28cf640ea0f42a39c689dce39e32dc653308eb7",
+    expected_sha256="c618bd796e1f4bfd0bf2dae13164eb2f408f15e12ff5d27ee3cf0defbaee941e",
 ):
     """Listener readiness precedes asynchronous kernel reattachment after restart."""
     original = "    def test_kernel_upgrade_forces_the_swap_past_a_live_job(self):\n        self.cell(\"import os\\nsurvivor = 41\\nj = run('sleep', '60')\\nos.getpid()\")\n        self.edit_bundle()\n        self.app.restart()\n"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"time"
 
@@ -33,25 +34,13 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 		return name, true
 
 	case SessionPreviewMsg:
-		if msg.Err == nil && msg.Preview.Session != nil {
-			current, known := m.session(msg.ID)
-			if known && current.ETag == msg.ExpectedETag {
-				m.updateSession(*msg.Preview.Session)
-			}
-		}
-		if m.State != AppStateSessionPicker {
-			// The reply belongs to the screen's preview cache, which nothing
-			// reads while the screen is off; building its rows to hold it would
-			// be work nobody asked for.
-			return nil, true
-		}
 		var cmd tea.Cmd
 		m.SessionPicker, cmd = m.SessionPicker.Update(msg)
 		return cmd, true
 
 	case sessionDeletedMsg:
 		if msg.Err != nil {
-			m.AddError(chrome.OperationError(msg.Err, "Could not delete the session: ", "Session may have been deleted; refresh the session list before trying again."))
+			m.AddError(chrome.OperationError(msg.Err, "Could not delete the session: ", "The session may already be deleted. Refresh the session list before trying again."))
 			return nil, true
 		}
 		m.ClearNotices()
@@ -84,7 +73,7 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 			m.Agents, cmd = m.Agents.Update(msg)
 		}
 		if msg.Err != nil {
-			m.SessionPicker.notice = chrome.OperationError(msg.Err, "Could not rename the session: ", "Session may have been renamed; refresh the session list before trying again.")
+			m.SessionPicker.notice = chrome.OperationError(msg.Err, "Could not rename the session: ", "The session name may have changed. Refresh the session list before trying again.")
 			return tea.Batch(cmd, m.refusedConfigurationCmd(msg.Err)), true
 		}
 		if current, ok := m.session(msg.Configuration.Value.ID); ok {
@@ -117,6 +106,16 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 			m.SessionPicker.notice = msg.Notice
 		}
 		return m.SessionPicker.PreviewCmd(), true
+	case sessionCreationPreparedMsg:
+		if m.pendingCreations == nil {
+			m.pendingCreations = make(map[string]pendingOperation)
+		}
+		// Record the handle before admission so navigation cannot discard an uncertain result.
+		m.pendingCreations[msg.Handle.ID()] = pendingOperation{Handle: msg.Handle}
+		return func() tea.Msg {
+			session, err := daemon.CreateSessionOperation(context.Background(), msg.Conn, msg.Handle)
+			return sessionCreatedMsg{Session: session, Err: err, Gen: msg.Gen, Handle: msg.Handle}
+		}, true
 	case sessionCreationRecoveryMsg:
 		if pending, exists := m.pendingCreations[msg.Handle.ID()]; !exists || pending.Expired {
 			return nil, true
@@ -130,6 +129,12 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 		if msg.Gen != m.SessionGen && (msg.Handle == nil || m.pendingCreations[msg.Handle.ID()].Handle == nil) {
 			return nil, true
 		}
+		if msg.Handle != nil {
+			if m.pendingCreations == nil {
+				m.pendingCreations = make(map[string]pendingOperation)
+			}
+			m.pendingCreations[msg.Handle.ID()] = pendingOperation{Handle: msg.Handle}
+		}
 		if msg.Handle != nil && daemon.IsOperationExpired(msg.Err) {
 			pending := m.pendingCreations[msg.Handle.ID()]
 			pending.Expired = true
@@ -139,7 +144,7 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		if msg.Err != nil && msg.Handle != nil {
 			if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err); uncertain {
-				m.AddError("Not sure whether that session was created — checking.")
+				m.AddError("Not sure whether that session was created. Checking…")
 				return creationRecoveryCmd(m.Tick, msg.Handle, msg.Gen), true
 			}
 			if api, ok := errors.AsType[*daemon.APIError](msg.Err); ok && (api.Code == "operation_unknown" || api.StatusCode >= 500) {
@@ -149,7 +154,7 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 		if msg.Handle != nil {
 			delete(m.pendingCreations, msg.Handle.ID())
 		}
-		if msg.Gen != m.SessionGen {
+		if msg.Gen != m.SessionGen || m.State == AppStatePersonasPage {
 			if msg.Err != nil {
 				m.AddError(msg.Err.Error())
 				return nil, true
@@ -163,11 +168,11 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		if msg.Err != nil && m.State == AppStateFolderPicker {
-			m.FolderPicker.Refused(errors.New(chrome.OperationError(msg.Err, "", "Session may have been created; check the session list before creating another.")))
+			m.FolderPicker.Refused(errors.New(chrome.OperationError(msg.Err, "", "The session may already exist. Check the session list before creating another.")))
 			return nil, true
 		}
 		if msg.Err != nil {
-			m.AddError(chrome.OperationError(msg.Err, "Could not create a session: ", "Session may have been created; check the session list before creating another."))
+			m.AddError(chrome.OperationError(msg.Err, "Could not create a session: ", "The session may already exist. Check the session list before creating another."))
 			return nil, true
 		}
 		return m.setChatSession(msg.Session, true), true
@@ -178,9 +183,9 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 // sessionFilter is the filter the start screen lists under: the saved one,
 // each field replaced by the tokens typed in the search, and those typed tokens.
 func (m *Workspace) sessionFilter() (filter, typed daemon.SessionFilter) {
-	_, inline := daemon.ParseSessionQuery(m.SessionPicker.SearchInput.Value())
+	text, inline := daemon.ParseSessionQuery(m.SessionPicker.SearchInput.Value())
 	typed = m.SessionPicker.TypedFilter().Over(inline)
-	return prefs.sessionFilter().Over(typed), typed
+	return daemon.AppliedFilter(prefs.sessionFilter(), typed, text), typed
 }
 
 // relistForFilter lists again when typing has changed what the list is under.
@@ -274,31 +279,30 @@ func currentCondition(conn *daemon.Connection, id string) (daemon.SessionConditi
 	return daemon.SessionCondition{ETag: current.ETag, FamilyRevision: current.FamilyRevision}, err
 }
 
-func sessionPreviewCmd(conn *daemon.Connection, id, etag string) tea.Cmd {
-	return func() tea.Msg {
-		preview, err := daemon.PreviewHistory(context.Background(), conn, id, 16)
-		return SessionPreviewMsg{ID: id, ExpectedETag: etag, Preview: preview, Err: err}
-	}
-}
-
-func (m *Workspace) createSessionCmd(gen int, workspace string) tea.Cmd {
+func (m *Workspace) createSessionCmd(gen int, workspace, persona string) tea.Cmd {
 	conn := m.Conn
-	handle, preparationErr := daemon.NewCreation(daemon.CreateSessionRequest{Workspace: workspace})
-	if preparationErr == nil {
-		if m.pendingCreations == nil {
-			m.pendingCreations = make(map[string]pendingOperation)
-		}
-		m.pendingCreations[handle.ID()] = pendingOperation{Handle: handle}
-	}
 	return func() tea.Msg {
-		if preparationErr != nil {
-			return sessionCreatedMsg{Err: preparationErr, Gen: gen}
-		}
 		if conn == nil {
-			return sessionCreatedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen, Handle: handle}
+			return sessionCreatedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
 		}
-		session, err := daemon.CreateSessionOperation(context.Background(), conn, handle)
-		return sessionCreatedMsg{Session: session, Err: err, Gen: gen, Handle: handle}
+		request := daemon.CreateSessionRequest{Workspace: workspace}
+		if persona != "" {
+			definition, _, err := daemon.GetPersona(context.Background(), conn, workspace, persona)
+			if err != nil {
+				return sessionCreatedMsg{Err: err, Gen: gen}
+			}
+			prompts := daemon.PersonaPrompts(definition)
+			request.Prompts = &prompts
+			request.AssistantName = &definition.Name
+			if err := daemon.ApplyPersonaDefaults(definition, &request, false); err != nil {
+				return sessionCreatedMsg{Err: err, Gen: gen}
+			}
+		}
+		handle, err := daemon.NewCreation(request)
+		if err != nil {
+			return sessionCreatedMsg{Err: err, Gen: gen}
+		}
+		return sessionCreationPreparedMsg{Conn: conn, Handle: handle, Gen: gen}
 	}
 }
 
@@ -347,10 +351,57 @@ func (m *Workspace) setChatSession(s daemon.Session, prepend bool) tea.Cmd {
 // openSession makes session the chat on screen.
 func (m *Workspace) openSession(s daemon.Session) tea.Cmd {
 	m.ClearNotices()
-	return tea.Batch(m.setChatSession(s, false), m.recordOpenCmd(s.ID))
+	cmd := m.setChatSession(s, false)
+	if c := m.SessionPicker.previews[s.ID]; c != nil && !c.loading && !c.err && c.stamp == stampOf(s) {
+		m.Chat.openingPreview = c.recent
+	}
+	return tea.Batch(cmd, m.recordOpenCmd(s.ID))
 }
 
-func (m *Workspace) newSessionCmd() tea.Cmd {
+func (m *Workspace) newSessionCmd() tea.Cmd { return m.newSessionCmdFor(m.Workspace) }
+
+func (m *Workspace) openSessionPersonaPicker() tea.Cmd {
+	if m.State == AppStatePersonaPicker && m.personaChanging {
+		return nil
+	}
+	m.personaGen++
+	gen, conn, session := m.personaGen, m.Conn, *m.ActiveSession
+	m.personaForSession, m.personaDefaults = true, false
+	m.personaChanging = false
+	m.personaReturnState = AppStateChat
+	m.personaError = ""
+	// Keep the configuration this screen opened on; do not read a newer ETag
+	// behind the user's back before making the change.
+	m.personaSession = session
+	m.personaLoading = true
+	m.PersonaPicker = PickerModel{}
+	m.State = AppStatePersonaPicker
+	return listPersonasCmd(conn, session.Workspace, gen, true)
+}
+
+func (m *Workspace) newSessionCmdFor(workspace string) tea.Cmd {
 	m.SessionGen++
-	return m.createSessionCmd(m.SessionGen, m.Workspace)
+	gen, conn := m.SessionGen, m.Conn
+	if m.State != AppStatePersonaPicker {
+		m.personaReturnState = m.State
+	}
+	m.personaForSession, m.personaChanging = false, false
+	m.personaWorkspace = workspace
+	m.personaLoading = true
+	m.PersonaPicker = PickerModel{}
+	m.State = AppStatePersonaPicker
+	return listPersonasCmd(conn, workspace, gen, false)
+}
+
+func listPersonasCmd(conn *daemon.Connection, workspace string, gen int, forSession bool) tea.Cmd {
+	return func() tea.Msg {
+		if conn == nil {
+			return personasLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen, ForSession: forSession}
+		}
+		personas, err := daemon.ListPersonas(context.Background(), conn, workspace)
+		if unavailable, ok := errors.AsType[*daemon.APIError](err); ok && unavailable.StatusCode == http.StatusNotFound {
+			err = nil
+		}
+		return personasLoadedMsg{Personas: personas, Err: err, Gen: gen, ForSession: forSession}
+	}
 }

@@ -117,7 +117,7 @@ func (t *transcriptState) apply(evt daemon.StreamEvent, agentName string) []Hist
 		if t.pendingCanonical == nil {
 			t.pendingCanonical = NewBoundedHistory(500, 2*1024*1024)
 		}
-		entry := HistoryEntry{ID: evt.EntryID, Seq: evt.Position, Kind: EntryAssistant, Speaker: agentName, Text: evt.Text, ElapsedMs: evt.ElapsedMs}
+		entry := HistoryEntry{ID: evt.EntryID, Seq: evt.Position, Kind: EntryAssistant, Speaker: cmp.Or(evt.Speaker, agentName), Text: evt.Text, ElapsedMs: evt.ElapsedMs}
 		switch evt.Type {
 		case daemon.EventThinking:
 			entry.Kind = EntryThinking
@@ -232,7 +232,7 @@ func (t *transcriptState) apply(evt daemon.StreamEvent, agentName string) []Hist
 		if evt.Timestamp != nil && *evt.Timestamp > 0 {
 			ts = *evt.Timestamp
 		}
-		entries = append(entries, HistoryEntry{Kind: EntryAssistant, ID: evt.EntryID, Seq: evt.Position, Speaker: agentName, Text: evt.Text, Timestamp: ts})
+		entries = append(entries, HistoryEntry{Kind: EntryAssistant, ID: evt.EntryID, Seq: evt.Position, Speaker: cmp.Or(evt.Speaker, agentName), Text: evt.Text, Timestamp: ts})
 		if t.turn == nil {
 			t.turn = newOpenTurn(ts)
 		}

@@ -12,7 +12,6 @@ import albedo_ext_mcp/connection
 import albedo_ext_mcp/dispatch
 import albedo_ext_mcp/endpoint.{type Endpoint}
 import albedo_ext_mcp/loads
-import albedo_ext_mcp/owned
 import albedo_ext_mcp/secrets
 import albedo_ext_mcp/servers
 import albedo_model as types
@@ -20,6 +19,7 @@ import albedo_protect
 import albedo_sdk/capabilities
 import albedo_sdk/extension
 import albedo_sdk/storage
+import albedo_sdk/worker
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -45,7 +45,7 @@ const outcome_unknown =
 
 /// A lazy session's manager. Copies are cheap: only the process handles.
 pub opaque type Lazy {
-  Lazy(manager: owned.Handle, requests: Subject(Request))
+  Lazy(manager: worker.Handle, requests: Subject(Request))
 }
 
 /// The handle behind one `mcp` route: an eagerly prepared bundle, or a lazy
@@ -63,6 +63,7 @@ type Action {
   Servers
   Definitions
   Load(name: String)
+  Resolve(name: String)
   Call(advertised: String, arguments: String)
 }
 
@@ -210,8 +211,9 @@ fn prepare_guarded(
     Nil
   }
   use #(manager, requests) <- result.try(
-    owned.start(
+    worker.spawn_owned(
       owner,
+      5000,
       fn() {
         let requests = process.new_subject()
         Ok(#(State(configured, dict.new(), idle_ms, requests, noted), requests))
@@ -257,17 +259,17 @@ fn discovery_context(eligible: List(#(String, Dynamic))) -> String {
 
 /// Adopts the manager for the calling runtime.
 pub fn adopt(lazy: Lazy) -> Result(Nil, String) {
-  owned.adopt(lazy.manager)
+  worker.adopt_handle(lazy.manager)
 }
 
 /// Stops the manager, which closes every client it started. Idempotent.
 pub fn close(lazy: Lazy) -> Nil {
-  owned.close([lazy.manager])
+  worker.close_all([lazy.manager], endpoint.close_ms + 500)
 }
 
 /// The manager process, for lifecycle tests.
 pub fn manager(lazy: Lazy) -> Pid {
-  owned.pid(lazy.manager)
+  worker.pid(lazy.manager)
 }
 
 /// Configured names, descriptions and state as JSON. Contacts no server.
@@ -290,6 +292,23 @@ pub fn definitions(source: Source) -> String {
   case source {
     Managed(lazy) -> request(lazy, Definitions) |> result.unwrap("[]")
     Eager(bundle) -> bundle.definitions(bundle)
+  }
+}
+
+/// The advertised name `name` means: itself, or the one loaded operation
+/// `server/tool` names.
+pub fn resolve_name(
+  source: Source,
+  name: String,
+) -> Result(String, #(String, String)) {
+  case source {
+    Eager(bundle) -> bundle.resolve_name(bundle, name)
+    Managed(lazy) ->
+      request(lazy, Resolve(name))
+      |> result.replace_error(#(
+        "unknown",
+        "unknown MCP operation; mcp.tools() lists them",
+      ))
   }
 }
 
@@ -337,7 +356,7 @@ fn eager_servers(bundle: Bundle) -> List(String) {
 /// bounded timeouts.
 fn request(lazy: Lazy, action: Action) -> Result(String, String) {
   let reply = process.new_subject()
-  let monitor = process.monitor(owned.pid(lazy.manager))
+  let monitor = process.monitor(worker.pid(lazy.manager))
   process.send(lazy.requests, Request(process.self(), reply, action))
   let answer =
     process.new_selector()
@@ -356,17 +375,17 @@ fn request(lazy: Lazy, action: Action) -> Result(String, String) {
 // The manager.
 
 type Event {
-  Signal(owned.Signal)
+  Signal(worker.Signal)
   Asked(Request)
 }
 
 /// Serializes state transitions, including concurrent loads of the same
 /// server; calls are serialized too, so idle cleanup cannot race a
 /// dispatched operation. Ends with the runtime or a stop.
-fn serve(state: State, lifetime: owned.Lifetime) -> Nil {
+fn serve(state: State, lifetime: worker.Lifetime) -> Nil {
   let state = expire_idle(state)
   let selector =
-    owned.signals(lifetime)
+    worker.signals(lifetime)
     |> process.map_selector(Signal)
     |> process.select_map(state.requests, Asked)
   let event = case idle_wait(state) {
@@ -375,9 +394,9 @@ fn serve(state: State, lifetime: owned.Lifetime) -> Nil {
   }
   case event {
     Error(Nil) -> serve(state, lifetime)
-    Ok(Signal(owned.Ended)) -> close_all(state)
-    Ok(Signal(owned.Adoption(caller, reply))) -> {
-      owned.acknowledge(lifetime, caller, reply)
+    Ok(Signal(worker.Ended)) -> close_all(state)
+    Ok(Signal(worker.Adoption(caller, reply))) -> {
+      worker.acknowledge(lifetime, caller, reply)
       serve(state, lifetime)
     }
     Ok(Asked(Request(owner, reply, action))) ->
@@ -495,6 +514,12 @@ fn execute(
     Servers -> #(Ok(server_list(state)), state)
     Definitions -> #(Ok(catalogue.definitions(operations(state))), state)
     Load(name) -> load_server(name, state, True)
+    Resolve(name) -> #(
+      bundle.compile_definitions(operations(state))
+        |> bundle.resolve_definition_name(name)
+        |> result.replace_error(""),
+      state,
+    )
     Call(advertised, arguments) ->
       case catalogue.find(operations(state), advertised) {
         Error(Nil) -> #(Error("MCP operation is unavailable"), state)

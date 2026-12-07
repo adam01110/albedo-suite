@@ -12,8 +12,10 @@ is reached. The class writes the shared home's list caches and models
 settings, so it is exclusive and removes the caches again.
 """
 
+import hashlib
 import json
 import shutil
+import time
 import unittest
 import urllib.parse
 
@@ -438,13 +440,17 @@ class CodexCachedCatalogTests(unittest.TestCase):
     def test_cache_deduplicates_before_visibility_and_survives_restart(self):
         provider = Provider(lambda _request: text("ok"))
         self.addCleanup(provider.close)
+        # The list is fresh for the selected account's token, so nothing is
+        # fetched; only the lists of accounts still signed in are offered.
+        now = int(time.time() * 1000)
         cache = {
             "clientVersion": "0.157.1",
-            "versionCheckedAt": 123,
+            "versionCheckedAt": now,
             "accounts": {
                 "account-a": {
-                    "fetchedAt": 123,
+                    "fetchedAt": now,
                     "clientVersion": "0.157.1",
+                    "accessHash": hashlib.sha256(b"access-a").hexdigest().upper(),
                     "etag": "fixture-a",
                     "models": [
                         {"slug": "hidden-first", "visible": False},
@@ -452,6 +458,7 @@ class CodexCachedCatalogTests(unittest.TestCase):
                         {
                             "slug": "codex-fixture",
                             "name": "Codex fixture",
+                            "default_effort": "high",
                             "context": 200000,
                             "maxContext": 400000,
                             "input": ["text", "image"],
@@ -468,6 +475,23 @@ class CodexCachedCatalogTests(unittest.TestCase):
         }
 
         def prepare(app):
+            app.store_secrets(
+                "accounts",
+                {
+                    "openai-codex": [
+                        {
+                            "type": "oauth",
+                            "_albedo_account_id": name,
+                            "access": "access-" + name,
+                            "refresh": "refresh-" + name,
+                            "accountId": "account-" + name,
+                            "expires": 9999999999999,
+                            "selected": name == "a",
+                        }
+                        for name in ("a", "b")
+                    ]
+                },
+            )
             (app.home / "codex-models.json").write_text(json.dumps(cache))
             app.write_extensions({"models": {"refreshHours": 0}})
 
@@ -482,6 +506,10 @@ class CodexCachedCatalogTests(unittest.TestCase):
             facts = listed()
             self.assertEqual([item["id"] for item in facts], expected)
             model = facts[1]
+            self.assertEqual(model["default_effort"], "high")
+            self.assertEqual(model["default_effort_source"], "albedo")
+            self.assertEqual(model["label"], "Codex fixture")
+            self.assertIsNone(facts[0]["default_effort"])
             self.assertEqual(model["default_context_tokens"], 200000)
             self.assertEqual(model["max_context_tokens"], 400000)
             self.assertEqual(model["input_modalities"], ["text", "image"])
@@ -491,3 +519,19 @@ class CodexCachedCatalogTests(unittest.TestCase):
             app.restart()
             self.assertEqual([item["id"] for item in listed()], expected)
             self.assertEqual(listed(), facts)
+            # Albedo's default replaces what any account advertises, so a
+            # conflicting account default changes nothing.
+            changed_cache = json.loads((app.home / "codex-models.json").read_text())
+            changed_cache["accounts"]["account-b"]["models"].append(
+                {
+                    "slug": "codex-fixture",
+                    "efforts": ["low", "high"],
+                    "default_effort": "low",
+                }
+            )
+            (app.home / "codex-models.json").write_text(json.dumps(changed_cache))
+            app.restart()
+            conflicting = next(
+                item for item in listed() if item["id"] == "codex-fixture"
+            )
+            self.assertEqual(conflicting["default_effort"], "high")

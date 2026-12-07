@@ -6,7 +6,6 @@ import albedo_protect
 import albedo_sdk/session_info
 
 import albedo/history/conversation
-import albedo/history/image_fit
 import albedo/history/tool_count
 import albedo/history/tool_results
 import albedo/kernel as python
@@ -101,8 +100,6 @@ pub type Loop {
       Option(conversation.ToolIdentity),
       conversation.Follow,
     ) -> Result(#(Int, Option(Int)), String),
-    /// Appends image fit rows ahead of the request that needs them.
-    commit_fits: fn(List(transcript.ImageFit)) -> Result(Int, String),
     record_context: fn(
       String,
       types.Protocol,
@@ -374,6 +371,7 @@ fn restored_usage(
         state.upstream,
         list.reverse(inputs),
         None,
+        None,
       )
       |> result.replace_error(Nil),
     )
@@ -417,6 +415,7 @@ fn restored_usage(
         prompt_text(request_prompt(state)),
         original,
         None,
+        None,
       )
       |> result.replace_error(Nil),
     )
@@ -439,7 +438,6 @@ fn converse(
   inputs: List(transcript.Entry),
   step: Int,
 ) -> Result(Option(String), Failure) {
-  use inputs <- result.try(plain(fit_history(state, inputs)))
   let original_entries = list.reverse(inputs)
   let original = list.map(original_entries, fn(entry) { entry.input })
   use prepared <- result.try(plain(prepare(state, original_entries, False)))
@@ -452,13 +450,27 @@ fn converse(
     Pinned(..) -> Nil
   }
   let state = warn_small(state, prepared.observation)
-  let history_entries = match_entries(original_entries, history)
-  // Before the request, whose history is a part of these entries: it then
-  // finds every view it needs already rendered.
   let #(prefix_original, rendered) =
     request_entries(original_entries, state.upstream.images, state.rendered)
   let state = Loop(..state, rendered:)
-  let request = request(state, request_prompt(state), history_entries)
+  let #(history_entries, inputs_for_request) =
+    projected_history(
+      original_entries,
+      original,
+      history,
+      prefix_original,
+      state.upstream.images,
+      rendered,
+    )
+  let request =
+    rendered_request(
+      state.model,
+      state.effort,
+      state.prepared,
+      state.upstream.images,
+      request_prompt(state),
+      inputs_for_request,
+    )
   state.record_context(
     state.profile,
     state.upstream.protocol,
@@ -812,35 +824,6 @@ fn speechless(turn: types.Turn) -> Bool {
 /// `inputs`, newest first, with the images the provider would refuse swapped
 /// for fitted copies. The fits are committed first, so a history loaded from
 /// the transcript carries the same copies.
-fn fit_history(
-  state: Loop,
-  inputs: List(transcript.Entry),
-) -> Result(List(transcript.Entry), String) {
-  use fits <- result.try(image_fit.needed(
-    state.upstream.images,
-    inputs |> list.reverse |> list.map(fn(entry) { entry.input }),
-  ))
-  case fits {
-    [] -> Ok(inputs)
-    _ -> {
-      use timestamp <- result.try(state.commit_fits(fits))
-      let notes =
-        fits
-        |> list.map(fn(fit) { types.User(fit.note) })
-        |> stamped_entries(Some(timestamp))
-      inputs
-      |> list.map(fn(entry) {
-        transcript.Entry(
-          ..entry,
-          input: list.fold(fits, entry.input, image_fit.apply),
-        )
-      })
-      |> list.append(list.reverse(notes), _)
-      |> Ok
-    }
-  }
-}
-
 /// Force the session's selected strategy without sending an ordinary assistant turn.
 /// The durable transcript remains unchanged; the next request uses the saved projection.
 pub fn compact(
@@ -928,6 +911,7 @@ pub fn summarize_branch(
         None -> compaction.branch_summary_instructions
       },
       None,
+      compaction.BranchSummary,
     ),
   )
   |> result.map(fn(summary) { summary.text })
@@ -1658,6 +1642,10 @@ fn call(
         option.map(restart, turn.restart_pending) |> option.unwrap(False),
         Error(types.Cancelled),
       )
+      // Resolved once per attempt: calibration, this call's own included,
+      // can move the limit before the call is reported or restored, so the
+      // request streamed is the one reported and recorded.
+      let request = extension.as_sent(state.upstream, request)
       let started = requests.now()
       let trace = stream_trace.new(started)
       let streamed =
@@ -1719,6 +1707,8 @@ fn call(
             input_chain,
             stream_trace.streamed(trace),
             reported,
+            request.max_output_tokens,
+            request.options.output_room,
           ),
         )
       let row = case row {
@@ -2179,7 +2169,36 @@ fn request_for(
   rendered: python_view.Rendered,
   history: List(transcript.Entry),
 ) -> types.Request {
-  let #(history, _) = request_entries(history, images, rendered)
+  let #(inputs, _) = request_entries(history, images, rendered)
+  rendered_request(model, effort, kernel, images, prompt, inputs)
+}
+
+fn projected_history(
+  entries: List(transcript.Entry),
+  original: List(types.Input),
+  projected: List(types.Input),
+  original_view: List(types.Input),
+  images: types.ImageLimits,
+  rendered: python_view.Rendered,
+) -> #(List(transcript.Entry), List(types.Input)) {
+  case projected == original {
+    True -> #(entries, original_view)
+    False -> {
+      let matched = match_entries(entries, projected)
+      let #(view, _) = request_entries(matched, images, rendered)
+      #(matched, view)
+    }
+  }
+}
+
+fn rendered_request(
+  model: String,
+  effort: Option(types.Effort),
+  kernel: runtime.Prepared,
+  images: types.ImageLimits,
+  prompt: Prompt,
+  history: List(types.Input),
+) -> types.Request {
   let history = list.append(prompt.opening, history)
   let #(instructions, history) = readable(images, prompt.instructions, history)
   types.Request(
@@ -2262,7 +2281,17 @@ pub fn rebuild(
   upstream: extension.Upstream,
   original: List(transcript.Entry),
 ) -> Result(#(types.Request, requests.Prefix), String) {
-  rebuild_observed(host, kernel, model, effort, pin, upstream, original, None)
+  rebuild_observed(
+    host,
+    kernel,
+    model,
+    effort,
+    pin,
+    upstream,
+    original,
+    None,
+    None,
+  )
   |> result.map(fn(rebuilt) { #(rebuilt.0, rebuilt.1) })
 }
 
@@ -2279,6 +2308,7 @@ pub fn rebuild_observed(
   upstream: extension.Upstream,
   original_entries: List(transcript.Entry),
   reported: Option(Int),
+  history_upper: Option(Int),
 ) -> Result(
   #(types.Request, requests.Prefix, Option(compaction.Observation)),
   String,
@@ -2294,6 +2324,7 @@ pub fn rebuild_observed(
       prompt_text(prompt_for(pin, kernel)),
       original,
       sizing,
+      history_upper,
     )
   }
   use prepared <- result.try(project(None))
@@ -2323,16 +2354,17 @@ pub fn rebuild_observed(
   let prompt = prompt_for(settled(pin, original, history), kernel)
   let #(prefix_original, rendered) =
     request_entries(original_entries, upstream.images, python_view.fresh())
-  let request =
-    request_for(
-      model,
-      effort,
-      kernel,
+  let #(_, view) =
+    projected_history(
+      original_entries,
+      original,
+      history,
+      prefix_original,
       upstream.images,
-      prompt,
       rendered,
-      match_entries(original_entries, history),
     )
+  let request =
+    rendered_request(model, effort, kernel, upstream.images, prompt, view)
   #(
     request,
     request_prefix(request, prefix_original, prepared.observation),
@@ -2400,9 +2432,18 @@ fn summarize(
     previous,
     evicted,
     max_output_tokens,
-    instructions,
+    _,
     replay,
+    _,
   ) = request
+  let compaction.SummaryPrompt(instructions, task) =
+    compaction.summary_prompt(request, state.prepared.compaction_policy)
+  use <- bool.guard(
+    task != None && replay != None,
+    Error(compaction.Failed(
+      "a custom compaction system prompt requires a standalone request with source history",
+    )),
+  )
   let summary_request = case replay {
     Some(current) ->
       replayed(
@@ -2418,6 +2459,7 @@ fn summarize(
         previous,
         match_entries(original_entries, evicted),
         instructions,
+        task,
       )
   }
   let summary_request =
@@ -2537,6 +2579,7 @@ fn separate(
   previous: Option(String),
   evicted: List(transcript.Entry),
   instructions: String,
+  task: Option(String),
 ) -> types.Request {
   let opening = case previous {
     Some(previous) ->
@@ -2556,6 +2599,11 @@ fn separate(
     list.flatten([
       opening,
       kept_evicted,
+      case task {
+        Some(task) ->
+          stamped_entries([types.User(note.wrap("compaction", task))], None)
+        None -> []
+      },
       stamped_entries([types.User(summary_close)], None),
     ])
   let base =

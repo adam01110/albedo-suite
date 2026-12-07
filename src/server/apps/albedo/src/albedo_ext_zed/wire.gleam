@@ -3,8 +3,8 @@ import albedo_gemini/request as gemini
 import albedo_model as types
 import albedo_model/refusal
 import albedo_openai as openai_api
-import albedo_openai/opencode as portable
 import albedo_openai/request as chat
+import albedo_opencode as portable
 import gleam/option.{None}
 import gleam/result
 import gleam/string

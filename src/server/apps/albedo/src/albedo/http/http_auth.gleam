@@ -16,14 +16,11 @@ import albedo_bytes/scalars
 import albedo_json
 import albedo_sdk/auth_accounts
 import albedo_sdk/extension
-import albedo_sdk/extension/grants
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/oauth
 import albedo_sdk/oauth_flows
-import albedo_sdk/store
 import albedo_web/etag
 import gleam/bit_array
-import gleam/bytes_tree
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -31,6 +28,7 @@ import gleam/erlang/process.{type Subject}
 import gleam/http.{Delete, Get, Patch, Put}
 import gleam/http/request
 import gleam/http/response
+import gleam/io
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -57,6 +55,15 @@ pub fn settings(
         use host <- result.try(
           registry.host(registry) |> result.map_error(refusal.failure),
         )
+        // Reading the settings is where a hand edit of extensions.json is
+        // usually checked first; deliveries follow it from here on.
+        case runtime.reconcile_defaults(host) {
+          Ok(Nil) -> Nil
+          Error(reason) ->
+            io.println_error(
+              "extension defaults were not published: " <> reason,
+            )
+        }
         use observed <- result.try(
           settings.observe_group(
             config.home,
@@ -158,30 +165,26 @@ pub fn settings(
         }
         use changed <- result.try({
           case group {
-            // Serialize the writer before taking the settings lock. A delivery
-            // may read the current default while checking its grant on that writer.
+            // Even an unchanged patch republishes the saved selection.
             "extensions" ->
-              store.query(runtime.ledger(host), fn(conn) {
-                patch_group(fn(choices, publish) {
-                  let enabled =
-                    selection.defaults_with(
-                      runtime.installed(host),
-                      runtime.base_defaults(host),
-                      choices,
-                    )
-                  let refused = fn(_) {
-                    #(
+              patch_group(fn(choices, save) {
+                let installed = runtime.installed(host)
+                let built_in = runtime.base_defaults(host)
+                selection.save_then_publish(
+                  runtime.ledger(host),
+                  config.home,
+                  fn() { selection.defaults_with(installed, built_in, choices) },
+                  save,
+                )
+                |> result.map_error(fn(stopped) {
+                  case stopped {
+                    selection.Unpublished(_) -> #(
                       503,
                       "settings_unavailable",
-                      "extension grants could not be updated",
+                      "extension selection saved. Delivery settings are pending.",
                     )
+                    selection.Unsaved(refusal) -> refusal
                   }
-                  use <- store.transaction_with(conn, refused)
-                  use _ <- result.try(
-                    grants.reconcile(conn, list.contains(enabled, _))
-                    |> result.map_error(refused),
-                  )
-                  publish()
                 })
               })
             _ -> patch_group(fn(_, publish) { publish() })
@@ -530,11 +533,7 @@ pub fn login(
           oauth_flows.cancel_identified(config.oauth, config.home, id, logins)
           |> result.map_error(http_api.native_failure),
         )
-        Ok(
-          response.new(204)
-          |> response.set_body(mist.Bytes(bytes_tree.new()))
-          |> response.set_header("cache-control", "no-store"),
-        )
+        Ok(sdk_http_api.no_content())
       }
     }
   }
@@ -615,11 +614,7 @@ pub fn account(
         )
         |> result.map_error(http_api.native_failure),
       )
-      Ok(
-        response.new(204)
-        |> response.set_body(mist.Bytes(bytes_tree.new()))
-        |> response.set_header("cache-control", "no-store"),
-      )
+      Ok(sdk_http_api.no_content())
     }
     _ -> Error(sdk_http_api.invalid("method not allowed"))
   }
@@ -650,7 +645,10 @@ fn resolve_global_capabilities(
   )
   use _ <- result.try(case catalog.revision == revision {
     True -> Ok(Nil)
-    False -> Error("catalog changed; refresh before changing a capability")
+    False ->
+      Error(
+        "The capability catalog changed. Refresh it before changing a capability.",
+      )
   })
   use resolved <- result.try(
     list.try_map(dict.to_list(choices), fn(choice) {
@@ -666,7 +664,8 @@ fn resolve_global_capabilities(
         capability_catalog.Skill -> Ok("skills")
         capability_catalog.Instruction -> Ok("instructions")
         capability_catalog.Mcp -> Ok("mcp")
-        _ -> Error("extension defaults belong to the extensions settings group")
+        _ ->
+          Error("Change extension defaults in the extensions settings group.")
       })
       use _ <- result.try(case choice.1 {
         Some(True) ->

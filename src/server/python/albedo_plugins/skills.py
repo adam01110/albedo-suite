@@ -1,7 +1,7 @@
 from typing import cast
 
-from albedo_api import Host, PythonApi, Record
 import albedo_trace
+from albedo_api import Host, HostError, PythonApi, Record, scoped_host
 
 
 class SkillResources(Record):
@@ -68,7 +68,11 @@ class Skills:
         return SkillPage(page)
 
 
+class SkillsError(HostError):
+    pass
+
+
 def setup(api: PythonApi) -> dict[str, object]:
     global host
-    host = api.host
-    return {"skills": Skills(), "SkillsError": api.HostError}
+    host = scoped_host(api.host, SkillsError)
+    return {"skills": Skills(), "SkillsError": SkillsError}

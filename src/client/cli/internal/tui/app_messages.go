@@ -24,6 +24,12 @@ type sessionCreationRecoveryMsg struct {
 	Gen    int
 }
 
+type sessionCreationPreparedMsg struct {
+	Conn   *daemon.Connection
+	Handle *daemon.OperationHandle
+	Gen    int
+}
+
 type sessionCreatedMsg struct {
 	Handle  *daemon.OperationHandle
 	Err     error

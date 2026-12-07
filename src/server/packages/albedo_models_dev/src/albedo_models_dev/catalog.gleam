@@ -69,6 +69,28 @@ pub fn select_provider(
   attributed(entry, providers, "provider name")
 }
 
+/// The candidates the index holds for `model`: its exact key when present,
+/// else the trailing segment after its last `/`. `add` stores both, so a
+/// query id that carries another provider's prefix (a proxy's
+/// `claude/claude-opus-5-5`) still reaches `claude-opus-5-5`; an exact key
+/// always wins.
+pub fn candidates_for(
+  index: Dict(String, List(Candidate)),
+  model: String,
+) -> List(Candidate) {
+  case dict.get(index, model) {
+    Ok(found) -> found
+    Error(_) ->
+      case string.split(model, "/") {
+        [_] -> []
+        parts -> {
+          let assert Ok(alias) = list.last(parts)
+          dict.get(index, alias) |> result.unwrap([])
+        }
+      }
+  }
+}
+
 fn attributed(
   entry: Candidate,
   providers: Dict(String, Provider),

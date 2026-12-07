@@ -115,7 +115,7 @@ func TestToolImagesInlineFoldWidthAndCopy(t *testing.T) {
 		if m.Renderer.Open[entryKey(traced)] || len(m.frameLines) != before {
 			t.Fatal("card fold did not restore original block")
 		}
-		copied := SelectedText(m.frameLines, Selection{Anchor: Point{Row: 0, Col: 0}, Head: Point{Row: len(m.frameLines) - 1, Col: 90}, Gutter: railWidth})
+		copied := SelectedText(m.frameLines, Selection{Anchor: Point{Row: 0, Col: 0}, Head: Point{Row: len(m.frameLines) - 1, Col: 90}, Gutter: m.Renderer.railWidth()})
 		if strings.ContainsRune(copied, kitty.Placeholder) || strings.Contains(copied, "click to expand") {
 			t.Fatalf("graphics leaked into text copy: %s", copied)
 		}

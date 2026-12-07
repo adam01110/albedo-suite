@@ -56,7 +56,8 @@ fn projection() -> Nil {
     == [#("a", "weekly"), #("b", "5h")]
   let assert Ok(history) = quota.history(db, quota.Everything, 0, 20)
   assert list.length(history) == 5
-  store.close(db)
+  let _ = store.close(db)
+  Nil
 }
 
 // ---- the Zed account reading -------------------------------------------
@@ -257,7 +258,8 @@ fn zed_poller() -> Nil {
   assert sample.resets_at == None
   assert sample.error == None
   stop(started.pid)
-  store.close(db)
+  let _ = store.close(db)
+  Nil
 }
 
 fn scheduling() -> Nil {

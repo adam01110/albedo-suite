@@ -101,7 +101,7 @@ func (m *ChatModel) loadToolImage() tea.Cmd {
 	var cleanup strings.Builder
 	changed := false
 	for ref, preview := range m.Renderer.ToolImages {
-		if _, keep := wanted[ref]; (!keep || preview.width != max(1, m.Renderer.BodyWidth-railWidth)) && !preview.pending {
+		if _, keep := wanted[ref]; (!keep || preview.width != m.Renderer.textWidth()) && !preview.pending {
 			cleanup.WriteString(deleteToolPreview(preview, terminalGraphics()))
 			delete(m.Renderer.ToolImages, ref)
 			changed = true
@@ -123,7 +123,7 @@ func (m *ChatModel) loadToolImage() tea.Cmd {
 			if _, exists := m.Renderer.ToolImages[ref]; exists {
 				continue
 			}
-			width := max(1, m.Renderer.BodyWidth-railWidth)
+			width := m.Renderer.textWidth()
 			m.Renderer.ToolImages[ref] = toolImagePreview{pending: true, width: width}
 			client, ctx, sid, gen, attachment := m.client, m.streamCtx, m.SessionID, m.Generation, wanted[ref]
 			fetch = func() tea.Msg {

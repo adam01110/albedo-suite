@@ -101,8 +101,8 @@ func accountByID(t *testing.T, m LoginModel, id string) daemon.Account {
 func TestAccountAvailabilityTogglesOneAccountOnly(t *testing.T) {
 	m, patches, settings := accountToggleDaemon(t)
 	focusLoginRow(&m, "acct:me")
-	if !slices.Contains(m.accountsHints(140), chrome.Hint{Key: "ctrl+t", Does: "disable"}) {
-		t.Fatalf("an enabled account offers no disable: %v", m.accountsHints(140))
+	if !slices.Contains(m.accountsHints(), chrome.Hint{Key: "ctrl+t", Does: "disable"}) {
+		t.Fatalf("an enabled account offers no disable: %v", m.accountsHints())
 	}
 	m, cmd := pressCtrl(m, 't')
 	if m.Step != StepSaving || cmd == nil {
@@ -140,8 +140,8 @@ func TestAccountAvailabilityTogglesOneAccountOnly(t *testing.T) {
 	}
 
 	// ctrl+t again enables it.
-	if !slices.Contains(m.accountsHints(140), chrome.Hint{Key: "ctrl+t", Does: "enable"}) {
-		t.Fatalf("a disabled account offers no enable: %v", m.accountsHints(140))
+	if !slices.Contains(m.accountsHints(), chrome.Hint{Key: "ctrl+t", Does: "enable"}) {
+		t.Fatalf("a disabled account offers no enable: %v", m.accountsHints())
 	}
 	m, cmd = pressCtrl(m, 't')
 	m = settleLogin(m, cmd)
@@ -160,7 +160,7 @@ func TestAccountAvailabilityRefusesEnvironmentAndToolAccounts(t *testing.T) {
 	m.buildChoosePicker()
 	for _, id := range []string{"env", "colab-1"} {
 		focusLoginRow(&m, "acct:"+id)
-		if slices.ContainsFunc(m.accountsHints(140), func(h chrome.Hint) bool { return h.Key == "ctrl+t" }) {
+		if slices.ContainsFunc(m.accountsHints(), func(h chrome.Hint) bool { return h.Key == "ctrl+t" }) {
 			t.Fatalf("%s offers ctrl+t", id)
 		}
 		next, cmd := pressCtrl(m, 't')

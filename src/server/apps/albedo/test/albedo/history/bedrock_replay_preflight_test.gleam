@@ -160,6 +160,8 @@ fn state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
       None,
       False,
       None,
+      None,
+      None,
     )
   let ledger = runtime.ledger(host)
   let assert Ok(_) = conversation.create(ledger, info)

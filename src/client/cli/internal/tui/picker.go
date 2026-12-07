@@ -16,6 +16,8 @@ type PickerItem struct {
 	ID     string
 	Label  string
 	Detail string
+	// Search is more text the row matches, beyond its label, detail and id.
+	Search []string
 	// Note is what a detail pane says about the item, where a list has one.
 	Note string
 }
@@ -27,6 +29,8 @@ type PickerSelectMsg struct {
 type PickerCancelMsg struct{}
 
 type PickerModel struct {
+	// Text is the part of the search that matches items; all of it when nil.
+	Text        func(search string) string
 	Title       string
 	Items       []PickerItem
 	Filtered    []PickerItem
@@ -35,8 +39,6 @@ type PickerModel struct {
 	Width       int
 	Height      int
 	WithSearch  bool
-	// Text is the part of the search that matches items; all of it when nil.
-	Text func(search string) string
 }
 
 func NewPickerModel(title string, items []PickerItem, withSearch bool, initialSelection string) PickerModel {
@@ -76,8 +78,8 @@ func (m *PickerModel) SetSize(width, height int) {
 	m.SearchInput.SetWidth(max(1, width-8))
 }
 
-// applyFilter keeps the items whose label, detail and id match every word
-// of the search under matchFields, in the order they were listed.
+// applyFilter keeps the items whose label, detail, id and search fields
+// match every word of the search, in the order they were listed.
 func (m *PickerModel) applyFilter() {
 	item, ok := m.Highlighted()
 	old := ""
@@ -91,7 +93,7 @@ func (m *PickerModel) applyFilter() {
 	words := pickersearch.Words(search)
 	m.Filtered = nil
 	for _, item := range m.Items {
-		if _, _, matched := pickersearch.Match(words, item.Label, item.Detail, item.Note, item.ID); matched {
+		if _, _, matched := pickersearch.Match(words, append([]string{item.Label, item.Detail, item.Note, item.ID}, item.Search...)...); matched {
 			m.Filtered = append(m.Filtered, item)
 		}
 	}
@@ -186,6 +188,10 @@ func (m PickerModel) Update(msg tea.Msg) (PickerModel, tea.Cmd) {
 }
 
 func (m PickerModel) View() string {
+	return m.ViewWithFooter(chrome.FooterLine)
+}
+
+func (m PickerModel) ViewWithFooter(render chrome.FooterRenderer) string {
 	var b strings.Builder
 	if m.Title != "" {
 		b.WriteString(m.Title)
@@ -202,6 +208,10 @@ func (m PickerModel) View() string {
 		b.WriteString(m.SearchInput.View())
 	}
 	b.WriteByte('\n')
-	b.WriteString(chrome.KeyHints(chrome.Hint{Key: "↑↓", Does: "select"}, chrome.Hint{Key: "enter", Does: "choose"}, chrome.Hint{Key: "esc", Does: "cancel"}))
+	b.WriteString(m.Keys(m.Width, render))
 	return b.String()
+}
+
+func (m PickerModel) Keys(width int, render chrome.FooterRenderer) string {
+	return render(width, []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "choose"}, {Key: "esc", Does: "cancel"}}, "", false)
 }

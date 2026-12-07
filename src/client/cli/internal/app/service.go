@@ -122,7 +122,7 @@ func (s *Service) RootSessions(ctx context.Context) ([]daemon.Session, error) {
 
 // resolveSessionID addresses full IDs directly and expands prefixes against roots.
 func resolveSessionID(id string, sessions []daemon.Session) (string, error) {
-	if fullSessionID.MatchString(id) {
+	if IsFullSessionID(id) {
 		return id, nil
 	}
 	selectedIndex, matchCount := -1, 0
@@ -173,12 +173,15 @@ func activityAt(session daemon.Session) int64 {
 // The UUIDv7 shape in the daemon's operation validator and OpenAPI schema.
 var fullSessionID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
+// IsFullSessionID reports whether resume can address the session without a prefix lookup.
+func IsFullSessionID(id string) bool { return fullSessionID.MatchString(id) }
+
 func noSessionMatch(id string) error {
 	return fmt.Errorf("no session matches %q; run albedo sessions to see the available sessions", id)
 }
 
 func sessionLookupError(id string, err error) error {
-	if problem, ok := errors.AsType[*daemon.APIError](err); ok && problem.StatusCode == http.StatusNotFound && fullSessionID.MatchString(id) {
+	if problem, ok := errors.AsType[*daemon.APIError](err); ok && problem.StatusCode == http.StatusNotFound && IsFullSessionID(id) {
 		return noSessionMatch(id)
 	}
 	return err
@@ -187,7 +190,7 @@ func sessionLookupError(id string, err error) error {
 // resolveSession validates full IDs directly and lists roots only for prefixes.
 func resolveSession(ctx context.Context, conn *daemon.Connection, id string) (string, error) {
 	var sessions []daemon.Session
-	if !fullSessionID.MatchString(id) {
+	if !IsFullSessionID(id) {
 		var err error
 		sessions, err = daemon.ListSessions(ctx, conn)
 		if err != nil {
@@ -198,7 +201,7 @@ func resolveSession(ctx context.Context, conn *daemon.Connection, id string) (st
 	if err != nil {
 		return "", err
 	}
-	if fullSessionID.MatchString(id) {
+	if IsFullSessionID(id) {
 		configuration, err := daemon.GetSessionConfiguration(ctx, conn, resolved)
 		return configuration.Value.ID, sessionLookupError(id, err)
 	}

@@ -82,7 +82,7 @@ fn list_models(
 
 /// Lists are kept per endpoint; no endpoint means the default one.
 fn list_key(endpoint: Option(String)) -> String {
-  string.remove_suffix(option.unwrap(endpoint, default_base_url), "/")
+  model_catalog.root(option.unwrap(endpoint, default_base_url))
 }
 
 fn models(

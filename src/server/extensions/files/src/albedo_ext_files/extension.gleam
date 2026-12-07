@@ -18,7 +18,7 @@ pub fn extension() -> extension.Extension {
     "files",
     "Read, search, and exactly edit workspace files and read uploaded images from Python.",
     [],
-    [extension.ToolPlugin(instructions, [], ["files"], [#("files", route)])],
+    [extension.ToolPlugin(instructions, [], ["files"], [], [#("files", route)])],
     extension.no_initialise,
     tables: [],
     uses: [],
@@ -57,6 +57,7 @@ fn image(
       use #(position, index, before) <- result.try(
         rpc.args(
           args,
+          ["entry", "index", "before"],
           {
             use position <- decode.optional_field(
               "entry",
@@ -116,16 +117,18 @@ fn search(
   default_target: Option(String),
   args: Dynamic,
 ) -> Result(json.Json, String) {
-  use target <- result.try(rpc.args(
-    args,
-    decode.optional_field(
-      "_fff_target",
-      default_target,
-      decode.optional(decode.string),
-      decode.success,
-    ),
-    "invalid FFF host",
-  ))
+  use target <- result.try(
+    decode.run(
+      args,
+      decode.optional_field(
+        "_fff_target",
+        default_target,
+        decode.optional(decode.string),
+        decode.success,
+      ),
+    )
+    |> result.replace_error("invalid FFF host"),
+  )
   let connection = case target {
     None -> Ok(#("local", [], None))
     Some(target) -> {

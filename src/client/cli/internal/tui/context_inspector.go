@@ -243,7 +243,7 @@ func NewContextInspectorModel(conn *daemon.Connection, sessionID string) Context
 		Conn:       conn,
 		SessionID:  sessionID,
 		pageStatus: newPageStatus(true),
-		listView:   newListView("Search sections"),
+		listView:   newListView("find a section"),
 	}
 }
 
@@ -519,11 +519,14 @@ func (m ContextInspectorModel) list(width, height int) []string {
 	}
 	lv := m.listView
 	lv.Empty = m.emptyText()
+	if lv.pick != nil {
+		lv.pick.Offset = len(head)
+	}
 	return append(head, lv.list(width, max(1, full-len(head)))...)
 }
 
-func (m ContextInspectorModel) footer(width int) string {
-	hints := []chrome.Hint{{Key: "↑↓", Does: "move"}, {Key: "enter", Does: "inspect"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
+func (m ContextInspectorModel) footer(render chrome.FooterRenderer, width int) string {
+	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "inspect"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
 	var status string
 	urgent := true
 	switch {
@@ -534,12 +537,12 @@ func (m ContextInspectorModel) footer(width int) string {
 	case m.Snapshot != nil:
 		status, urgent = chrome.DefaultStyles.Faint.Render(counted(len(m.Snapshot.Sections), "section")), false
 	}
-	return chrome.FooterLine(width, hints, status, urgent)
+	return render(width, hints, status, urgent)
 }
 
 // readerFooter is the footer while a section's content is open.
-func readerFooter(width int) string {
-	return chrome.FooterLine(width, []chrome.Hint{{Key: "↑↓", Does: "scroll"}, {Key: "pgup/pgdn", Does: "jump"}, {Key: "home/end", Does: "ends"}, {Key: "r", Does: "raw/formatted"}, {Key: "esc", Does: "sections"}}, "", false)
+func readerFooter(render chrome.FooterRenderer, width int) string {
+	return render(width, []chrome.Hint{{Key: chrome.VerticalKeys, Does: "scroll"}, {Key: chrome.PageKeys, Does: "jump"}, {Key: "home", Label: "home/end", Does: "ends"}, {Key: "r", Does: "raw/formatted"}, {Key: "esc", Does: "back"}}, "", false)
 }
 
 func (m ContextInspectorModel) Update(msg tea.Msg) (ContextInspectorModel, tea.Cmd) {
@@ -656,22 +659,34 @@ func contextCount(n int, unit string) string {
 }
 
 // reader is the section's content as a list with no filter and no pane.
-func (m ContextInspectorModel) reader() terminalui.Page {
+func (m ContextInspectorModel) reader(render chrome.FooterRenderer) terminalui.Page {
 	title := chrome.Brand("albedo") + " " + chrome.DefaultStyles.Muted.Render("/context")
 	return terminalui.Page{
 		Title:  title,
 		Meta:   chrome.DefaultStyles.Faint.Render(m.Detail.Section.Label),
 		List:   m.Detail.list,
-		Footer: readerFooter(max(1, m.Width)),
+		Footer: readerFooter(render, max(1, m.Width)),
 	}
 }
 
 func (m ContextInspectorModel) Page() terminalui.Page {
+	return m.PageWithFooter(chrome.FooterLine)
+}
+
+func (m ContextInspectorModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	if m.Detail != nil {
-		return m.reader()
+		return m.reader(render)
 	}
 	title := chrome.Brand("albedo") + " " + chrome.DefaultStyles.Muted.Render("/context")
-	f := m.frame(title, chrome.DefaultStyles.Faint.Render("prepared request"), m.footer(max(1, m.Width)))
+	f := m.frame(title, chrome.DefaultStyles.Faint.Render("prepared request"), m.footer(render, max(1, m.Width)))
+	m.pick = f.Pick
 	f.List = m.list
 	return f
+}
+
+func (m ContextInspectorModel) Keys(width int, render chrome.FooterRenderer) string {
+	if m.Detail != nil {
+		return readerFooter(render, width)
+	}
+	return m.footer(render, width)
 }

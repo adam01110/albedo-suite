@@ -35,6 +35,7 @@ pub fn extension() -> extension.Extension {
         [],
         ["memory"],
         [],
+        [],
       ),
       // A session in a workspace whose link group grew hears what its next
       // snapshot will hold for the workspaces that joined.
@@ -80,38 +81,58 @@ fn handle(
       let text = fn(field) {
         rpc.args(
           args,
+          [field],
           decode.field(field, decode.string, decode.success),
           "expected " <> field,
         )
       }
       case method {
-        "memory.read" -> read(own) |> result.map(json.string)
+        "memory.read" -> {
+          use _ <- result.try(rpc.fields(
+            args,
+            [],
+            "memory.read takes no arguments",
+          ))
+          read(own) |> result.map(json.string)
+        }
         "memory.save" -> text("text") |> result.try(save(own, _)) |> path
         "memory.append" -> text("text") |> result.try(append(own, _)) |> path
         "memory.journal" -> {
-          use date <- result.try(text("date"))
-          use entry <- result.try(text("text"))
+          let decoder = {
+            use date <- decode.field("date", decode.string)
+            use text <- decode.field("text", decode.string)
+            decode.success(#(date, text))
+          }
+          use #(date, entry) <- result.try(rpc.args(
+            args,
+            ["date", "text"],
+            decoder,
+            "expected date and text",
+          ))
           journal(own, date, entry) |> path
         }
         "memory.documents" -> {
-          let #(found, truncated) = documents(group)
-          Ok(
-            json.object([
-              #(
-                "documents",
-                json.array(found, fn(document) {
-                  let #(workspace, relative, content) = document
-                  json.object([
-                    #("workspace", json.string(workspace)),
-                    #("path", json.string(relative)),
-                    #("text", json.string(content)),
-                  ])
-                }),
-              ),
-              #("truncated", json.bool(truncated)),
-              #("own", json.string(own)),
-            ]),
-          )
+          use _ <- result.try(rpc.fields(
+            args,
+            [],
+            "memory.documents takes no arguments",
+          ))
+          use #(found, truncated) <- result.map(documents(group))
+          json.object([
+            #(
+              "documents",
+              json.array(found, fn(document) {
+                let #(workspace, relative, content) = document
+                json.object([
+                  #("workspace", json.string(workspace)),
+                  #("path", json.string(relative)),
+                  #("text", json.string(content)),
+                ])
+              }),
+            ),
+            #("truncated", json.bool(truncated)),
+            #("own", json.string(own)),
+          ])
         }
         _ -> Error("unknown memory operation")
       }
@@ -148,7 +169,9 @@ fn journal(
   files.journal(workspace, date, text)
 }
 
-fn documents(group: List(String)) -> #(List(#(String, String, String)), Bool) {
+fn documents(
+  group: List(String),
+) -> Result(#(List(#(String, String, String)), Bool), String) {
   files.documents(group)
 }
 
@@ -189,6 +212,8 @@ fn transfer_adapter() -> transfer.Adapter {
   )
 }
 
+const max_staged_file = 1_048_576
+
 /// Imports the staged files as the origin workspace's snapshot. A retry of
 /// the same transfer skips what an earlier attempt committed.
 fn install(
@@ -203,9 +228,13 @@ fn install(
         name -> Error("not a memory file: " <> name)
       })
       use bytes <- result.try(
-        albedo_file.read(file.path)
+        albedo_file.read_prefix(file.path, max_staged_file + 1)
         |> result.replace_error("cannot read staged " <> file.name),
       )
+      use _ <- result.try(case bit_array.byte_size(bytes) > max_staged_file {
+        True -> Error("staged " <> file.name <> " exceeds 1 MiB")
+        False -> Ok(Nil)
+      })
       bit_array.to_string(bytes)
       |> result.map(fn(text) { #(relative, text) })
       |> result.replace_error("staged " <> file.name <> " is not UTF-8")

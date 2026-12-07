@@ -103,7 +103,7 @@ func NewPageViewModel(conn *daemon.Connection, sessionID, command string) PageVi
 		Command:    command,
 		TextInput:  chrome.NewField(),
 		pageStatus: newPageStatus(false),
-		listView:   newListView("Search " + strings.TrimPrefix(command, "/")),
+		listView:   newListView("find " + strings.TrimPrefix(command, "/")),
 		Busy:       true,
 	}
 }

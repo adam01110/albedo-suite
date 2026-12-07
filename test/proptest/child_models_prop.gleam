@@ -18,6 +18,7 @@ import albedo/storage/core_store
 import albedo_model
 import albedo_sdk/extension
 import albedo_sdk/key_environment
+import albedo_sdk/peers
 import albedo_sdk/profiles as configuration
 import albedo_sdk/session_info
 import albedo_sdk/store
@@ -346,8 +347,10 @@ fn bench() -> Bench {
       quarantined: [],
       followers: [],
       schedules: [],
+      cleaners: [],
       keys: key_environment.empty(),
       preload: [],
+      peers: peers.empty(),
     )
   Bench(
     table,
@@ -373,6 +376,8 @@ fn info(c: Case, model: String) -> conversation.Info {
     effort: None,
     fast: False,
     cyber_access: None,
+    prompts: None,
+    assistant_name: None,
   )
 }
 

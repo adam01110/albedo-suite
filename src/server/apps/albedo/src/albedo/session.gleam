@@ -25,6 +25,7 @@ import albedo/history/history
 import albedo/http/http_history
 import albedo/kernel as python
 import albedo/kernel/link
+import albedo/kernel/restart_log
 import albedo/kernel/state_file
 import albedo/model_loop/loop
 import albedo/observation/active_output
@@ -239,14 +240,8 @@ pub type Report {
   )
 }
 
-pub type ModelSelection {
-  ModelSelection(
-    provider: String,
-    model: String,
-    protocol: types.Protocol,
-    effort: Option(String),
-  )
-}
+pub type ModelSelection =
+  command.ModelSelection
 
 /// Why waiting inputs could not start a turn.
 pub type SubmissionError {
@@ -441,12 +436,6 @@ pub type Message {
     Subject(Result(#(Int, Option(Int)), String)),
     Subject(Nil),
   )
-  CommitFits(
-    String,
-    List(transcript.ImageFit),
-    Subject(Result(Int, String)),
-    Subject(Nil),
-  )
   /// The worker's stream broke for this reason after it showed output, and
   /// the turn goes on from that output.
   Salvage(
@@ -499,14 +488,16 @@ pub type Message {
   Idle(Subject(Report))
   /// An automatic release keeps a kernel whose save missed names; the sweep
   /// sends a lossy one while the kernel budget is pressed, as closing an
-  /// agent always does.
-  Release(Subject(Bool), automatic: Bool)
+  /// agent always does. `budget` says the kernel budget asked for it, rather
+  /// than the session's own rest timer.
+  Release(Subject(Bool), automatic: Bool, budget: Bool)
   ReleaseResting
   Released(
     runtime.Session,
     Result(python.Saved, String),
     Option(Subject(Bool)),
     automatic: Bool,
+    budget: Bool,
   )
   Deleted(Result(Nil, String), Subject(Result(Nil, String)))
   CloseAgent(Subject(Result(Nil, String)))
@@ -573,6 +564,7 @@ pub type Message {
   AdmitOperation(
     operations.Request,
     Submission,
+    Option(String),
     Subject(Result(operations.Receipt, Refusal)),
     Subject(Admission),
   )
@@ -1737,6 +1729,15 @@ fn restart_now(
   let jobs =
     option.map(observed, fn(observed) { observed.running_jobs })
     |> option.unwrap([])
+  // `/kernel restart`: the line names the kernel that goes, with no
+  // replacement yet; the next boot is the session's own open.
+  restart_log.log(restart_log.describe(
+    state.info.id,
+    option.then(old, kernel_instance),
+    None,
+    restart_log.User,
+    None,
+  ))
   let _ = option.map(old, session_namespace.forget)
   discard_state(state.home, state.info.id)
   let #(state, cells) = session_namespace.restarted(state, jobs, by)
@@ -2125,9 +2126,20 @@ fn handle(
       }
     }
     ChangeConfiguration(expected, patch, attachment, reply) -> {
+      let prompt_update_busy =
+        { patch.prompts != None || patch.assistant_name != None }
+        && {
+          busy(state)
+          || uses_kernel_transition(state)
+          || state.booting != None
+          || state.finishing
+          || state.admitting > 0
+        }
       // Recheck ownership in the actor: the lease can expire after HTTP validation.
       case option.map(attachment, acp_attachments.holds(state.info.id, _)) {
         Some(False) -> answer(state, reply, Error(refusal.AttachmentLost))
+        _ if prompt_update_busy ->
+          answer(state, reply, Error(refusal.Busy("session_busy")))
         _ -> {
           let was_halted = session_state.halted_for_safety(state)
           let #(state, changed) =
@@ -2207,7 +2219,7 @@ fn handle(
         True ->
           case restable(state, id, token), state.kernel {
             True, Some(kernel) ->
-              actor.continue(release_kernel(state, kernel, None, True))
+              actor.continue(release_kernel(state, kernel, None, True, False))
             // Work still running or a transition: look again.
             _, _ -> {
               rest_later(state.self, id, token)
@@ -2227,7 +2239,7 @@ fn handle(
           let _ = albedo_clock.send_after(state.self, 1000, IdleKernel(token))
           actor.continue(state)
         }
-        True, False -> begin_release(state, None, True)
+        True, False -> begin_release(state, None, True, False)
       }
     WorkspaceReady(token, purpose, result) ->
       actor.continue(workspace_ready(state, token, purpose, result))
@@ -2245,14 +2257,21 @@ fn handle(
           )
         _ -> actor.continue(state)
       }
-    AdmitOperation(operation, submission, committed, reply) ->
-      admit_operation(state, operation, submission, committed, reply)
+    AdmitOperation(operation, submission, observed_answer, committed, reply) ->
+      admit_operation(
+        state,
+        operation,
+        submission,
+        observed_answer,
+        committed,
+        reply,
+      )
     AdmitACP(operation, submission, digest, committed, reply) ->
       case acp_attachments.holds(state.info.id, digest), editor_ready(state) {
         False, _ -> answer(state, reply, Decided(Error(refusal.AttachmentLost)))
         True, Error(reason) -> answer(state, reply, Decided(Error(reason)))
         True, Ok(_) ->
-          admit_operation(state, operation, submission, committed, reply)
+          admit_operation(state, operation, submission, None, committed, reply)
       }
     AdmissionCommitted(submission, result, committed) ->
       admission_committed(state, submission, result, committed)
@@ -3064,45 +3083,6 @@ fn handle(
         }
       }
     }
-    CommitFits(id, fits, answer, ack) -> {
-      process.send(ack, Nil)
-      case turn.owner(state.activity, id) {
-        Some(_) -> {
-          let #(ledger, session, provider) = #(
-            runtime.ledger(state.host),
-            state.info.id,
-            state.info.provider,
-          )
-          session_state.write_then(
-            state,
-            with_boundary(state, fn() {
-              conversation.commit_fits(ledger, session, fits, provider)
-            }),
-            fn(state, written) {
-              process.send(
-                answer,
-                result.map(written, fn(outcome) { outcome.0 }),
-              )
-              case written {
-                Ok(#(timestamp, boundary)) ->
-                  session_history.remember_fits(
-                    state,
-                    fits,
-                    timestamp,
-                    boundary,
-                  )
-                Error(_) -> state
-              }
-            },
-          )
-          |> actor.continue
-        }
-        None -> {
-          process.send(answer, Error("stale run"))
-          actor.continue(state)
-        }
-      }
-    }
     Landed(continue) -> {
       let state =
         continue(session_state.State(..state, writing: state.writing - 1))
@@ -3409,9 +3389,10 @@ fn handle(
         }
         _, _ -> answer(state, reply, False)
       }
-    Release(reply, automatic) -> begin_release(state, Some(reply), automatic)
-    ReleaseResting -> begin_release(state, None, True)
-    Released(kernel, saved, reply, automatic) -> {
+    Release(reply, automatic, budget) ->
+      begin_release(state, Some(reply), automatic, budget)
+    ReleaseResting -> begin_release(state, None, True, False)
+    Released(kernel, saved, reply, automatic, budget) -> {
       let parked = option.unwrap(state.releasing, [])
       case session_namespace.may_release(saved, automatic:) {
         False -> {
@@ -3424,6 +3405,7 @@ fn handle(
         }
         True -> {
           session_namespace.log_release(state.info.id, kernel, automatic)
+          kernel_stop_line(state, kernel, budget)
           session_namespace.forget(kernel)
           // Reset and any subsequent Open are sent by this actor, in that order.
           runtime.reset_session_async(state.host, state.info.id)
@@ -3557,6 +3539,8 @@ fn handle(
         }
         None -> Nil
       }
+      // The runtime's delete stops the kernel and writes its line; the
+      // session only reports the outcome.
       let #(host, id, self) = #(state.host, state.info.id, state.self)
       let _ =
         process.spawn_unlinked(fn() {
@@ -3593,6 +3577,7 @@ fn handle(
           let _ = active_output.flush_text(state.active_output)
           interrupt_kernel(state)
           kill(run.pid)
+          stop_line(state, restart_log.User)
           forget(state)
         }
         None -> close_idle(state)
@@ -3913,6 +3898,8 @@ fn finish_idle_work(
           {
             Some(False) -> answer(state, reply, False)
             _ -> {
+              // Unloading drops an idle kernel too, as a rest release would.
+              stop_line(state, restart_log.Idle)
               forget(state)
               process.send(reply, True)
               actor.stop()
@@ -3999,7 +3986,24 @@ fn occupied(state: State) -> Bool {
 /// the other moment they are worth saving.
 fn close_idle(state: State) -> Nil {
   let _ = save_on_close(state)
+  stop_line(state, restart_log.User)
   forget(state)
+}
+
+/// One restart-log line for the kernel this session is about to drop, when it
+/// holds one.
+fn stop_line(state: State, cause: restart_log.Cause) -> Nil {
+  case state.kernel {
+    Some(kernel) ->
+      restart_log.log(restart_log.describe(
+        state.info.id,
+        kernel_instance(kernel),
+        None,
+        cause,
+        None,
+      ))
+    None -> Nil
+  }
 }
 
 /// The save of the kernel's variables before the session stops, if it has one.
@@ -4063,73 +4067,86 @@ fn command_op(
   home: String,
   id: String,
   op: command.StateOp,
-) -> Result(json.Json, command.StateError) {
+) -> Result(command.StateResult, command.StateError) {
   case op {
     command.ModelGet ->
-      Ok(selection_json(actor.call(session, 5000, ReadSelection)))
+      Ok(command.SelectedModel(actor.call(session, 5000, ReadSelection)))
     command.ModelSelect(model, provider, effort) ->
       actor.call(session, 5000, ChangeModel(model, provider, effort, _))
-      |> result.map(selection_json)
+      |> result.map(command.SelectedModel)
       |> result.map_error(command.Other)
     command.EffortGet ->
       actor.call(session, 5000, ReadEffort)
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.EffortSelect(level) ->
       actor.call(session, 5000, ChangeEffort(level, _))
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.ExtensionChanged(url) -> {
       actor.call(session, 5000, ExtensionChanged(url, _))
-      Ok(json.null())
+      Ok(command.JsonState(json.null()))
     }
     command.NameGet ->
       actor.call(session, 5000, ReadName)
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.NameSelect(name) ->
       actor.call(session, 5000, ChangeName(name, _))
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.NameSuggest(name) ->
       actor.call(session, 5000, SuggestName(name, _))
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.CompactAtGet ->
       read_compact_at(session)
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.CompactAtSet(tokens) ->
       actor.call(session, 5000, ChangeCompactAt(tokens, _))
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
-    command.ContextSummary -> Ok(context(session))
+    command.ContextSummary -> Ok(command.JsonState(context(session)))
     // Switching strategy reloads the session's extensions first.
     command.Compact(strategy) ->
       compact_session(session, strategy)
       |> result.map_error(refusal.explain)
       |> result.map(fn(report) {
-        json.object([
-          #("state", json.string(report.state)),
-          #("strategy", json.nullable(report.effective_strategy, json.string)),
-          #(
-            "message",
-            json.string(case report.failure {
-              Some(reason) -> reason
-              None -> "Compaction " <> report.state
-            }),
-          ),
-        ])
+        command.JsonState(
+          json.object([
+            #("state", json.string(report.state)),
+            #("strategy", json.nullable(report.effective_strategy, json.string)),
+            #(
+              "message",
+              json.string(case report.failure {
+                Some(reason) -> reason
+                None -> "Compaction " <> report.state
+              }),
+            ),
+          ]),
+        )
       })
       |> result.map_error(command.Other)
     command.Shake(selectors) ->
-      shake(session, selectors) |> result.map_error(command.Other)
+      shake(session, selectors)
+      |> result.map(command.JsonState)
+      |> result.map_error(command.Other)
     command.Refresh ->
       reload(session)
       |> result.map(fn(reloaded) {
-        json.object([
-          #("reloaded", json.string("session")),
-          #("warnings", json.array(reloaded.warnings, json.string)),
-        ])
+        command.JsonState(
+          json.object([
+            #("reloaded", json.string("session")),
+            #("warnings", json.array(reloaded.warnings, json.string)),
+          ]),
+        )
       })
       |> result.map_error(command.Other)
     // Catalog fetches read no session state, so they stay off the actor.
     command.ReloadCatalogs ->
       runtime.reload_catalogs(host, id)
-      |> result.map(catalogs_json)
+      |> result.map(command.CatalogsReloaded)
       |> result.map_error(command.Other)
     command.Accounts ->
       auth_accounts.account_overview(
@@ -4137,9 +4154,11 @@ fn command_op(
         runtime.logins(host),
         runtime.key_environment(host),
       )
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.ContextPage(section, page) ->
       context_page(session, section, page)
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     // Only a user invocation submits a turn, so this post is the person acting
     // again: it clears a workspace block instead of waiting for one.
@@ -4162,113 +4181,102 @@ fn command_op(
         ),
       )
       |> result.map(fn(_) { process.send(session, UserTurnQueued) })
-      |> result.replace(json.object([#("submitted", json.bool(True))]))
+      |> result.replace(
+        command.JsonState(json.object([#("submitted", json.bool(True))])),
+      )
       |> result.map_error(command.Other)
-    command.QueueRead(limit, project) ->
+    command.QueueRead(limit) ->
       inbox.items(runtime.ledger(host), id, limit)
-      |> result.map(fn(read) { project(read.0, read.1) })
+      |> result.map(fn(read) { command.Queued(read.0, read.1) })
       |> result.map_error(command.Other)
     command.QueueDrop(ids) ->
       drop_queued(session, ids)
-      |> result.map(fn(dropped) {
-        json.object([#("dropped", json.array(dropped, json.string))])
-      })
+      |> result.map(command.QueueDropped)
       |> result.map_error(command.Other)
     command.QueueArrange(ids) ->
       arrange_queue(session, ids)
-      |> result.replace(json.object([#("arranged", json.bool(True))]))
+      |> result.replace(
+        command.JsonState(json.object([#("arranged", json.bool(True))])),
+      )
       |> result.map_error(command.Other)
     command.QuietTurn ->
       actor_call.try_call(session, 15_000, QuietTurn)
       |> result.replace_error("the session did not answer")
       |> result.flatten
-      |> result.replace(json.object([#("quiet", json.bool(True))]))
+      |> result.replace(
+        command.JsonState(json.object([#("quiet", json.bool(True))])),
+      )
       |> result.map_error(command.Other)
     command.KernelReport ->
       capture(session)
       |> result.map_error(refusal.explain)
       |> result.map(fn(captured) {
-        json.object([
-          #(
-            "state",
-            json.string(runtime_state.kernel_state_name(captured.kernel.state)),
-          ),
-          #(
-            "instance_id",
-            json.nullable(captured.kernel.instance_id, json.string),
-          ),
-          #("build", json.nullable(captured.kernel.build, json.string)),
-          #(
-            "live_job_count",
-            json.nullable(captured.kernel.live_job_count, json.int),
-          ),
-        ])
+        command.JsonState(
+          json.object([
+            #(
+              "state",
+              json.string(runtime_state.kernel_state_name(captured.kernel.state)),
+            ),
+            #(
+              "instance_id",
+              json.nullable(captured.kernel.instance_id, json.string),
+            ),
+            #("build", json.nullable(captured.kernel.build, json.string)),
+            #(
+              "live_job_count",
+              json.nullable(captured.kernel.live_job_count, json.int),
+            ),
+          ]),
+        )
       })
       |> result.map_error(command.Other)
     command.KernelUpgrade ->
       upgrade_kernel(session)
       |> result.map_error(refusal.explain)
       |> result.map(fn(report) {
-        json.object([
-          #("state", json.string(report.state)),
-          #("warnings", json.array(report.warnings, json.string)),
-          #("failure", json.nullable(report.failure, json.string)),
-        ])
+        command.JsonState(
+          json.object([
+            #("state", json.string(report.state)),
+            #("warnings", json.array(report.warnings, json.string)),
+            #("failure", json.nullable(report.failure, json.string)),
+          ]),
+        )
       })
       |> result.map_error(command.Other)
     command.KernelRestart ->
       restart_kernel(session, None)
       |> result.map(kernel_restart_json)
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.KernelRestartOf(to, caller) ->
       restart_another(runtime.ledger(host), id, to, caller)
+      |> result.map(command.JsonState)
       |> result.map_error(command.Other)
-    command.KernelJobs(project) ->
+    command.KernelJobs ->
       capture(session)
       |> result.map_error(refusal.explain)
       |> result.try(fn(captured) {
         case captured.kernel.running_jobs {
-          Some(jobs) -> Ok(project(jobs, captured.kernel.live_job_count))
+          Some(jobs) ->
+            Ok(command.RunningJobs(jobs, captured.kernel.live_job_count))
           None -> Error("kernel job observation unavailable")
         }
       })
       |> result.map_error(command.Other)
     command.KernelStopJob(id) ->
       actor.call(session, 5000, StopJob(id, _))
-      |> result.map(fn(_) { json.object([#("stopped", json.bool(True))]) })
-    command.KernelRead(read) ->
+      |> result.map(fn(_) {
+        command.JsonState(json.object([#("stopped", json.bool(True))]))
+      })
+    command.KernelRead ->
       actor_call.try_call(session, 5000, ReadKernel)
       |> result.replace_error(command.SessionUnavailable)
-      |> result.try(read)
+      |> result.map(command.AttachedKernel)
   }
 }
 
-/// `{"reloaded": [catalog, ..], "failed": {catalog: error, ..}}`.
-fn catalogs_json(outcomes: List(#(String, Result(Nil, String)))) -> json.Json {
-  let #(reloaded, failed) =
-    list.fold_right(outcomes, #([], []), fn(acc, outcome) {
-      case outcome {
-        #(name, Ok(_)) -> #([json.string(name), ..acc.0], acc.1)
-        #(name, Error(error)) -> #(acc.0, [#(name, json.string(error)), ..acc.1])
-      }
-    })
-  json.object([
-    #("reloaded", json.preprocessed_array(reloaded)),
-    #("failed", json.object(failed)),
-  ])
-}
-
 fn model_selection(info: conversation.Info) -> ModelSelection {
-  ModelSelection(info.provider, info.model, info.protocol, info.effort)
-}
-
-fn selection_json(selection: ModelSelection) -> json.Json {
-  json.object([
-    #("provider", json.string(selection.provider)),
-    #("model", json.string(selection.model)),
-    #("protocol", json.string(conversation.protocol(selection.protocol))),
-    #("effort", json.nullable(selection.effort, json.string)),
-  ])
+  command.ModelSelection(info.provider, info.model, info.protocol, info.effort)
 }
 
 /// A turn needs a kernel in the workspace: a local folder that still exists,
@@ -4946,7 +4954,8 @@ fn run_parked(state: State, parked: List(Message)) -> State {
 }
 
 /// What waits in the inbox could not start a turn: its people's inputs say
-/// why, and the session tries again in 15 s.
+/// why, the agents that wrote to it hear once, and the session tries again in
+/// 15 s.
 fn failed_queued(state: State, error: String) -> State {
   let _ = albedo_clock.send_after(state.self, 15_000, StartQueued)
   blocked_queued(state, error, Some(albedo_clock.monotonic_ms() + 15_000))
@@ -4955,22 +4964,67 @@ fn failed_queued(state: State, error: String) -> State {
 /// Blocks what waits in the inbox. Without `retry_at` it waits for the person
 /// to act again or for a workspace move instead of retrying on a timer.
 fn blocked_queued(state: State, error: String, retry_at: Option(Int)) -> State {
+  let told =
+    { state.blocked_until != 0 || state.kernel_blocked }
+    && state.blocking == Some(error)
   let state = session_state.State(..state, active_submissions: [])
   let waiting =
     queued(state)
     |> result.map(list.map(_, fn(row: turn.Queued) { row.id }))
     |> result.unwrap([])
   let _ = operations.block(runtime.ledger(state.host), waiting, error)
-  session_state.emit(
-    session_state.State(
-      ..state,
-      blocked_until: option.unwrap(retry_at, 0),
-      kernel_blocked: retry_at == None,
-      blocking: Some(error),
-    ),
-    view.error("waiting inputs are blocked: " <> error),
-  )
-  |> session_submission.refresh_ids(waiting)
+  let state =
+    session_state.emit(
+      session_state.State(
+        ..state,
+        blocked_until: option.unwrap(retry_at, 0),
+        kernel_blocked: retry_at == None,
+        blocking: Some(error),
+      ),
+      view.error("waiting inputs are blocked: " <> error),
+    )
+    |> session_submission.refresh_ids(waiting)
+  case told {
+    True -> state
+    False -> report_unstarted(state, waiting, error)
+  }
+}
+
+/// A child or peer that cannot start a turn would leave whoever wrote to it
+/// waiting in silence, where a turn that failed on its provider says why: each
+/// agent with a waiting task, request or message hears the reason.
+fn report_unstarted(
+  state: State,
+  waiting: List(String),
+  error: String,
+) -> State {
+  let db = runtime.ledger(state.host)
+  let session = state.info.id
+  let name = families.name_of(storage.host(db), session)
+  let reason = child_failure.not_started(error)
+  let body = child_failure.format(reason, None)
+  mail.queued_rows(db, session, waiting)
+  |> result.unwrap([])
+  |> list.filter_map(fn(row) {
+    case row.letter.kind, row.letter.sender {
+      mail_value.Task, Some(sender)
+      | mail_value.RequestLetter, Some(sender)
+      | mail_value.Message, Some(sender)
+      -> Ok(sender)
+      _, _ -> Error(Nil)
+    }
+  })
+  |> list.unique
+  |> list.map(mail.post(
+    db,
+    mail.new_id(),
+    _,
+    Some(session),
+    name,
+    mail_value.Stopped(name, reason),
+    body,
+  ))
+  |> answered(state, _)
 }
 
 /// A session that ends still owing replies sends each requester the last words
@@ -5098,13 +5152,16 @@ fn family_closed(state: State) -> Result(Bool, String) {
   families.closed(storage.host(runtime.ledger(state.host)), state.info.id)
 }
 
-/// refused before a bad image reaches the transcript, or every request fails.
-/// a clip past the budget is refused, never trimmed for a newer one.
-fn refused_image(
+/// Refuse a clip past the model's admission limits or the remaining budget.
+fn refused_media(
   state: State,
   submission: Submission,
 ) -> #(State, Option(Refusal)) {
-  case submission.images {
+  let clips =
+    list.filter(submission.images, fn(image) {
+      types.media_kind(image) != types.Picture
+    })
+  case clips {
     [] -> #(state, None)
     images ->
       case session_provider.configured_client(state) {
@@ -6480,7 +6537,6 @@ fn run_messages() -> session_run.Messages(Message) {
     ToolProgressReset,
     ToolProgressFinish,
     Commit,
-    CommitFits,
     Salvage,
     RecordContext,
     DrainSteering,
@@ -6558,6 +6614,8 @@ fn apply_pending_workspace(state: State) -> Result(State, #(State, String)) {
       case pending.desired == state.info.cwd {
         True -> finish_workspace(state, pending, False)
         False -> {
+          // The new workspace never keeps the old namespace; the reset's
+          // delete stops the kernel and writes its line.
           let #(host, id, self) = #(state.host, state.info.id, state.self)
           let _ =
             process.spawn_unlinked(fn() {
@@ -6741,9 +6799,16 @@ pub fn admit_durable(
   worker: Session,
   operation: operations.Request,
   submission: Submission,
+  observed_answer: Option(String),
 ) -> Result(operations.Receipt, Refusal) {
   let committed = process.new_subject()
-  actor.call(worker, 15_000, AdmitOperation(operation, submission, committed, _))
+  actor.call(worker, 15_000, AdmitOperation(
+    operation,
+    submission,
+    observed_answer,
+    committed,
+    _,
+  ))
   |> admitted(worker, committed)
 }
 
@@ -6818,10 +6883,35 @@ pub fn continuation(client: String, operation_id: String) -> Submission {
   )
 }
 
+// Actor state covers admitted writes that have yet to appear in the inbox.
+fn observed_answer_matches(
+  state: State,
+  observed_answer: String,
+) -> Result(Bool, Refusal) {
+  let status = session_state.current_status(state)
+  case state.live_activity.latest_answer {
+    Some(answer)
+      if answer.id == observed_answer
+      && state.live_activity.answer_current
+      && status.phase == session_activity.Idle
+      && status.blocking_reason == None
+      && state.admitting == 0
+      && state.writing == 0
+      && !state.finishing
+      && !state.closing
+    ->
+      inbox.waiting(runtime.ledger(state.host), state.info.id, [], False)
+      |> result.map(list.is_empty)
+      |> result.map_error(refusal.Unavailable)
+    _ -> Ok(False)
+  }
+}
+
 fn admit_operation(
   state: State,
   operation: operations.Request,
   submission: Submission,
+  observed_answer: Option(String),
   committed: Subject(Result(operations.Receipt, Refusal)),
   reply: Subject(Admission),
 ) -> actor.Next(State, Message) {
@@ -6830,7 +6920,29 @@ fn admit_operation(
     Error(error) -> answer(state, reply, Decided(Error(error)))
     Ok(Some(receipt)) -> answer(state, reply, Decided(Ok(receipt)))
     Ok(None) -> {
-      let #(state, image_error) = refused_image(state, submission)
+      let matches = case observed_answer {
+        None -> Ok(True)
+        Some(id) -> observed_answer_matches(state, id)
+      }
+      use <- bool.lazy_guard(matches != Ok(True), fn() {
+        case matches {
+          Error(error) -> answer(state, reply, Decided(Error(error)))
+          Ok(_) -> {
+            operations.reject_then(
+              db,
+              operation,
+              operations.Rejection(
+                409,
+                "observed_answer_changed",
+                "the session no longer waits for a reply to the observed answer",
+              ),
+              process.send(committed, _),
+            )
+            answer(state, reply, Committing(db))
+          }
+        }
+      })
+      let #(state, image_error) = refused_media(state, submission)
       // Preparation saved the files for a local workspace; the actor orders
       // this check after any workspace change that won the race.
       let remote_files =
@@ -7110,13 +7222,15 @@ fn begin_release(
   state: State,
   reply: Option(Subject(Bool)),
   automatic: Bool,
+  budget: Bool,
 ) -> actor.Next(State, Message) {
   let settled = !uses_kernel_transition(state) && state.booting == None
   case state.kernel, turn.running(state.activity) {
     // Only published facts: unknown work retains the kernel without calling its owner.
     Some(kernel), None ->
       case settled && runtime.live_work(kernel) == Ok(0) {
-        True -> actor.continue(release_kernel(state, kernel, reply, automatic))
+        True ->
+          actor.continue(release_kernel(state, kernel, reply, automatic, budget))
         False -> release_answer(state, reply, False)
       }
     // A resting session that never opened a kernel still drops the request
@@ -7135,6 +7249,7 @@ fn release_kernel(
   kernel: runtime.Session,
   reply: Option(Subject(Bool)),
   automatic: Bool,
+  budget: Bool,
 ) -> State {
   let #(home, id, self) = #(state.home, state.info.id, state.self)
   let _ =
@@ -7148,10 +7263,35 @@ fn release_kernel(
           }),
           reply,
           automatic,
+          budget,
         ),
       )
     })
   session_state.State(..state, releasing: Some([]))
+}
+
+/// One restart-log line for a kernel this session stopped or let go. The
+/// session does not keep how long its kernel ran, so the line says the cause
+/// and the instance it knew, and leaves uptime unknown.
+fn kernel_stop_line(
+  state: State,
+  kernel: runtime.Session,
+  budget: Bool,
+) -> Nil {
+  restart_log.log(restart_log.describe(
+    state.info.id,
+    kernel_instance(kernel),
+    None,
+    case budget {
+      True -> restart_log.Budget
+      False -> restart_log.Idle
+    },
+    None,
+  ))
+}
+
+fn kernel_instance(kernel: runtime.Session) -> Option(String) {
+  python.instance(kernel.kernel)
 }
 
 /// The prepared request a client reads at rest. A released session holds none
@@ -7259,6 +7399,7 @@ fn preview_context(
               state.pin,
               upstream,
               [],
+              None,
               None,
             )
           {
@@ -7511,7 +7652,7 @@ fn edit_input_in(
   let #(state, edited) = case waiting_message(state, id) {
     Error(refused) -> #(state, Error(refused))
     Ok(Nil) ->
-      case refused_image(state, submission) {
+      case refused_media(state, submission) {
         #(state, Some(refused)) -> #(state, Error(refused))
         #(state, None) -> #(state, replace_input(state, submission))
       }

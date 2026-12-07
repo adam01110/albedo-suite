@@ -132,7 +132,7 @@ func (r TranscriptRenderer) nameplate(entry HistoryEntry, flags DisplayFlags, be
 		meta = append(meta, "editing")
 	}
 	label := strings.ToLower(who)
-	if entry.Kind == EntryAssistant && flags.AssistantName != "" {
+	if entry.Kind == EntryAssistant && (entry.Speaker == "" || entry.Speaker == "albedo") && flags.AssistantName != "" {
 		label = flags.AssistantName
 	}
 	plate := markChrome + style.Render(label)
@@ -538,7 +538,7 @@ func (r TranscriptRenderer) RenderToolTrace(trace *daemon.ToolTrace, flags Displ
 		}
 	}
 	if trace.Truncated {
-		rows = append(rows, chrome.DefaultStyles.Faint.Render("Some activity was not captured · /v shows what is available"))
+		rows = append(rows, chrome.DefaultStyles.Faint.Render("some activity was not captured · /v shows what is available"))
 	}
 	return strings.Join(rows, "\n")
 }
@@ -644,7 +644,14 @@ func (r TranscriptRenderer) RenderAfter(before prior, entry HistoryEntry, flags 
 			text = "Honcho observations\n" + body
 		}
 		// Styling the whole note pads short rows to its longest line.
-		rows = []string{r.foldTall(entry, strings.Join(r.faintRows(text, width), "\n"))}
+		body := strings.Join(r.faintRows(text, width), "\n")
+		if compact, ok := compactJobNote(text); !ok {
+			rows = []string{r.foldTall(entry, body)}
+		} else if key := entryKey(entry); r.Open[key] {
+			rows = []string{body, r.foldRow(key, toggleOpen+"show less")}
+		} else {
+			rows = []string{r.foldRow(key, ansi.Truncate(toggleClosed+compact, width, "…"))}
+		}
 	case EntryError:
 		rows = []string{r.errorRow(entry.Text)}
 	case EntryCompacted:
@@ -724,7 +731,12 @@ func Separated(prev *HistoryEntry, next HistoryEntry, flags DisplayFlags) bool {
 }
 
 // railWidth is the rail and the space after it, at the start of every row.
-const railWidth = 2
+func (r TranscriptRenderer) railWidth() int {
+	if r.BodyWidth >= 48 {
+		return 3
+	}
+	return 2
+}
 
 // lane is the rail an entry hangs on. A turn is one unbroken rail: yours in
 // your color, albedo's in its color, dimmer while it works in tools.
@@ -762,15 +774,16 @@ func joint(above, below lane) lane {
 }
 
 func (r TranscriptRenderer) rail(l lane) string {
+	gap := strings.Repeat(" ", r.railWidth()-1)
 	switch l {
 	case laneYou:
-		return chrome.DefaultStyles.You.Render("│") + " "
+		return chrome.DefaultStyles.You.Render("│") + gap
 	case laneAgent:
-		return chrome.DefaultStyles.Agent.Render("│") + " "
+		return chrome.DefaultStyles.Agent.Render("│") + gap
 	case laneBusy:
-		return chrome.DefaultStyles.Busy.Render("│") + " "
+		return chrome.DefaultStyles.Busy.Render("│") + gap
 	}
-	return strings.Repeat(" ", railWidth)
+	return strings.Repeat(" ", r.railWidth())
 }
 
 // Block is an entry as finished transcript rows: the blank row that
@@ -817,7 +830,7 @@ func (r TranscriptRenderer) separator(before []HistoryEntry, entry HistoryEntry,
 
 // textWidth is the width an entry's markdown is rendered at: the body's width
 // beside its rail.
-func (r TranscriptRenderer) textWidth() int { return max(1, r.BodyWidth-railWidth) }
+func (r TranscriptRenderer) textWidth() int { return max(1, r.BodyWidth-r.railWidth()) }
 
 // frameRows adds a rendered body to rows: every line of it wrapped to the body
 // width beside rail, marked as the line it continues.

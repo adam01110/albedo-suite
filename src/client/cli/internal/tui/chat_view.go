@@ -58,11 +58,7 @@ func formatTokens(val int) string {
 	}
 }
 
-// chatMargin is the chat's edge on either side, the same cell every screen
-// keeps.
-const chatMargin = 1
-
-func (m ChatModel) chatWidth() int { return max(1, m.Width-2*chatMargin) }
+func (m ChatModel) chatWidth() int { return max(1, m.Width) }
 
 // sidebarWidth is 0 without glances or room for them. The transcript keeps at
 // least 72 columns beside a sidebar of 28 to 32.
@@ -115,7 +111,7 @@ func pythonSourceLine(preview *daemon.ToolCodePreview) string {
 // renderProgress holds the last tool action in one row; a call still being
 // generated also shows the newest end of its code.
 func (m ChatModel) renderProgress() string {
-	width := max(1, m.Renderer.BodyWidth-railWidth)
+	width := max(1, m.Renderer.BodyWidth-m.Renderer.railWidth())
 	row := oneLine(m.toolLabel())
 	if progress := m.latestProgress(); progress != nil && progress.Phase == "generating" {
 		if progress.Title != "" {
@@ -136,7 +132,7 @@ func (m ChatModel) renderProgress() string {
 // renderThought follows the newest line while the thought streams.
 func (m ChatModel) renderThought() string {
 	header := cmp.Or(thinkingLine(m.transcript.activeText), "thinking")
-	width := max(1, m.Renderer.BodyWidth-railWidth)
+	width := max(1, m.Renderer.BodyWidth-m.Renderer.railWidth())
 	return markChrome + chrome.DefaultStyles.Faint.Render(ansi.Truncate(header+"…", width, "…"))
 }
 
@@ -145,7 +141,7 @@ func (m ChatModel) statusLine() string {
 		return m.moveStatus
 	}
 	if m.TurnFailed || m.Notices.HasError() {
-		return "Reply failed"
+		return "reply failed"
 	}
 	if m.Stopping {
 		return "stopping…"
@@ -202,8 +198,8 @@ func (m ChatModel) statusLine() string {
 		if count > 1 {
 			label = fmt.Sprintf("%d background jobs running", count)
 		}
-		if command := m.agedJobCommand(); command != "" {
-			label += " · " + command
+		if commands := m.agedJobCommands(); len(commands) > 0 {
+			label += ": " + strings.Join(commands, ", ")
 		}
 		return label
 	}
@@ -381,7 +377,8 @@ func (m ChatModel) reaching() string {
 // with its glance column, and the input block — are built once per change and
 // reused, and a frame nothing changed in returns the string the last one
 // returned, so Bubble Tea's own comparison can skip parsing and painting it.
-func (m *ChatModel) View() string {
+func (m *ChatModel) View() string { return m.ViewWithFooter(chrome.FooterLine) }
+func (m *ChatModel) ViewWithFooter(render chrome.FooterRenderer) string {
 	if m.frame == nil {
 		m.frame = &frameCache{}
 	}
@@ -391,7 +388,7 @@ func (m *ChatModel) View() string {
 		Notices:  m.noticeRows(width),
 		Messages: m.body(),
 		Rule:     m.composeRule(width),
-		Footer:   m.renderFooter(),
+		Footer:   m.footerLine(render),
 	}
 	// one row: a job's command may span lines, or run past the width
 	status := ansi.Truncate(oneLine(m.statusLine()), width, "…")
@@ -422,18 +419,22 @@ func (m *ChatModel) View() string {
 	}
 	page.Status = statusStyle.Render(status)
 	if len(m.effortOptions) > 0 {
-		page.Input = []string{"", chrome.DefaultStyles.Bold.Render(ansi.Truncate("Reasoning · "+reasoningValue(m.selectedEffort(), m.effortDefault, m.effortProfile), width, "")), chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorDescription(), width, "…")), m.effortSelectorView(), chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorHint(), width, ""))}
+		page.Input = []string{"", chrome.DefaultStyles.Bold.Render(ansi.Truncate("reasoning · "+reasoningValue(m.selectedEffort(), m.effortDefault, m.effortProfile), width, "")), chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorDescription(), width, "…")), m.effortSelectorView(), chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorHint(), width, ""))}
+	} else if m.questions.focused() {
+		page.Input = m.questions.dockRows(width, m.Height)
 	} else {
 		page.Accessories = append(page.Accessories, m.chipStrip(width)...)
+		page.Accessories = append(page.Accessories, m.questions.stowedRows(width)...)
 		page.Accessories = append(page.Accessories, m.direnvRows(width)...)
 		page.Accessories = append(page.Accessories, m.movedRows(width)...)
 		page.Input = append(page.Input, m.editRows(width)...)
-		page.Input = append(page.Input, m.composer()...)
+		lines := m.composer()
+		page.Input = append(page.Input, lines...)
 		if menu := m.CommandMenu.View(m.TextArea.Value(), m.composerCursor(), width); menu != "" {
 			page.Input = append(page.Input, strings.Split(strings.TrimSuffix(menu, "\n"), "\n")...)
 		}
 	}
-	m.frame.content = m.frame.transcript.Render(page, chatMargin, stripPrivateMarks)
+	m.frame.content = m.frame.transcript.Render(page, stripPrivateMarks)
 	if m.terms != nil {
 		return overlay(m.frame.content, m.terms.view(m.Width, m.Height), m.Width, m.Height)
 	}
@@ -447,16 +448,25 @@ func (m *ChatModel) View() string {
 // hold a command to paste, such as /link add with a path. A blank row follows
 // them. The layout counts these rows (noticeChromeRows).
 func (m ChatModel) noticeRows(width int) []string {
-	if len(m.Notices) == 0 {
-		return nil
-	}
+	width = max(1, width)
 	var rows []string
+	wrap := func(text string) []string {
+		return strings.Split(ansi.Hardwrap(ansi.Wrap(text, width, ""), width, true), "\n")
+	}
+	if reason := m.Status.BlockingReason; reason != "" {
+		for _, line := range wrap("can't start a turn · " + oneLine(reason)) {
+			rows = append(rows, chrome.DefaultStyles.Warning.Render(line))
+		}
+	}
 	for _, n := range m.Notices {
 		text := chrome.DefaultStyles.Faint.Render(n.Message)
 		if n.Error {
 			text = m.Renderer.errorRow(n.Message)
 		}
-		rows = append(rows, strings.Split(ansi.Hardwrap(ansi.Wrap(text, max(1, width), ""), max(1, width), true), "\n")...)
+		rows = append(rows, wrap(text)...)
+	}
+	if len(rows) == 0 {
+		return nil
 	}
 	return append(rows, "")
 }
@@ -633,10 +643,15 @@ func (m ChatModel) sidebarColumn() []string {
 func (m *ChatModel) body() []string {
 	shown := m.Viewport
 	if m.History.Len() == 0 && len(m.pendingUsers) == 0 && m.transcript.activeText == "" && m.toolLabel() == "" {
-		textWidth := max(1, min(m.Renderer.BodyWidth, m.Viewport.Width())-railWidth)
-		shown.rows = nil
-		for _, line := range wrapOrChunkLine("What would you like to work on?", textWidth) {
-			shown.rows = append(shown.rows, m.Renderer.rail(laneNone)+chrome.DefaultStyles.Faint.Render(line))
+		textWidth := max(1, min(m.Renderer.BodyWidth, m.Viewport.Width())-m.Renderer.railWidth())
+		if len(m.openingPreview) > 0 {
+			rows := previewRows(m.openingPreview, m.Renderer, m.Flags)
+			shown.rows = rows[max(0, len(rows)-shown.Height()):]
+		} else {
+			shown.rows = nil
+			for _, line := range wrapOrChunkLine("What would you like to work on?", textWidth) {
+				shown.rows = append(shown.rows, m.Renderer.rail(laneNone)+chrome.DefaultStyles.Faint.Render(line))
+			}
 		}
 	}
 	column := m.sidebarColumn()
@@ -649,7 +664,7 @@ func (m *ChatModel) body() []string {
 		// the selection is in transcript rows; the viewport shows from scrollOffset
 		anchor, head := *m.dragAnchor, m.dragHead
 		anchor.Row, head.Row = anchor.Row-m.scrollOffset, head.Row-m.scrollOffset
-		return HighlightSelection(rows, Selection{Anchor: anchor, Head: head, Gutter: railWidth})
+		return HighlightSelection(rows, Selection{Anchor: anchor, Head: head, Gutter: m.Renderer.railWidth()})
 	}
 	if m.frame != nil {
 		m.frame.bodyKey, m.frame.body, m.frame.bodyReady = key, rows, true

@@ -41,6 +41,8 @@ fn collection_filter(
       False -> "roots"
     })
   let sort = option.unwrap(value("sort"), "activity")
+  use children <- result.try(http_api.boolean_parameter(parameters, "children"))
+  use empty <- result.try(http_api.boolean_parameter(parameters, "empty"))
   use _ <- result.try(
     case
       parent != None
@@ -48,11 +50,13 @@ fn collection_filter(
       || !list.contains(["roots", "all"], scope)
       || scope == "roots"
       && { parent != None || family != None }
+      || scope == "roots"
+      && children == Some(True)
       || !list.contains(["activity", "frequent"], sort)
     {
       True ->
         Error(sdk_http_api.invalid(
-          "choose roots/all, one parent or family filter, and an activity/frequent sort",
+          "choose roots/all, one parent or family filter, and an activity/frequent sort; children needs all",
         ))
       False -> Ok(Nil)
     },
@@ -95,6 +99,8 @@ fn collection_filter(
       acp,
       worktree,
       pinned,
+      children,
+      empty,
       sort == "frequent",
       case needs_reload {
         Some(True) -> Some(pending)
@@ -133,6 +139,8 @@ pub fn read(
         "acp",
         "worktree",
         "pinned",
+        "children",
+        "empty",
         "needs_reload",
         "sort",
         "limit",

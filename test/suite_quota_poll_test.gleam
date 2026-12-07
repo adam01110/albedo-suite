@@ -39,7 +39,8 @@ fn poll_timeout() -> Nil {
   assert retry != worker
   stop(started.pid)
   process.kill(retry)
-  store.close(db)
+  let _ = store.close(db)
+  Nil
 }
 
 pub fn main() -> Nil {

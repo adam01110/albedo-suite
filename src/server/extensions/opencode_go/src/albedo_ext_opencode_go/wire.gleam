@@ -12,8 +12,8 @@ import albedo_gemini/stream as gemini_stream
 import albedo_model.{type Error, type Request} as types
 import albedo_model/refusal as openai_refusal
 import albedo_openai
-import albedo_openai/opencode as gateway
 import albedo_openai/stream as reducer
+import albedo_opencode as gateway
 import albedo_sdk/network_context
 import albedo_sdk/settings
 import gleam/list

@@ -40,7 +40,8 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             "args": [str(FIXTURE), "--mode", mode, "--log", str(self.log)],
             "include": ["**/*.nix"],
             "languageIdByExtension": {".nix": "nix"},
-            "startupTimeoutMs": 300,
+            # Parallel flake checks can delay interpreter start by seconds.
+            "startupTimeoutMs": 3000,
             "diagnosticsWaitMs": 100,
             "rootMarkers": [".git"],
             "settings": {"fixture": {"hello": True}},

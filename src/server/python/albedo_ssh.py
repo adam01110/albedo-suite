@@ -81,7 +81,7 @@ def multiplexing(target: str) -> tuple[str, str]:
             timeout=5,
         )
         lines = done.stdout.splitlines() if done.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         lines = []
     settings = {}
     for line in lines:
@@ -273,7 +273,7 @@ def existing_helper(
     root = shlex.quote(f"{home}/{STAGED_DIR}") if home else f'"$HOME/{STAGED_DIR}"'
     check = shlex.quote(
         "import os, runpy, sys; "
-        "assert sys.version_info >= (3, 11); "
+        f"assert sys.version_info >= {python_floor()}; "
         "sys.path.insert(0, os.path.dirname(sys.argv[1])); "
         "runpy.run_path(sys.argv[1]); print('ready')"
     )

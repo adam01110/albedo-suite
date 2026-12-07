@@ -60,6 +60,17 @@ func ExecuteComponent(ctx context.Context, command func(Dependencies) *cobra.Com
 		deps.Terminal = &invocationTerminal
 	}
 	root := command(deps)
+	if name := os.Getenv("ALBEDO_CLI_DISPLAY_NAME"); name != "" {
+		_ = os.Unsetenv("ALBEDO_CLI_DISPLAY_NAME")
+		switch name {
+		case "albedo", "albedo web", "albedo acp", "albedo tui":
+			root.Annotations = map[string]string{cobra.CommandDisplayNameAnnotation: name}
+		}
+	}
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return commandUsageError(cmd, err)
+	})
+	addArgumentHelp(root)
 	root.SilenceUsage = true
 	root.SilenceErrors = true
 	root.CompletionOptions.DisableDefaultCmd = true
@@ -69,7 +80,7 @@ func ExecuteComponent(ctx context.Context, command func(Dependencies) *cobra.Com
 	if len(args) > 2 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
 		if topic, _, err := root.Find(args[1:2]); err == nil && topic.DisableFlagParsing {
 			role, forwarded := companionArgs(topic.Name(), args[2:])
-			return component.Exec(role, append([]string{args[0]}, forwarded...))
+			return component.Exec(role, companionDisplayName(topic.Name(), role), append([]string{args[0]}, forwarded...))
 		}
 	}
 	// Let each companion render its own help for both Cobra help spellings.
@@ -144,25 +155,27 @@ func TUIRoot(deps Dependencies) *cobra.Command {
 	return cmd
 }
 func NewRoot(deps Dependencies) *cobra.Command {
-	var prompt, session, model, rawWindow, cyberAccess string
+	var prompt, session, model, rawWindow, cyberAccess, persona string
 	var timeout time.Duration
-	root := &cobra.Command{Use: "albedo", Short: "persistent coding sessions", Args: cobra.NoArgs, SilenceErrors: true, SilenceUsage: true}
+	root := &cobra.Command{Use: "albedo", Short: "open the terminal client or run a prompt from the command line", Args: cobra.NoArgs, SilenceErrors: true, SilenceUsage: true}
 	root.CompletionOptions.DisableDefaultCmd = true
+	root.AddCommand(newPair(deps))
 	root.AddCommand(dispatch("acp", "serve Agent Client Protocol over stdio"), dispatch("web", "serve the browser client"), dispatch("tui", "open the terminal client"))
-	root.Flags().StringVarP(&prompt, "prompt", "p", "", "create a session in cwd and wait for its reply")
+	root.Flags().StringVarP(&prompt, "prompt", "p", "", "send a prompt and print the reply. Starts a session in the current folder unless you pass --session.")
 	root.Flags().StringVarP(&session, "session", "s", "", "send the prompt to an existing session")
 	root.Flags().StringVarP(&model, "model", "m", "", "model id or provider/model; requires --prompt")
-	root.Flags().StringVar(&cyberAccess, "cyber-access", "", "daybreak_blue or standard; requires --prompt")
+	root.Flags().StringVar(&persona, "persona", "", "persona id for a new session; requires --prompt")
+	root.Flags().StringVar(&cyberAccess, "cyber-access", "", "standard uses the normal session access mode. daybreak_blue requires an eligible account and model. Requires --prompt.")
 	root.Flags().DurationVar(&timeout, "timeout", 0, "stop the turn after this long (90s, 10m); unlimited when omitted")
-	root.Flags().StringVarP(&rawWindow, "context-window", "c", "", "tokens the session compacts against instead of the model's window (100k, 150000); requires --prompt")
+	root.Flags().StringVarP(&rawWindow, "context-window", "c", "", "context size used to decide when to compact, such as 100k or 150000. Requires --prompt.")
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
 		if !cmd.Flags().Changed("prompt") {
-			for _, name := range []string{"session", "model", "timeout", "context-window", "cyber-access"} {
+			for _, name := range []string{"session", "model", "persona", "timeout", "context-window", "cyber-access"} {
 				if cmd.Flags().Changed(name) {
 					return fmt.Errorf("--%s requires --prompt", name)
 				}
 			}
-			return component.Exec("tui", nil)
+			return component.Exec("tui", "albedo", nil)
 		}
 		access, err := parseCyberAccess(cmd, cyberAccess)
 		if err != nil {
@@ -181,22 +194,47 @@ func NewRoot(deps Dependencies) *cobra.Command {
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		result, err := deps.Application.RunPrompt(ctx, app.PromptOptions{Prompt: prompt, SessionID: session, Workspace: deps.Workspace, Model: model, CyberAccess: access, Timeout: timeout, ContextWindow: window})
+		result, err := deps.Application.RunPrompt(ctx, app.PromptOptions{Prompt: prompt, SessionID: session, Workspace: deps.Workspace, Model: model, Persona: persona, CyberAccess: access, Timeout: timeout, ContextWindow: window})
 		if err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), result.Answer)
 		return err
 	}
-	root.AddCommand(newPhoton(deps), dispatch("new", "start a fresh session"), dispatch("resume", "reopen a session"), newSessions(deps), newModels(deps), newSend(deps), newStop(deps), newDaemon(deps), newStorage(deps), dispatch("login", "set up a model provider in a terminal"), newProxy(deps))
+	root.AddCommand(newPhoton(deps), newSessionCommand(deps), dispatch("resume", "reopen a session"), newSessions(deps), newModels(deps), newSend(deps), newStop(deps), newDaemon(deps), newStorage(deps), dispatch("login", "sign in or add an API key"), newPersonas(deps), newProxy(deps))
 	return root
 }
 func dispatch(name, description string) *cobra.Command {
 	return &cobra.Command{Use: name, Short: description, DisableFlagParsing: true, RunE: func(_ *cobra.Command, args []string) error {
 		role, args := companionArgs(name, args)
-		return component.Exec(role, args)
+		return component.Exec(role, companionDisplayName(name, role), args)
 	}}
 }
+func companionDisplayName(command, role string) string {
+	if command == role {
+		return "albedo " + command
+	}
+	return "albedo"
+}
+
+func commandUsageError(cmd *cobra.Command, err error) error {
+	return fmt.Errorf("%w\nRun %s --help for usage", err, cmd.CommandPath())
+}
+
+func addArgumentHelp(cmd *cobra.Command) {
+	if validate := cmd.Args; validate != nil {
+		cmd.Args = func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd, args); err != nil {
+				return commandUsageError(cmd, err)
+			}
+			return nil
+		}
+	}
+	for _, child := range cmd.Commands() {
+		addArgumentHelp(child)
+	}
+}
+
 func companionArgs(name string, args []string) (string, []string) {
 	if name == "new" || name == "resume" || name == "login" {
 		return "tui", append([]string{name}, args...)
@@ -251,7 +289,7 @@ func newOpen(deps Dependencies) *cobra.Command {
 		}
 		return open(cmd, deps, app.OpenOptions{Workspace: workspace, Fresh: true, CyberAccess: access})
 	}}
-	command.Flags().StringVar(&cyberAccess, "cyber-access", "", "daybreak_blue or standard")
+	command.Flags().StringVar(&cyberAccess, "cyber-access", "", "standard uses the normal session access mode. daybreak_blue requires an eligible account and model.")
 	return command
 }
 
@@ -353,7 +391,7 @@ func renderTurns(result app.SessionTurns) string {
 	return out.String()
 }
 func newModels(deps Dependencies) *cobra.Command {
-	return &cobra.Command{Use: "models", Short: "list provider/model for every configured provider", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	return &cobra.Command{Use: "models", Short: "list models for configured providers, one provider/model per line", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		models, err := deps.Application.Models(cmd.Context())
 		if err != nil {
 			return err
@@ -372,7 +410,12 @@ func newSend(deps Dependencies) *cobra.Command {
 busy is queued. To see the answer, run "albedo sessions read <session>" until it
 no longer ends with a [running] line, or use "albedo --prompt ... --session <id>"
 to send and wait in one step.`, Example: `  albedo send fdf9c339 "run the tests"
-  albedo sessions send fdf9c339 "run the tests"`, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+  albedo sessions send fdf9c339 "run the tests"`, Args: func(cmd *cobra.Command, args []string) error {
+		if len(args) != 2 {
+			return fmt.Errorf("%s needs a session ID or unique prefix and a prompt", cmd.CommandPath())
+		}
+		return nil
+	}, RunE: func(cmd *cobra.Command, args []string) error {
 		result, err := deps.Application.Send(cmd.Context(), args[0], args[1])
 		if err != nil {
 			return err
@@ -391,7 +434,7 @@ func newStop(deps Dependencies) *cobra.Command {
 }
 func newDaemon(deps Dependencies) *cobra.Command {
 	var stop, kernels, serve bool
-	command := &cobra.Command{Use: "daemon", Short: "start, stop, or manage the daemon user service", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	command := &cobra.Command{Use: "daemon", Short: "start the daemon if needed and print its address, stop it, or manage its user service", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if serve {
 			if stop || kernels || deps.Lifecycle == nil {
 				return errors.New("--serve requires the daemon service entry point without stop flags")
@@ -411,11 +454,11 @@ func newDaemon(deps Dependencies) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Albedo is running in the background at 127.0.0.1:%d\n", conn.Port())
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Daemon running at 127.0.0.1:%d. To stop it, run albedo daemon --stop.\n", conn.Port())
 		return err
 	}}
 	command.Flags().BoolVar(&stop, "stop", false, "stop the running daemon and wait for it to exit")
-	command.Flags().BoolVar(&kernels, "kernels", false, "with --stop, end every Python kernel too instead of leaving them for the next daemon: variables are saved and restored, running jobs end")
+	command.Flags().BoolVar(&kernels, "kernels", false, "with --stop, also shut down Python kernels and end their running jobs. Albedo saves variables it can restore when the kernels start again.")
 	command.Flags().BoolVar(&serve, "serve", false, "run the daemon in this process")
 	_ = command.Flags().MarkHidden("serve")
 	command.AddCommand(newDaemonInstall(deps), newDaemonUninstall(deps), newDaemonStatus(deps))
@@ -423,7 +466,7 @@ func newDaemon(deps Dependencies) *cobra.Command {
 }
 
 func newDaemonInstall(deps Dependencies) *cobra.Command {
-	return &cobra.Command{Use: "install", Short: "install or refresh the daemon user service", Long: "Install and start a systemd user service on Linux or a GUI LaunchAgent on macOS. Requires a packaged daemon selected by ALBEDO_DAEMON; checkout and AppImage launchers are unsupported. A refresh leaves the running daemon unchanged and a stopped service stopped.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	return &cobra.Command{Use: "install", Short: "install or refresh the daemon user service", Long: "Install or refresh the daemon's systemd user service on Linux or GUI LaunchAgent on macOS. A new installation can start the daemon. Refreshing a loaded service leaves it running or stopped. Set ALBEDO_DAEMON to a packaged daemon. Checkout and AppImage launchers are unsupported.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if deps.Lifecycle == nil {
 			return errors.New("daemon service controls are unavailable")
 		}
@@ -437,7 +480,7 @@ func newDaemonInstall(deps Dependencies) *cobra.Command {
 }
 
 func newDaemonUninstall(deps Dependencies) *cobra.Command {
-	return &cobra.Command{Use: "uninstall", Short: "remove the daemon user service", Long: "Remove the registered service. On macOS this authorizes one label-level bootout, which may interrupt a concurrent same-label replacement and its work. Detected foreign definitions are refused. Persistent disabled overrides are unchanged.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	return &cobra.Command{Use: "uninstall", Short: "remove the daemon user service", Long: "Remove the registered service. On macOS, unloading the service can also interrupt a replacement that starts under the same launchd label. Albedo refuses to remove externally managed service definitions and keeps saved disabled settings.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if deps.Lifecycle == nil {
 			return errors.New("daemon service controls are unavailable")
 		}
@@ -487,7 +530,7 @@ func newDaemonStatus(deps Dependencies) *cobra.Command {
 				description = "failed"
 			}
 		case localdaemon.StandaloneBeside:
-			description = "installed; daemon is running independently"
+			description = "installed. The daemon is running independently."
 		case localdaemon.ServiceRetrying:
 			description = "retrying; launchd may restart the daemon"
 		case localdaemon.ServiceTransition:
@@ -497,7 +540,7 @@ func newDaemonStatus(deps Dependencies) *cobra.Command {
 		case localdaemon.UnloadedService:
 			description = "installed, not loaded by systemd"
 			if status.Manager == "launchd" {
-				description = "installed, unloaded"
+				description = "installed, not loaded by launchd"
 			}
 		case localdaemon.UnknownService:
 			description = "systemd user manager is unavailable"
@@ -523,7 +566,7 @@ func newDaemonStatus(deps Dependencies) *cobra.Command {
 }
 
 func newLogin(deps Dependencies) *cobra.Command {
-	return &cobra.Command{Use: "login [name]", Short: "set up a model provider in a terminal", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	return &cobra.Command{Use: "login [name]", Short: "sign in or add an API key", Long: "Open accounts to sign in or add an API key. Pass a name to select a saved setup, start a supported provider sign-in, or set up a new OpenAI-compatible endpoint.", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !deps.Terminal.Capable {
 			return errors.New("run albedo login in a terminal so you can enter your API key without displaying it")
 		}

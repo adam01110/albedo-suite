@@ -336,8 +336,7 @@ type Wait {
 }
 
 /// The next message, within what is left of the first-event deadline while
-/// one runs, else within the idle budget until the first event. Once events
-/// flow, a body chunk waits while the connection is alive.
+/// one runs, or within the idle budget for each subsequent read.
 fn receive(
   connection: albedo_http.Connection,
   wait: Wait,
@@ -349,9 +348,6 @@ fn receive(
     ->
       albedo_http.receive_until(connection, deadline)
       |> result.map_error(transport_error(_, phase, total))
-    _, types.Streaming ->
-      albedo_http.receive(connection)
-      |> result.map_error(transport_error(_, phase, wait.idle_ms))
     _, _ ->
       albedo_http.receive_within(connection, wait.idle_ms)
       |> result.map_error(transport_error(_, phase, wait.idle_ms))

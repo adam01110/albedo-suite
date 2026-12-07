@@ -550,7 +550,7 @@ func TestQuotaModelFlow(t *testing.T) {
 		m.SetSize(120, 30)
 		m, _ = m.Update(quotaLoadedMsg{Gen: m.Generation, Err: errors.New("daemon connection unavailable")})
 		view := ansi.Strip(m.View())
-		if !strings.Contains(view, "Could not read quota") || strings.Contains(view, "No quota readings yet") {
+		if !strings.Contains(view, "could not read quota") || strings.Contains(view, "No quota readings yet") {
 			t.Fatalf("the empty list should blame the failed read:\n%s", view)
 		}
 	})
