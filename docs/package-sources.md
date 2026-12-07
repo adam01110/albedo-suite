@@ -37,7 +37,8 @@ nix build path:.#albedo-patched
 
 The first variant enables CLI diffs by default; the second retains upstream's
 initial diff setting. Both use the same pinned source and suite modifications.
-The lock also identifies the NUR package definitions and dependency sources;
+The lock also identifies upstream's flake, its package definitions and the
+dependency sources;
 Nix may download these dependencies when rebuilding. The suite is a sparse
 source overlay: neither snapshot alone is the combined build tree. Its Nix
 recipes apply the overlays and packaging hooks to the pinned upstream source.

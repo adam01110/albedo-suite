@@ -11,7 +11,7 @@ if grep -qE '^(<<<<<<<|>>>>>>>) ' "$contract"; then
   echo "resolve conflict markers in $contract first" >&2
   exit 1
 fi
-source_path=$(nix eval --no-update-lock-file --raw .#albedo-defaults.server.src.outPath)
+source_path=$(nix eval --no-update-lock-file --raw .#albedo-defaults.upstream.outPath)
 scratch=$(mktemp -d)
 trap 'chmod -R u+w "$scratch" && rm -rf "$scratch"' EXIT
 cp -r --no-preserve=mode "$source_path/." "$scratch"

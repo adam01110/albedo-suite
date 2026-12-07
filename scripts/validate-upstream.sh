@@ -11,7 +11,7 @@ nix fmt --no-update-lock-file -- --fail-on-change
 nix build --no-update-lock-file .#albedo-defaults .#albedo-patched --no-link
 nix flake check --no-update-lock-file --keep-going
 package_path=$(nix build --no-update-lock-file .#albedo-defaults --no-link --print-out-paths)
-source_path=$(nix eval --no-update-lock-file --raw .#albedo-defaults.server.src.outPath)
+source_path=$(nix eval --no-update-lock-file --raw .#albedo-defaults.upstream.outPath)
 cacert=$(nix eval --no-update-lock-file --raw --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).cacert.outPath')
 export ERL_AFLAGS="-public_key cacerts_path '\"$cacert/etc/ssl/certs/ca-bundle.crt\"'"
 # Upstream's E2E cases use Python 3.14 syntax, like the kernel runtime.

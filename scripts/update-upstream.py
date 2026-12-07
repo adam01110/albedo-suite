@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage a pinned NUR update and merge the sparse overlay.
+"""Stage a pinned upstream Albedo update and merge the sparse overlay.
 
 Conflicts are never written unless --apply-conflicts is given; then every other
 step of the update is applied and the conflicted files carry diff3 markers.
@@ -231,12 +231,8 @@ def write_review(directory, conflicts, root, changes, set_aside=None):
 
 
 def source_expr(root):
-    # Evaluate the unmodified NUR package, bypassing only the suite pin assertion.
-    return f"""let f = builtins.getFlake {json.dumps(str(root))};
-      system = builtins.currentSystem;
-      pkgs = import f.inputs.nixpkgs {{ inherit system; }};
-      p = (import f.inputs.nur {{ inherit pkgs; nurpkgs = pkgs; }}).repos.adam0.albedo-git;
-      in p.src"""
+    # The locked upstream flake input, without evaluating the suite packages.
+    return f"(builtins.getFlake {json.dumps(str(root))}).inputs.albedo"
 
 
 def source(root):
@@ -248,27 +244,39 @@ def source(root):
             "--impure",
             "--json",
             "--expr",
-            f"let s = {expr}; in {{ rev = s.rev; narHash = s.outputHash; }}",
+            f"let s = {expr}; in {{ inherit (s) rev narHash; }}",
         )
     )
     if not re.fullmatch("[0-9a-f]{40}", identity["rev"]):
-        raise ValueError("NUR must select an exact 40-character Albedo revision")
+        raise ValueError("the albedo input must lock an exact 40-character revision")
     path = Path(
-        run(
-            "nix", "build", "--impure", "--no-link", "--print-out-paths", "--expr", expr
-        )
+        run("nix", "eval", "--impure", "--raw", "--expr", f"({expr}).outPath")
     )
     actual = run("nix", "hash", "path", str(path))
     if actual != identity["narHash"]:
-        raise ValueError("realized source NAR hash differs from pinned NUR source")
+        raise ValueError("realized source NAR hash differs from the locked albedo input")
     return identity, path
 
 
+def albedo_nodes(lock):
+    """The albedo node and every node its inputs reach: upstream's own lock."""
+    seen, stack = set(), ["albedo"]
+    while stack:
+        name = stack.pop()
+        if name not in seen:
+            seen.add(name)
+            inputs = lock["nodes"][name].get("inputs", {}).values()
+            stack += [node for node in inputs if isinstance(node, str)]
+    return seen
+
+
 def check_lock(old, new):
-    if {k: v for k, v in old["nodes"].items() if k != "nur"} != {
-        k: v for k, v in new["nodes"].items() if k != "nur"
-    } or old["nodes"]["nur"]["inputs"] != new["nodes"]["nur"]["inputs"]:
-        raise ValueError("NUR update changed unrelated lock nodes or input wiring")
+    def rest(lock):
+        skip = albedo_nodes(lock)
+        return {k: v for k, v in lock["nodes"].items() if k not in skip}
+
+    if rest(old) != rest(new):
+        raise ValueError("Albedo update changed unrelated lock nodes")
 
 
 def apply(writes):
@@ -298,7 +306,7 @@ def sync_manifests(root):
     pin = json.loads((root / "upstream/pin.json").read_text())
     identity, pristine = source(root)
     if any(pin[k] != identity[k] for k in ("rev", "narHash")):
-        raise ValueError("current pin does not match locked NUR source")
+        raise ValueError("current pin does not match the locked albedo input")
     writes = {}
     for component in ("server", "client"):
         writes[root / "upstream" / f"{component}.sha256"] = "".join(
@@ -313,7 +321,7 @@ def sync_manifests(root):
     return 0
 
 
-def update(root, nur_rev, report, apply_conflicts=False):
+def update(root, rev, report, apply_conflicts=False):
     report = report.resolve()
     if report.is_relative_to(root.resolve()):
         raise ValueError("report must be outside the checkout")
@@ -329,7 +337,7 @@ def update(root, nur_rev, report, apply_conflicts=False):
     old_lock = json.loads((root / "flake.lock").read_text())
     old_identity, old_source = source(root)
     if any(pin[k] != old_identity[k] for k in ("rev", "narHash")):
-        raise ValueError("current pin does not match locked NUR source")
+        raise ValueError("current pin does not match the locked albedo input")
     with tempfile.TemporaryDirectory(prefix="albedo-update-") as temporary:
         stage = Path(temporary) / "suite"
         shutil.copytree(
@@ -339,31 +347,30 @@ def update(root, nur_rev, report, apply_conflicts=False):
                 ".git", ".jj", ".workspaces", ".direnv", "result*", "__pycache__"
             ),
         )
-        if nur_rev:
-            if not re.fullmatch("[0-9a-f]{40}", nur_rev):
-                raise ValueError("--nur-rev must be an exact NUR commit SHA")
+        if rev:
+            if not re.fullmatch("[0-9a-f]{40}", rev):
+                raise ValueError("--rev must be an exact Albedo commit SHA")
+            url = old_lock["nodes"]["albedo"]["original"]["url"]
             run(
                 "nix",
                 "flake",
                 "lock",
                 "--override-input",
-                "nur",
-                f"github:nix-community/NUR/{nur_rev}",
+                "albedo",
+                f"git+{url}?rev={rev}",
                 cwd=stage,
             )
         else:
-            run("nix", "flake", "update", "nur", cwd=stage)
+            run("nix", "flake", "update", "albedo", cwd=stage)
         new_lock = json.loads((stage / "flake.lock").read_text())
         check_lock(old_lock, new_lock)
         # Keep the original input URL for subsequent updates.
-        new_lock["nodes"]["nur"]["original"] = old_lock["nodes"]["nur"]["original"]
+        new_lock["nodes"]["albedo"]["original"] = old_lock["nodes"]["albedo"]["original"]
         (stage / "flake.lock").write_text(json.dumps(new_lock, indent=2) + "\n")
         identity, candidate = source(stage)
         summary = {
             "oldAlbedo": old_identity,
             "candidateAlbedo": identity,
-            "oldNur": old_lock["nodes"]["nur"]["locked"]["rev"],
-            "candidateNur": new_lock["nodes"]["nur"]["locked"]["rev"],
             "merged": [],
             "unresolved": [],
             "status": "no-change",
@@ -421,7 +428,9 @@ def update(root, nur_rev, report, apply_conflicts=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--nur-rev", help="exact NUR commit; default resolves NUR once")
+    parser.add_argument(
+        "--rev", help="exact Albedo commit; default resolves the albedo input once"
+    )
     parser.add_argument(
         "--report", type=Path, default=Path("/tmp/albedo-upstream-update.json")
     )
@@ -440,7 +449,7 @@ def main():
         if args.sync_manifests:
             return sync_manifests(ROOT)
         return update(
-            ROOT, args.nur_rev, args.report.resolve(), args.apply_conflicts
+            ROOT, args.rev, args.report.resolve(), args.apply_conflicts
         )
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         if not args.report.resolve().is_relative_to(ROOT.resolve()):

@@ -1,4 +1,4 @@
-{self, ...}: {
+{inputs, ...}: {
   perSystem = {
     # keep-sorted start
     pkgs,
@@ -8,13 +8,29 @@
   }: let
     inherit (pkgs) mkShell;
 
-    upstream = self.packages.${system}.albedo-defaults.server.src;
+    upstreamPkgs = inputs.albedo.inputs.nixpkgs.legacyPackages.${system};
+    beam = upstreamPkgs.beam.packages.erlang_29;
   in {
-    devShells.default = mkShell {
-      shellHook = ''
-        mkdir -p .direnv
-        ln -sfn ${upstream} .direnv/albedo-upstream
-      '';
+    devShells = {
+      default = mkShell {
+        shellHook = ''
+          mkdir -p .direnv
+          ln -sfn ${inputs.albedo} .direnv/albedo-upstream
+        '';
+      };
+
+      # The toolchains of upstream's builds, for scripts/overlay-tree.sh.
+      overlay-tree = upstreamPkgs.mkShell {
+        packages = [
+          # keep-sorted start
+          (beam.rebar3WithPlugins {plugins = [beam.pc];})
+          beam.erlang
+          upstreamPkgs.gleam
+          upstreamPkgs.go_1_27
+          upstreamPkgs.python314
+          # keep-sorted end
+        ];
+      };
     };
   };
 }

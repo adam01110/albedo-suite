@@ -5,99 +5,279 @@
   # keep-sorted end
   ...
 }: {
-  perSystem = {pkgs, ...}: let
+  perSystem = {
+    # keep-sorted start
+    pkgs,
+    system,
+    # keep-sorted end
+    ...
+  }: let
     inherit
       (builtins)
       # keep-sorted start
+      attrNames
       fromJSON
       readFile
       # keep-sorted end
       ;
-    inherit (pkgs.lib) makeBinPath;
+    inherit
+      (pkgs.lib)
+      # keep-sorted start
+      concatMapStrings
+      concatMapStringsSep
+      filter
+      makeBinPath
+      optionalString
+      recursiveUpdate
+      # keep-sorted end
+      ;
     inherit
       (pkgs)
       # keep-sorted start
-      callPackage
+      makeBinaryWrapper
       runCommand
       symlinkJoin
       # keep-sorted end
       ;
 
-    inherit (nur.repos.adam0) albedo-git;
-
-    nur = import inputs.nur {
-      inherit pkgs;
-      nurpkgs = pkgs;
-    };
+    # Upstream's inputs stay on upstream's lock, so its fixed-output hashes hold.
+    upstream = inputs.albedo;
     pin = fromJSON (readFile ../../upstream/pin.json);
 
     toolPath = makeBinPath [
       # keep-sorted start
       pkgs.rtk
-      self.packages.${pkgs.stdenv.hostPlatform.system}.albedo-fff
+      self.packages.${system}.albedo-fff
       # keep-sorted end
     ];
 
     license = import ../albedo-license.nix {inherit (pkgs) lib;};
 
-    # Dependency notices need the build tree; suite-wide files stay out of it.
-    withDependencyNotices = package:
-      package.overrideAttrs (old: {
-        meta = (old.meta or {}) // {inherit license;};
-        postInstall =
-          (old.postInstall or "")
+    # Pristine upstream plus both overlays: the tree upstream's flake builds.
+    # The checksums guard the files the overlays replace against upstream drift.
+    source = assert upstream.rev == pin.rev && upstream.narHash == pin.narHash;
+      runCommand "albedo-suite-source" {} ''
+        cp -r ${upstream} $out
+        chmod -R u+w $out
+        cd $out
+        sha256sum --check --quiet ${../../upstream/server.sha256} ${../../upstream/client.sha256}
+        cp -r --no-preserve=mode ${../../src/server}/. ${../../src/client}/. .
+      '';
+
+    # Upstream's flake evaluated from that tree (import from derivation). Its
+    # mkFlake gains one module, which exports the per-library builds the suite
+    # tests link.
+    built = let
+      inherit (upstream.inputs) flake-parts;
+      exports.perSystem = {workspaceLibraries, ...}: {
+        legacyPackages.albedoSuite = {inherit workspaceLibraries;};
+      };
+      flakeInputs =
+        upstream.inputs
+        // {
+          self =
+            built
+            // {
+              inputs = flakeInputs;
+              outPath = source;
+            };
+          flake-parts = recursiveUpdate flake-parts {
+            lib.mkFlake = args: module: flake-parts.lib.mkFlake args {imports = [module exports];};
+          };
+        };
+    in
+      (import "${source}/flake.nix").outputs flakeInputs;
+    upstreamPackages = built.packages.${system};
+    inherit (built.legacyPackages.${system}.albedoSuite) workspaceLibraries;
+    upstreamPkgs = upstream.inputs.nixpkgs.legacyPackages.${system};
+
+    # Upstream's registry filter keeps only packaged extensions' imports; the
+    # suite's extensions are daemon modules, so they join its list.
+    registryPackages = "-v packages='";
+    suiteExtensions = map (name: "albedo_ext_${name}/extension") [
+      # keep-sorted start
+      "formatter"
+      "linter"
+      "lsp"
+      "zed"
+      # keep-sorted end
+    ];
+
+    # The suite ships neither the iMessage bridge nor the browser client.
+    daemon = (upstreamPackages.daemon.override {photon = pkgs.emptyDirectory;}).overrideAttrs (old: {
+      meta = old.meta // {inherit license;};
+      buildPhase = assert pkgs.lib.hasInfix registryPackages old.buildPhase;
+        builtins.replaceStrings [registryPackages] ["${registryPackages}${toString suiteExtensions} "] old.buildPhase;
+      postInstall =
+        (old.postInstall or "")
+        + ''
+          wrapProgram "$out/bin/albedo-daemon" --prefix PATH : ${toolPath}
+        '';
+    });
+
+    # Go vendors the replaced Bubble Tea module, so the module derivation keeps
+    # upstream's copy and upstream's vendorHash; the suite's goes in after
+    # configure.
+    renderer = "cli/third_party/bubbletea/cursed_renderer.go";
+    client = showDiffs:
+      upstreamPackages.albedo-client.overrideAttrs (old: {
+        # Only the cmd packages' tests run here; the suite adds the rest. The
+        # readers of ALBEDO_TEST_DAEMON are cli/internal/storage and
+        # cli/test/e2e, which no derivation here builds, so the client does
+        # not wait for the server.
+        ALBEDO_TEST_DAEMON = "";
+        meta = old.meta // {inherit license;};
+        nativeCheckInputs = (old.nativeCheckInputs or []) ++ [pkgs.zoxide];
+        passthru =
+          old.passthru
+          // {
+            overrideModAttrs = pkgs.lib.composeExtensions old.passthru.overrideModAttrs (_: _: {
+              postPatch = ''
+                install -m644 ${upstream}/${renderer} ${renderer}
+              '';
+            });
+          };
+        postPatch =
+          (old.postPatch or "")
+          + optionalString (!showDiffs) ''
+            substituteInPlace cli/internal/tui/chat.go --replace-fail "DisplayFlags{Diffs: true}" "DisplayFlags{}"
+            rm cli/internal/tui/default_diffs_test.go
+          ''
           + ''
-            doc="$out/share/doc/albedo-suite"
-            mkdir -p "$doc/dependency-notices"
-            for dependencies in build/packages vendor cli/vendor "''${cargoDeps-}"; do
-              if [ -d "$dependencies" ]; then
-                target="$doc/dependency-notices/$(basename "$dependencies")"
-                (
-                  cd "$dependencies"
-                  find . -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'copyright*' \) -print0 | while IFS= read -r -d "" notice; do
-                    install -Dm644 "$notice" "$target/$notice"
-                  done
-                )
-              fi
-            done
+            # Test exchanges are checked against the contract the suite serves.
+            install -Dm644 ${source}/docs/openapi.yaml docs/openapi.yaml
+            # The packages tested here must not need the daemon blanked above.
+            if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,daemon,webui,terminal,tui}; then exit 1; fi
+          '';
+        postConfigure =
+          (old.postConfigure or "")
+          + ''
+            chmod u+w vendor/charm.land/bubbletea/v2
+            install -m644 ../${renderer} vendor/charm.land/bubbletea/v2/cursed_renderer.go
+          '';
+        # Tests keep buildPhase's -trimpath, so they reuse its objects instead
+        # of recompiling every package without it.
+        checkPhase = let
+          strip = ''
+            # We do not set trimpath for tests, in case they reference test assets
+            export GOFLAGS=''${GOFLAGS//-trimpath/}
+          '';
+        in
+          assert pkgs.lib.hasInfix strip old.checkPhase;
+            builtins.replaceStrings [strip] [""] old.checkPhase;
+        postCheck =
+          (old.postCheck or "")
+          + ''
+            # The whole daemon package: a test without a name filter cannot be
+            # left out of every check.
+            go test ./internal/app ./internal/cli ./internal/currency ./internal/daemon ./internal/webui -count=1
+            # One run links each test binary once; a prefix may name tests in
+            # several packages, as TestProp names every property test.
+            go test ./internal/config ./internal/terminal ./internal/tui ./internal/tui/chrome -run '^(TestAccountAvailability|TestActivity|TestAgentsGlance|TestBase16|TestComposerScope|TestContext|TestOpenCodeGo|TestProp|TestProviderAvailability|TestQuota|TestSessionListCostLeftOfAge|TestSessionViewerTotalCostTopRight|TestSuiteEscape|TestSuiteInline|TestToolImages|TestTurnNotify|TestUsage|TestVim|TestZed|TestZoxide${optionalString showDiffs "|TestDefaultDiffVisibility$"})' -count=1 -v
           '';
       });
 
-    # Whole-suite notices and the source link sit in a symlink wrapper, so
+    # License files from each component's dependency sources, kept apart from
+    # the builds so collecting them never rebuilds a component.
+    collectNotices = name: roots:
+      runCommand "albedo-${name}-dependency-notices" {} ''
+        ${concatMapStrings (root: ''
+            (
+              cd ${root}
+              find -L . -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'copyright*' \) -print0 | while IFS= read -r -d "" notice; do
+                install -Dm644 "$notice" "$out/${baseNameOf root}/$notice"
+              done
+            )
+          '')
+          roots}
+      '';
+    manifest = fromTOML (readFile "${source}/apps/albedo/manifest.toml");
+    # The Hex packages the daemon locks, unpacked as Gleam stages them.
+    hexSources = runCommand "albedo-hex-sources" {} ''
+      ${(upstreamPkgs.callPackage "${source}/nix/packages/gleam-deps.nix" {} manifest).stage}
+      mv build/packages $out
+    '';
+
+    # Whole-suite notices and the source links sit in a symlink wrapper, so
     # editing docs, tests or Nix outside a component's inputs reuses its build.
-    withSuiteNotices = package: let
-      unwrapped = withDependencyNotices package;
-    in
+    withSuiteNotices = notices: package:
       symlinkJoin {
-        inherit (unwrapped) name;
-        paths = [unwrapped];
+        inherit (package) name;
+        paths = [package];
         postBuild = ''
           doc="$out/share/doc/albedo-suite"
           mkdir -p "$doc/source" "$doc/LICENSES"
+          cp -r ${notices} "$doc/dependency-notices"
           cp ${../../LICENSE} "$doc/LICENSE"
           cp ${../../THIRD_PARTY_NOTICES.md} "$doc/THIRD_PARTY_NOTICES.md"
           cp -r --no-preserve=mode ${../../LICENSES}/. "$doc/LICENSES"
           cp ${../../docs/package-sources.md} "$doc/SOURCE.md"
-          cp ${albedo-git.src}/native/render/fonts/JetBrainsMono-OFL.txt "$doc/LICENSES/JetBrainsMono-OFL.txt"
+          cp ${upstream}/native/render/fonts/JetBrainsMono-OFL.txt "$doc/LICENSES/JetBrainsMono-OFL.txt"
           ln -s ${self.outPath} "$doc/source/suite"
-          ln -s ${albedo-git.src} "$doc/source/upstream"
+          ln -s ${upstream} "$doc/source/upstream"
         '';
         passthru =
-          (unwrapped.passthru or {})
+          (package.passthru or {})
           // {
-            inherit unwrapped;
-            inherit (unwrapped) src version;
+            unwrapped = package;
+            inherit (package) version;
           };
-        meta = unwrapped.meta // {inherit license;};
+        meta = package.meta // {inherit license;};
       };
 
-    withServerSources = package: let
-      # The property suites run with the suite tests, at few cases each.
-      propertyModules = map (pkgs.lib.removeSuffix ".gleam") (builtins.filter (pkgs.lib.hasSuffix "_prop.gleam") (builtins.attrNames (builtins.readDir ../../test/proptest)));
-      propertySources = pkgs.lib.fileset.toSource {
-        root = ../../test/proptest;
-        fileset = pkgs.lib.fileset.fileFilter (file: file.hasExt "gleam" || file.hasExt "erl" || file.name == "fake_mcp_record.py") ../../test/proptest;
+    suiteAlbedo = {
+      # keep-sorted start
+      showDiffs,
+      suiteNotices ? true,
+      # keep-sorted end
+    }: let
+      notices = name: roots: package:
+        if suiteNotices
+        then withSuiteNotices (collectNotices name roots) package
+        else package;
+      clientBuild = client showDiffs;
+      components = {
+        client = notices "client" [clientBuild.goModules] clientBuild;
+        server = notices "server" [hexSources "${source}/vendor"] daemon;
+        render = notices "render" [upstreamPackages.render.cargoDeps] upstreamPackages.render;
       };
+      launch = "--set-default ALBEDO_DAEMON ${components.server}/bin/albedo-daemon";
+    in
+      symlinkJoin {
+        pname = "albedo-suite";
+        inherit (daemon) version;
+        paths = [components.client components.server];
+        nativeBuildInputs = [makeBinaryWrapper];
+        # Upstream's composite, without the web UI and the iMessage bridge.
+        postBuild = ''
+          for name in albedo albedo-{acp,tui,web}; do
+            rm $out/bin/$name
+            makeBinaryWrapper ${components.client}/bin/$name $out/bin/$name --inherit-argv0 ${launch}
+          done
+          makeBinaryWrapper ${components.client}/libexec/albedo/albedo-server $out/bin/albedo-server ${launch}
+        '';
+        passthru =
+          components
+          // {
+            inherit source upstream;
+            daemon = components.server;
+          }
+          # The same composite without suite notices, which link the whole
+          # tree, so E2E checks survive docs, test and Nix edits.
+          // pkgs.lib.optionalAttrs suiteNotices {
+            withoutSuiteNotices = suiteAlbedo {
+              inherit showDiffs;
+              suiteNotices = false;
+            };
+          };
+        meta = daemon.meta // {inherit license;};
+      };
+
+    # The suite and upstream daemon tests compile as their own package against
+    # upstream's per-library builds and the Hex packages the daemon's manifest
+    # locks, dev dependencies included.
+    serverTests = let
+      inherit (pkgs.lib) fileset removeSuffix;
       suiteTests = [
         # keep-sorted start
         "suite_account_availability_test"
@@ -125,291 +305,115 @@
         "suite_zed_test"
         # keep-sorted end
       ];
-    in
-      withSuiteNotices (package.overrideAttrs (old: let
-        esqliteVersion = "0.9.0";
-        esqliteChecksum = "CCF72258A4EE152EC7AD92AA9A03552EB6CA1B06B65C93AD5B6E55C302E05855";
-        # The NIF builds once with the server's tools, at the shipment's own
-        # path and in Gleam's rebar3 environment, so suite edits never
-        # recompile sqlite3.c. The server's fixup strips the installed copy.
-        esqlite = pkgs.stdenv.mkDerivation {
-          pname = "esqlite-nif";
-          version = esqliteVersion;
-          src = pkgs.fetchurl {
-            url = "https://repo.hex.pm/tarballs/esqlite-${esqliteVersion}.tar";
-            sha256 = pkgs.lib.toLower esqliteChecksum;
-          };
-          inherit (old) nativeBuildInputs;
-          unpackPhase = ''
-            dir="$NIX_BUILD_TOP/${old.sourceRoot}/build/prod/erlang/esqlite"
-            mkdir -p "$dir"
-            tar -xOf "$src" contents.tar.gz | tar -xz -C "$dir"
-            cd "$dir"
-          '';
-          buildPhase = ''
-            export HOME="$TMPDIR/home"
-            ERL_LIBS='../*/ebin' REBAR_BARE_COMPILER_OUTPUT_DIR="$PWD" REBAR_PROFILE=prod REBAR_SKIP_PROJECT_PLUGINS=true TERM=dumb \
-              rebar3 bare compile --paths '../*/ebin'
-          '';
-          installPhase = "install -Dm755 priv/esqlite3_nif.so $out/priv/esqlite3_nif.so";
-          dontFixup = true;
-        };
-      in {
-        # The daemon builds in apps/albedo, but the overlay mirrors the whole
-        # source tree, outside the writable source root. Fail on upstream drift
-        # before installing editable source files.
-        postPatch =
-          ''
-            root=../..
-            test -f "$root/apps/albedo/gleam.toml"
-            chmod -R u+w "$root"
-            (cd "$root" && sha256sum --check ${../../upstream/server.sha256})
-            cp -r --no-preserve=mode ${../../src/server}/. "$root"
-          ''
-          + (old.postPatch or "");
-        doCheck = true;
-        # The lazy MCP test drives upstream's Python fake stdio server.
-        nativeCheckInputs = (old.nativeCheckInputs or []) ++ [pkgs.python3];
-        buildPhase = let
-          export = "\ngleam export erlang-shipment\n";
-        in
-          assert pkgs.lib.hasInfix export old.buildPhase;
-            builtins.replaceStrings [export] [
-              ''
-
-                # The Gleam build copies the staged package, then runs rebar3 on
-                # it; without its pc hook, rebar3 compiles only the Erlang
-                # modules and keeps the prebuilt NIF.
-                grep -q '^  { name = "esqlite", version = "${esqliteVersion}", .*outer_checksum = "${esqliteChecksum}" },$' manifest.toml
-                pushd build/packages/esqlite >/dev/null
-                mv rebar.config.script rebar.config.pc.script
-                echo '{ok, Config} = file:script("rebar.config.pc.script"), lists:keydelete(provider_hooks, 1, Config).' >rebar.config.script
-                install -Dm755 ${esqlite}/priv/esqlite3_nif.so priv/esqlite3_nif.so
-                popd >/dev/null
-                ${export}''
-            ]
-            old.buildPhase;
-        # The suite and upstream tests compile as their own package against the
-        # shipment's build, with gleeunit (a dev dependency), so the workspace
-        # never compiles a second time.
-        postCheck =
-          (old.postCheck or "")
-          + ''
-            lib="$TMPDIR/suite-lib"
-            tests="$TMPDIR/suite-tests"
-            mkdir -p "$lib" "$tests/src" "$tests/test"
-            ln -s "$PWD"/build/prod/erlang/* "$lib"
-            # The tests depend on the daemon and on its direct dependencies.
-            grep -q '^name = "albedo"$' gleam.toml
-            grep -q '^\[dependencies\]$' gleam.toml
-            sed -e 's/^name = "albedo"$/name = "albedo_suite_tests"/' -e 's/^\[dependencies\]$/&\nalbedo = ">= 0.0.0"/' gleam.toml >"$tests/gleam.toml"
-            # Upstream's tests only compile here, against the overlaid source;
-            # the suite's copies go in after them, so a shared name keeps the suite's.
-            cp -r test/. "$tests/test"
-            ${pkgs.lib.concatMapStrings (module: "cp ${../../test + "/${module}.gleam"} \"$tests/test/${module}.gleam\"\n") suiteTests}
-            # A helper a listed module imports needs no main of its own.
-            cp ${../../test + "/suite_quota_fixtures.gleam"} "$tests/test/suite_quota_fixtures.gleam"
-            cp ${../../test/albedo_zed_login_test.erl} "$tests/test/albedo_zed_login_test.erl"
-            cp ${../../test/albedo_zed_prop.erl} "$tests/test/albedo_zed_prop.erl"
-            cp ${../../test/albedo_zed_callback_prop.erl} "$tests/test/albedo_zed_callback_prop.erl"
-            cp -r --no-preserve=mode ${propertySources}/. "$tests/test"
-            # The lazy MCP properties start this server by its relative path.
-            cp ${propertySources}/fake_mcp_record.py test/fake_mcp_record.py
-            gleam compile-package --target erlang --package build/packages/gleeunit --out "$lib/gleeunit" --lib "$lib"
-            # gleeunit 1.11 lists its dev-only `testhelper`, which Hex does not
-            # ship, among the applications every test main starts.
-            sed -z -i 's/,[[:space:]]*testhelper\]/]/' "$lib/gleeunit/ebin/gleeunit.app"
-            # Upstream's property helper and qcheck are dev dependencies the
-            # shipment leaves out; both test suites use them.
-            for package in gleam_regexp gleam_yielder prng qcheck; do
-              gleam compile-package --target erlang --package "build/packages/$package" --out "$lib/$package" --lib "$lib"
-            done
-            gleam compile-package --target erlang --package ../../packages/albedo_property --out "$lib/albedo_property" --lib "$lib"
-            gleam compile-package --target erlang --package "$tests" --out "$lib/albedo_suite_tests" --lib "$lib"
-            # The mains run in separate VMs at once; their logs print in list order.
-            # PROPTEST_COUNT scales each property's cases; longer runs use
-            # scripts/proptest-server.sh.
-            export PROPTEST_COUNT=20
-            failed=0
-            run_mains() {
-              local modules=("$@") pids=() status i
-              for module in "''${modules[@]}"; do
-                erl -pa "$lib"/*/ebin -noshell -eval "albedo@@main:run($module)" >"$TMPDIR/$module.log" 2>&1 &
-                pids+=("$!")
-              done
-              for i in "''${!modules[@]}"; do
-                status=0
-                wait "''${pids[$i]}" || status=$?
-                echo "''${modules[$i]} exited with $status"
-                cat "$TMPDIR/''${modules[$i]}.log"
-                ((status == 0)) || failed=1
-              done
-            }
-            # The suite tests have tight deadlines, so the property VMs start
-            # only after they finish.
-            run_mains ${toString suiteTests}
-            run_mains ${toString propertyModules}
-            ((failed == 0))
-          '';
-        postInstall =
-          (old.postInstall or "")
-          + ''
-            wrapProgram "$out/bin/albedo-daemon" --prefix PATH : ${toolPath}
-            # Each module load otherwise probes every ebin directory on the
-            # path; store paths never change, so their listings are cached,
-            # while "." stays last and uncached. The cache lasts until
-            # boot_code.prepare republishes the path (production, ALBEDO_PRELOAD
-            # unset), so it mainly speeds test daemons (ALBEDO_PRELOAD=0) and
-            # the start of production boots.
-            substituteInPlace "$out/lib/albedo/entrypoint.sh" --replace-fail \
-              '-eval "$PACKAGE@@main:run($PACKAGE)"' \
-              '-eval "code:set_path(code:get_path() -- [\".\"], cache), code:add_pathz(\".\")" -eval "$PACKAGE@@main:run($PACKAGE)"'
-            # OTP's own modules load first during VM start, before the cache,
-            # so the shipment goes after them; that matches -pa only while no
-            # shipped module or application shares an OTP one's name.
-            # Dirs given with -pa in ERL_FLAGS or ERL_AFLAGS now precede it too.
-            otp=$(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().')
-            names() { find -L "$1" -path '*/ebin/*' \( -name '*.beam' -o -name '*.app' \) -printf '%f\n' | sort -u; }
-            names "$out/lib/albedo" >"$TMPDIR/shipped-names"
-            names "$otp/lib" >"$TMPDIR/otp-names"
-            if ! grep -Fqx lists.beam "$TMPDIR/otp-names" || ! grep -Fqx kernel.app "$TMPDIR/otp-names" \
-              || ! grep -Fqx albedo@@main.beam "$TMPDIR/shipped-names" || ! grep -Fqx albedo.app "$TMPDIR/shipped-names"; then
-              echo "The OTP shadowing guard found no modules to compare" >&2
-              exit 1
-            fi
-            comm -12 "$TMPDIR/shipped-names" "$TMPDIR/otp-names" >"$TMPDIR/shadowed-names"
-            if [[ -s "$TMPDIR/shadowed-names" ]]; then
-              echo "Shipped modules or applications shadow OTP's:" >&2
-              cat "$TMPDIR/shadowed-names" >&2
-              exit 1
-            fi
-            substituteInPlace "$out/lib/albedo/entrypoint.sh" --replace-fail '-pa "$BASE"/*/ebin' '-pz "$BASE"/*/ebin'
-          '';
-        # Seal after fixup rewrites the installed application.
-        postFixup =
-          (old.postFixup or "")
-          + ''
-            ALBEDO_BUILD_APP="$out/lib/albedo/albedo" erl +S 2:2 -pa "$out/lib/albedo"/*/ebin -noshell -eval 'application:ensure_all_started(crypto), {ok, nil} = albedo@lifecycle@build_identity:seal_build(unicode:characters_to_binary(os:getenv("ALBEDO_BUILD_APP"))), halt().'
-          '';
-      }));
-
-    withClientSources = showDiffs: package: let
-      clientSources = builtins.path {
-        path = ../../src/client;
-        filter = path: _: showDiffs || !(builtins.elem (baseNameOf path) ["default_diffs_test.go"]);
+      # The listed mains, with the helpers they import, which need no main.
+      testSources = fileset.toSource {
+        root = ../../test;
+        fileset = fileset.unions (map (name: ../../test + "/${name}") (map (module: "${module}.gleam") suiteTests
+          ++ [
+            # keep-sorted start
+            "albedo_zed_callback_prop.erl"
+            "albedo_zed_login_test.erl"
+            "albedo_zed_prop.erl"
+            "suite_quota_fixtures.gleam"
+            # keep-sorted end
+          ]));
       };
+      propertySources = fileset.toSource {
+        root = ../../test/proptest;
+        fileset = fileset.fileFilter (file: file.hasExt "gleam" || file.hasExt "erl" || file.name == "fake_mcp_record.py") ../../test/proptest;
+      };
+      propertyModules = map (removeSuffix ".gleam") (filter (pkgs.lib.hasSuffix "_prop.gleam") (attrNames (builtins.readDir ../../test/proptest)));
+      hex = upstreamPackages.workspace-hex;
+      # The path dependencies the daemon's manifest locks, by package name.
+      libraries = map (p: {
+        inherit (p) name;
+        library = workspaceLibraries.${pkgs.lib.removePrefix "../../" p.path};
+      }) (filter (p: p.source == "local") manifest.packages);
+      otpNames = pkgs.lib.escapeShellArg (concatMapStringsSep "," (p: "${p.name}=${p.otp_app}") (filter (p: p ? otp_app && p.otp_app != p.name) manifest.packages));
     in
-      # Only the cmd packages' tests run in this derivation; the suite adds the rest.
-      # The readers of ALBEDO_TEST_DAEMON are cli/internal/storage and
-      # cli/test/e2e, which no derivation here builds, so the client does not
-      # wait for the server.
-      assert package ? ALBEDO_TEST_DAEMON;
-      assert package.subPackages == ["cmd/albedo" "cmd/albedo-acp" "cmd/albedo-server" "cmd/albedo-tui" "cmd/albedo-web"];
-        withSuiteNotices (package.overrideAttrs (old: {
-          ALBEDO_TEST_DAEMON = "";
-          nativeCheckInputs = (old.nativeCheckInputs or []) ++ [pkgs.zoxide];
-          # Vendored modules stay pristine so NUR's vendorHash still holds; the
-          # replaced Bubble Tea file is installed after configure instead.
-          passthru =
-            old.passthru
-            // {
-              overrideModAttrs = pkgs.lib.composeExtensions old.passthru.overrideModAttrs (_: _: {
-                postPatch = old.postPatch or "";
-              });
-            };
-          postPatch =
-            ''
-              sha256sum --check ${../../upstream/client.sha256}
-              cp -r --no-preserve=mode ${clientSources}/. .
-              # Test exchanges are checked against the contract the suite serves.
-              install -m644 ${../../src/server/docs/openapi.yaml} docs/openapi.yaml
-              ${pkgs.lib.optionalString (!showDiffs) ''substituteInPlace cli/internal/tui/chat.go --replace-fail "DisplayFlags{Diffs: true}" "DisplayFlags{}"''}
-              # The packages tested here must not need the daemon blanked above.
-              if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,daemon,webui,terminal,tui}; then exit 1; fi
-            ''
-            + (old.postPatch or "");
-          # Go builds the replaced Bubble Tea module from vendor/, not third_party/.
-          postConfigure =
-            (old.postConfigure or "")
-            + ''
-              chmod u+w vendor/charm.land/bubbletea/v2
-              install -m644 ${clientSources}/cli/third_party/bubbletea/cursed_renderer.go vendor/charm.land/bubbletea/v2/cursed_renderer.go
-            '';
-          # Tests keep buildPhase's -trimpath, so they reuse its objects instead
-          # of recompiling every package without it.
-          checkPhase = let
-            strip = ''
-              # We do not set trimpath for tests, in case they reference test assets
-              export GOFLAGS=''${GOFLAGS//-trimpath/}
-            '';
-          in
-            assert pkgs.lib.hasInfix strip old.checkPhase;
-              builtins.replaceStrings [strip] [""] old.checkPhase;
-          postCheck =
-            (old.postCheck or "")
-            + ''
-              # The whole daemon package: a test without a name filter cannot be
-              # left out of every check.
-              go test ./internal/app ./internal/cli ./internal/currency ./internal/daemon ./internal/webui -count=1
-              # One run links each test binary once; a prefix may name tests in
-              # several packages, as TestProp names every property test.
-              go test ./internal/config ./internal/terminal ./internal/tui ./internal/tui/chrome -run '^(TestAccountAvailability|TestActivity|TestAgentsGlance|TestBase16|TestComposerScope|TestContext|TestOpenCodeGo|TestProp|TestProviderAvailability|TestQuota|TestSessionListCostLeftOfAge|TestSessionViewerTotalCostTopRight|TestSuiteEscape|TestSuiteInline|TestToolImages|TestTurnNotify|TestUsage|TestVim|TestZed|TestZoxide${pkgs.lib.optionalString showDiffs "|TestDefaultDiffVisibility$"})' -count=1 -v
-            '';
-        }));
+      runCommand "albedo-server-tests" {
+        nativeBuildInputs = [
+          # keep-sorted start
+          upstreamPkgs.beam.packages.erlang_29.erlang
+          upstreamPkgs.gleam
+          upstreamPkgs.python3
+          # keep-sorted end
+        ];
+      } ''
+        export HOME="$TMPDIR/home"
+        lib="$TMPDIR/lib"
+        tests="$TMPDIR/suite-tests"
+        mkdir -p "$HOME" "$lib" "$tests/src"
+        ln -s ${hex}/*/ "$lib/"
+        ${concatMapStrings (l: "ln -s ${l.library} \"$lib/${l.name}\"\n") libraries}
+        # gleeunit 1.11 lists its dev-only `testhelper`, which Hex does not
+        # ship, among the applications every test main starts.
+        rm "$lib/gleeunit"
+        cp -r --no-preserve=mode ${hex}/gleeunit "$lib/gleeunit"
+        sed -z -i 's/,[[:space:]]*testhelper\]/]/' "$lib/gleeunit/ebin/gleeunit.app"
 
-    suiteAlbedo = {
-      showDiffs,
-      suiteNotices ? true,
-    }:
-      assert albedo-git.src.outputHash == pin.narHash;
-        (albedo-git.override {
-          # The suite ships neither the iMessage bridge nor the browser client.
-          withPhoton = false;
-          withWeb = false;
-          callPackage = path: args: let
-            # Builds depend on unwrapped components, never on suite notices.
-            package = callPackage path (builtins.mapAttrs (_: arg: arg.unwrapped or arg) args);
-            name = baseNameOf path;
-            notices = component:
-              if suiteNotices
-              then component
-              else component.unwrapped;
-          in
-            if name == "server.nix"
-            then notices (withServerSources package)
-            else if name == "client.nix"
-            then notices (withClientSources showDiffs package)
-            else if name == "render.nix"
-            then notices (withSuiteNotices package)
-            else package;
-        }).overrideAttrs (old: {
-          meta = (old.meta or {}) // {inherit license;};
-          # The same composite without suite notices, which link the whole
-          # tree, so E2E checks survive docs, test and Nix edits.
-          passthru =
-            (old.passthru or {})
-            // pkgs.lib.optionalAttrs suiteNotices {
-              withoutSuiteNotices = suiteAlbedo {
-                inherit showDiffs;
-                suiteNotices = false;
-              };
-            };
-        });
+        cp -r --no-preserve=mode ${source} source
+        cd source/apps/albedo
+        # The daemon compiles as the shipment compiles it, priv/python included.
+        rm priv/python
+        cp -r ../../python priv/python
+        gleam compile-package --target erlang --no-dev --package . --out "$lib/albedo" --lib "$lib" --otp-app-names ${otpNames}
+
+        # The tests depend on the daemon and on its direct dependencies.
+        grep -q '^name = "albedo"$' gleam.toml
+        grep -q '^\[dependencies\]$' gleam.toml
+        sed -e 's/^name = "albedo"$/name = "albedo_suite_tests"/' -e 's/^\[dependencies\]$/&\nalbedo = ">= 0.0.0"/' gleam.toml >"$tests/gleam.toml"
+        # Upstream's tests compile against the overlaid source; the suite's go
+        # in after them, so a shared name keeps the suite's.
+        cp -r test "$tests/test"
+        cp -r --no-preserve=mode ${testSources}/. ${propertySources}/. "$tests/test"
+        # The lazy MCP properties start this server by its relative path.
+        cp ${propertySources}/fake_mcp_record.py test/fake_mcp_record.py
+        gleam compile-package --target erlang --package "$tests" --out "$lib/albedo_suite_tests" --lib "$lib" --otp-app-names ${otpNames}
+
+        # Each main runs in its own VM, all at once; logs print in list order.
+        # PROPTEST_COUNT scales each property's cases; longer runs use
+        # scripts/proptest-server.sh.
+        export PROPTEST_COUNT=20
+        failed=0
+        run_mains() {
+          local pids=() module status i
+          for module in "$@"; do
+            # compile-package writes no albedo@@main; this is its run/1.
+            erl -pa "$lib"/*/ebin -noshell -eval "io:setopts(user, [binary, {encoding, utf8}]), io:setopts(standard_error, [{encoding, utf8}]), {ok, _} = application:ensure_all_started(albedo), $module:main(), halt(0)." >"$TMPDIR/$module.log" 2>&1 &
+            pids+=("$!")
+          done
+          for i in "''${!pids[@]}"; do
+            module=''${*:i+1:1}
+            status=0
+            wait "''${pids[$i]}" || status=$?
+            echo "$module exited with $status"
+            cat "$TMPDIR/$module.log"
+            ((status == 0)) || failed=1
+          done
+        }
+        # The suite tests have tight deadlines, so the property VMs start only
+        # after they finish.
+        run_mains ${toString suiteTests}
+        run_mains ${toString propertyModules}
+        ((failed == 0))
+        touch $out
+      '';
   in {
     packages = {
       # keep-sorted start
       albedo-defaults = suiteAlbedo {showDiffs = true;};
       albedo-patched = suiteAlbedo {showDiffs = false;};
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.albedo-defaults;
+      default = self.packages.${system}.albedo-defaults;
       # keep-sorted end
     };
 
-    checks.source-baseline = runCommand "albedo-source-baseline" {} ''
-      cd ${albedo-git.src}
-      sha256sum --check ${../../upstream/server.sha256}
-      sha256sum --check ${../../upstream/client.sha256}
-      touch $out
-    '';
+    checks = {
+      # keep-sorted start
+      server-tests = serverTests;
+      source-baseline = source;
+      # keep-sorted end
+    };
   };
 
   flake.overlays.default = final: _: {

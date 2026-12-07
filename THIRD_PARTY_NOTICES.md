@@ -67,6 +67,6 @@ uses upstream's native catalog filtering without a suite fixture change.
 
 Upstream's complete third-party notices are preserved in
 `LICENSES/albedo-THIRD_PARTY_NOTICES.md`. Dependencies and packaged runtime
-components remain under their original licenses. Builds use upstream through
-the independently locked NUR package definitions rather than vendoring all its
-code or dependencies into this repository.
+components remain under their original licenses. Builds use upstream's own
+locked flake and package definitions rather than vendoring all its code or
+dependencies into this repository.

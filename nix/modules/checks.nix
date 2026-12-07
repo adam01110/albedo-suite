@@ -33,10 +33,10 @@
     };
     # The E2E checks build at once; letting each widen to every spare core
     # triples daemon boots, so each runs two private daemons at a time.
-    e2eRunner = "python3 ${e2eScript} --source ${runtime.server.src} --suite ${e2eSuite} --package ${e2ePackage} --exclusive-jobs 2";
+    e2eRunner = "python3 ${e2eScript} --source ${runtime.upstream} --suite ${e2eSuite} --package ${e2ePackage} --exclusive-jobs 2";
 
-    # Pinned upstream python with the suite overlay, assembled as the server
-    # build assembles priv/python, without waiting for the package builds.
+    # Pinned upstream python with the suite overlay, as the server build
+    # copies it to priv/python, without waiting for the package builds.
     # The property files need hypothesis, on the kernel runtime's Python.
     propertyPython = pkgs.python314.withPackages (python: [python.hypothesis]);
     # The property files find the scripts and sources beside them.
@@ -49,11 +49,7 @@
       ];
     };
 
-    pythonSources = runCommand "albedo-python-sources" {} ''
-      cp -r ${runtime.server.src}/python $out
-      chmod -R u+w $out
-      cp -r --no-preserve=mode ${../../src/server/python}/. $out
-    '';
+    pythonSources = "${runtime.source}/python";
   in {
     checks.upstream-update =
       runCommand "albedo-upstream-update-tests" {
@@ -176,9 +172,7 @@
         touch $out
       '';
 
-    checks.package-layout = assert pkgs.lib.hasInfix "--no-preserve=mode" runtime.server.unwrapped.postPatch;
-    assert pkgs.lib.hasInfix "--no-preserve=mode" runtime.client.unwrapped.postPatch;
-    assert !(suitePackages ? albedo-web);
+    checks.package-layout = assert !(suitePackages ? albedo-web);
     assert !(runtime ? web);
     assert !(suitePackages.albedo-patched ? web);
     assert !(runtime ? photon);
@@ -193,7 +187,8 @@
         test -f ${runtime}/lib/albedo/albedo/priv/python/albedo_fff.mjs
         test -x ${suitePackages.albedo-fff}/bin/albedo-fff
         # The python check tests this tree before the package exists.
-        diff -r -x __pycache__ ${pythonSources} ${runtime}/lib/albedo/albedo/priv/python
+        # The shipment leaves out the Nix recipe beside the kernel Python.
+        diff -r -x __pycache__ -x package.nix ${pythonSources} ${runtime}/lib/albedo/albedo/priv/python
         # The E2E checks run the runtime's files: the runtime adds only suite
         # notices, and its launchers name the noticed components.
         launchers=(albedo albedo-acp albedo-server albedo-tui albedo-web)
@@ -203,7 +198,7 @@
           echo "Files ${runtime}/bin/$name and ${e2ePackage}/bin/$name differ" >>"$TMPDIR/launchers.diff"
         done
         diff -rq ${runtime} ${e2ePackage} >"$TMPDIR/e2e-package.diff" || (($? == 1))
-        if grep -Fvxf "$TMPDIR/launchers.diff" "$TMPDIR/e2e-package.diff" | grep -v "^Only in ${runtime}/share/doc/albedo-suite: "; then
+        if grep -Fvxf "$TMPDIR/launchers.diff" "$TMPDIR/e2e-package.diff" | grep -v -e "^Only in ${runtime}/share/doc/albedo-suite: " -e "^Only in ${runtime}: share$"; then
           echo "The E2E package must match the runtime outside suite notices" >&2
           exit 1
         fi
@@ -305,7 +300,7 @@
         export ALBEDO_PYTHON_SOURCE=$PYTHONPATH
         export ALBEDO_PY_SOURCE=${propertySuite}/src/server/python
         export ALBEDO_UPDATER=${../../scripts/update-upstream.py}
-        export ALBEDO_UPSTREAM_SOURCE=${runtime.server.src}
+        export ALBEDO_UPSTREAM_SOURCE=${runtime.upstream}
         export PROPTEST_FIND_READ_LINES=1
         export PATH=${pkgs.rtk}/bin:${pkgs.ripgrep}/bin:$PATH
         # Each file runs at its own default example count, all at once; the

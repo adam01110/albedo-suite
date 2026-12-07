@@ -131,6 +131,12 @@ def prepare_source(upstream, destination, suite):
         cases_directory,
         json.loads((suite / "test/fixtures/usage-window-fixtures.json").read_text()),
     )
+    # Upstream's editable-daemon fixtures start a source build's albedo@@main;
+    # the packaged shipment starts albedo:main() instead.
+    synchronize_typed_response_fixtures(
+        cases_directory,
+        json.loads((suite / "test/fixtures/shipment-fixtures.json").read_text()),
+    )
     for name in SUITE_CASES:
         shutil.copyfile(suite / "test" / name, cases_directory / name)
     shutil.copyfile(
@@ -235,6 +241,10 @@ def main():
         # Upstream shell-command cases use POSIX syntax; the caller's login shell may not.
         SHELL=shutil.which("bash") or "/bin/sh",
         ALBEDO_TEST_CLI=str(args.package / "bin/albedo"),
+    )
+    # Upstream's pairing case drives the package's own iroh helper.
+    environment.setdefault(
+        "ALBEDO_IROH_BIN", str(args.package / "libexec/albedo/albedo-iroh")
     )
     skipped = set(args.skip_case or ())
     targets = [

@@ -773,10 +773,10 @@ class UpdateTransactionTests(unittest.TestCase):
             json.dumps(
                 {
                     "nodes": {
-                        "nur": {
+                        "albedo": {
                             "inputs": {},
                             "locked": {"rev": "c" * 40},
-                            "original": {"repo": "NUR"},
+                            "original": {"url": "https://example.invalid/albedo"},
                         },
                         "nixpkgs": {"locked": {"rev": "fixed"}},
                     }
@@ -794,7 +794,7 @@ class UpdateTransactionTests(unittest.TestCase):
             if args[:3] == ("nix", "flake", "update"):
                 lock_file = Path(str(cwd)) / "flake.lock"
                 lock = json.loads(lock_file.read_text())
-                lock["nodes"]["nur"]["locked"]["rev"] = "d" * 40
+                lock["nodes"]["albedo"]["locked"]["rev"] = "d" * 40
                 lock_file.write_text(json.dumps(lock))
                 return ""
             raise AssertionError(args)
@@ -857,8 +857,8 @@ class UpdateTransactionTests(unittest.TestCase):
             pin = json.loads((tree.suite / "upstream/pin.json").read_text())
             self.assertEqual(pin["rev"], candidate["rev"])
             lock = json.loads((tree.suite / "flake.lock").read_text())
-            self.assertEqual(lock["nodes"]["nur"]["locked"]["rev"], "d" * 40)
-            self.assertEqual(lock["nodes"]["nur"]["original"], {"repo": "NUR"})
+            self.assertEqual(lock["nodes"]["albedo"]["locked"]["rev"], "d" * 40)
+            self.assertEqual(lock["nodes"]["albedo"]["original"], {"url": "https://example.invalid/albedo"})
             for path, content in details["conflicts"].items():
                 self.assertEqual((tree.suite / path.relative_to(tree.suite)).read_bytes(), content)
             for path in details["setAside"]:

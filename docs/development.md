@@ -9,18 +9,21 @@ adds. Edit them as ordinary Gleam, Erlang, Python and Go source.
 Upstream is a Gleam workspace: the daemon is `apps/albedo`, extensions are
 packages under `extensions/`, shared libraries under `packages/`, and kernel
 Python under `python/`. A suite file goes
-in the package whose dependencies it already uses: package manifests are not
-changed, because NUR checks the daemon's `manifest.toml` against its vendored
-copy. Suite-only providers and extensions that need core modules live in the
+in the package whose dependencies it already uses: package manifests stay
+upstream's, because upstream's per-library builds and its shared Hex derivation
+are generated from them. Suite-only providers and extensions that need core modules live in the
 daemon as `apps/albedo/src/albedo_ext_<name>/`.
 
-`nix/modules/packages.nix` uses the locked NUR package definitions. It checks the
-source hash in `upstream/pin.json` and the original files in
-`upstream/*.sha256`. It then copies the suite files before NUR's existing
-post-patch hooks run. The server builds in NUR's `apps/albedo` source root, so
-its overlay is copied two levels up, into the whole unpacked source. Upstream
-dependencies, patches and build checks remain
-in use.
+`nix/modules/packages.nix` builds with upstream's own flake, locked as the
+`albedo` input. It checks the input against the revision and hash in
+`upstream/pin.json` and the original files against `upstream/*.sha256`, copies
+both overlays onto a copy of the source (`albedo-suite-source`), and evaluates
+upstream's `flake.nix` from that tree. Upstream's packaging, per-library Gleam
+builds, vendor hashes and native helpers (render, usage, iroh) are therefore
+used as upstream ships them; the suite only adds its wrappers and tests. The
+evaluation imports from a derivation, so evaluating the packages builds the
+source tree first. Upstream's inputs stay on upstream's lock rather than
+following the suite's nixpkgs, so its fixed-output hashes hold.
 
 ## Updating upstream
 
@@ -51,23 +54,22 @@ nix fmt
 
 The checks exercise Home Manager options, source checksums, package contents,
 Python formatter, LSP and MCP bindings, RTK routing and FFF search, and the
-shell helpers. The server build's check phase also runs the suite Gleam tests,
-including the lazy MCP manager lifecycle, catalog prices and memory index. It
-builds them once in a copy of the source tree and runs each test main as its own
-VM at once, so a new test also joins `suiteTests` in `nix/modules/packages.nix`;
-the esqlite NIF builds once in its own derivation. The `python` check assembles
-`priv/python` from the pinned source and the overlay and runs its files at once,
+shell helpers. `checks.server-tests` runs the suite Gleam tests, including the
+lazy MCP manager lifecycle, catalog prices and memory index, and compiles
+upstream's daemon tests against the overlay. It compiles them once as their own
+package against upstream's per-library builds and Hex derivation, and runs each
+test main as its own VM at once, so a new test also joins `suiteTests` in
+`nix/modules/packages.nix`. The packages do not wait for it. The `python` check
+runs the overlaid `python/` tree of the source at once,
 and `package-layout` diffs that tree against the installed one. The E2E checks
 build at once, each with two private daemons. The client's own check tests only
 `cmd/albedo`, so the client does not wait for the built server; the suite's
 selections reuse the build's `-trimpath` objects.
 
 The property suites run in the same places at small case counts, so every
-check exercises them: the server's check phase runs each
-`test/proptest/*_prop.gleam` main beside the suite tests, at `PROPTEST_COUNT=20`
-and with a nice level so the suite tests' deadlines keep their CPU; qcheck and
-its dependencies come from Hex at the checksums in
-`test/proptest/hex-packages.txt`. The client's check runs every `TestProp*`
+check exercises them: `checks.server-tests` runs each
+`test/proptest/*_prop.gleam` main after the suite tests, at `PROPTEST_COUNT=20`;
+qcheck and its dependencies are dev dependencies the daemon's manifest locks. The client's check runs every `TestProp*`
 test, including `internal/config`, and the `python-properties` check runs the
 hypothesis files apart from the deadline-sensitive `python` tests. Each property prints the seed it used. `test/proptest/README.md` shows
 how to run them longer with `PROPTEST_COUNT`, `PROPTEST_SEED` and the other
@@ -86,7 +88,9 @@ Before a resize to a narrower width redraws the frame, it moves up past the rows
 the terminal rewrapped. Without it, Ghostty's reflow of a full-width row, for
 example when Hyprland narrows an unfocused window by one column, leaves one
 stale header above the frame per narrowing. Go builds the replaced module from
-`vendor/`, so `packages.nix` installs the overlay there after configure.
+`vendor/`, so the vendored module derivation keeps upstream's copy, which keeps
+upstream's `vendorHash`, and `packages.nix` installs the overlay into `vendor/`
+after configure.
 Alternate-screen frames and GNU screen (`STY` set), which truncates rather than
 rewraps, are left alone.
 `go test ./internal/terminal -run '^TestSuiteInline'` covers it. Drop the
@@ -105,16 +109,11 @@ unchanged; only `cli/internal/tui/quota_view.go` inverts it for display.
 python3 scripts/test-e2e.py --source /path/to/pinned/upstream --package /path/to/built/package
 ```
 
-Use the selected package's `server.src` and actual built output, not an
+Use the selected package's `upstream` source and actual built output, not an
 installed package from another pin. The runner copies the source into a
 writable temporary directory and uses the supplied binaries. `SUITE_CASES` and
 `UPSTREAM_CASES` in `scripts/test-e2e.py` are the authoritative case lists.
 Use `--case <name>` for focused work; omit it for the full upstream-update run.
-
-The packaged `entrypoint.sh` caches the daemon's code path before `main` runs,
-so a module load no longer probes every `ebin` directory; daemons booted with
-`ALBEDO_PRELOAD=0`, as test daemons are, keep the cache, while production keeps
-it until `boot_code.prepare` republishes the path.
 
 Tests use fake providers, temporary homes and local servers. They do not
 activate your configuration, read your credentials or contact live providers.
@@ -293,13 +292,14 @@ The `albedo_openai/request.gleam` replacement sends Chat Completions tool-result
 images in call and attachment order; the pinned upstream reverses them.
 See [provider configuration](configuration.md#opencode-go).
 
-`upstream/pin.json` records the current Albedo revision; `flake.lock` records
-NUR. Do not maintain a second pin history here. Lazy MCP uses upstream's native
+`upstream/pin.json` records the current Albedo revision, which must equal the
+`albedo` input in `flake.lock`. Do not maintain a second pin history here. Lazy MCP uses upstream's native
 client, and Zed uses native transport method selection.
 
 The suite packages ship the CLI and daemon without building or bundling the
-web UI or the Photon iMessage bridge: they override NUR's `albedo-git` with
-`withWeb = false` and `withPhoton = false`. There is no `albedo-web` output or
+web UI or the Photon iMessage bridge: the suite composes upstream's client and
+daemon itself, and the daemon's `photon` input is an empty directory. Upstream's
+iroh helper ships, as `ALBEDO_IROH_BIN`. There is no `albedo-web` output or
 packaged `ALBEDO_WEB_DIST` default, and `albedo-photon` is not on PATH.
 Upstream's web-serving and `photon` commands remain, but their runtimes are not
 supplied. `checks.package-layout` verifies that neither package's runtime
@@ -313,13 +313,13 @@ launcher with the E2E package.
 
 ## Automated sparse upstream updates
 
-`python3 scripts/update-upstream.py` selects the current NUR revision once in an
-isolated temporary checkout. To reproduce a specific selection, use
-`python3 scripts/update-upstream.py --nur-rev <40-character-NUR-commit>`.
-The NUR commit is **not** the Albedo commit. The updater evaluates the unmodified
-`nur.repos.adam0.albedo-git.src` from each locked NUR input, realizes both pristine
-sources with Nix, verifies their NAR hashes, and records both identities in its
-JSON report. Only the NUR lock node may change; unrelated lock updates fail closed.
+`python3 scripts/update-upstream.py` resolves upstream's `main` once, in an
+isolated temporary checkout, by updating the `albedo` input. To select a specific
+commit, use `python3 scripts/update-upstream.py --rev <40-character-Albedo-commit>`.
+The updater reads the locked `albedo` input of each checkout, realizes both
+pristine sources, verifies their NAR hashes, and records both identities in its
+JSON report. Only the `albedo` node and the nodes of upstream's own lock beneath
+it may change; any other lock change fails closed.
 Requires Nix with flakes enabled, Git and Python 3.11 or newer, and a clean
 working copy. Jujutsu checkouts use `jj diff --summary` for the cleanliness
 check; Git checkouts use `git status`. Neither path creates commits or pushes.
@@ -337,7 +337,7 @@ write errors roll back. No files outside the existing overlay are copied into
 `src`.
 
 With `--apply-conflicts`, an update whose only unresolved items are text
-conflicts is applied in full: clean merges, NUR lock, pin and both manifests
+conflicts is applied in full: clean merges, the lock, pin and both manifests
 are written, and each conflicted replacement receives `git merge-file --diff3`
 markers labelled `suite`, `old-upstream` and `new-upstream`. Resolve the markers
 in place; `scripts/validate-upstream.sh` refuses to build while any remain in
@@ -354,18 +354,17 @@ suite-only additions); client replacements are tracked by
 pins the pristine candidate tree without a second file inventory. Generated
 `__pycache__` directories and `.pyc` files are excluded from overlay discovery
 and inventories. The package's
-source hash assertion, checksum guards, original
-NUR post-patch hooks and both package variants remain intact. Equal Albedo
-revision/hash is a no-op, even if NUR moved: packaging-only NUR updates require
-separate review. The updater does not retire compatibility features or rewrite
-NUR hook integrations; package and daemon regressions must detect incompatibility.
-Changes to the web dependency hash, E2E fixture guard or build API may therefore
+source hash assertion, checksum guards and both package variants remain intact.
+An equal Albedo revision/hash is a no-op. The updater does not retire
+compatibility features or adapt `packages.nix` to upstream packaging changes;
+package and daemon regressions must detect incompatibility. Changes to
+upstream's Nix layout, the E2E fixture guard or the build API may therefore
 require manual changes rather than an automatically successful update.
 
 The default report is `/tmp/albedo-upstream-update.json`; choose another location
 with `--report /absolute/path/report.json` outside the checkout. Exit status is
 0 for updated/no-change, 2 for unresolved merges or written conflicts, and 1 for
-operational errors. The report lists old/candidate NUR and Albedo identities and
+operational errors. The report lists old/candidate Albedo identities and
 their realized `oldSource`/`candidateSource` store paths, automatically merged
 paths, unresolved reasons, `conflicts`, `setAside`, `renameHints`, `noDelta` and
 `upstreamChanges` counts.
@@ -378,16 +377,14 @@ upstream path changed between the pins, for changelog and retirement review.
 After a successful local update, run `bash scripts/validate-upstream.sh`. This
 rejects leftover conflict markers, then runs updater fixtures, formatting
 verification, both builds, all flake checks, and the isolated E2E case set using
-the candidate package's actual `server.src` and built output. Cases that a flake
+the candidate package's `upstream` source and built output. Cases that a flake
 check already ran against the same package (`--case` in `nix/modules/checks.nix`)
 are skipped. Extra arguments go to `scripts/test-e2e.py`, for example
 `--case usage_test.py` to repeat one case. It sets Erlang's explicit CA bundle as
 required by the existing checks, and runs the cases on the locked nixpkgs
 Python 3.14 with `uv` on `PATH`: upstream's cases and the kernels of copied
 bundles use 3.14 syntax, and loopback SSH cases install the remote kernel with
-`uv`. Upstream's pairing case also needs `ALBEDO_IROH_BIN`, a helper NUR does
-not package, so it fails here unless that variable names a built helper. No live providers or personal credentials are
-used.
+`uv`. No live providers or personal credentials are used.
 
 `scripts/test-e2e.py` passes all selected cases to one upstream `run.py`
 invocation, so they share daemon boots and its duration-ordered scheduler.
@@ -404,23 +401,26 @@ Two helpers shorten the merge loop. `scripts/regen-api.sh` reruns upstream's
 `digest.gen.go`, `patches.gen.go` and `api_digest.gleam` back into the overlay,
 so merge only the
 contract and regenerate the rest. `scripts/overlay-tree.sh server|client [dir]`
-runs the package's own unpack, patch (checksum guard and overlay copy),
-configure and build phases once in `/tmp/albedo-overlay-<component>`, leaving a
-tree with vendored dependencies even when the build fails. After edits,
+copies the pinned source and the overlay to `/tmp/albedo-overlay-<component>`
+and builds it once with `gleam build` in `apps/albedo` or `go build ./...` in
+`cli`, leaving the tree even when the build fails. Its `shell` runs commands in
+the `overlay-tree` dev shell, which has upstream's toolchains; the first build
+fetches Hex packages and Go modules. After edits,
 `scripts/overlay-tree.sh sync <component> [dir]` recopies the overlay, and
-`<dir>/shell gleam build` or `<dir>/shell go build ./...` compiles incrementally
-in the build environment. Overlay files that still hold conflict markers are
-compiled as pristine upstream, so several people can fix their own files
-before every conflict is resolved. The client shell does not depend on a built
-server. `python3 scripts/update-upstream.py --sync-manifests` then rewrites both
+`<dir>/shell gleam build` or `<dir>/shell go build ./...` compiles incrementally.
+Overlay files that still hold conflict markers are compiled as pristine
+upstream, so several people can fix their own files before every conflict is
+resolved. `python3 scripts/update-upstream.py --sync-manifests` then rewrites both
 checksum manifests and the server inventory for the current overlay from the
 pinned pristine source, after porting into a newly replaced upstream file or
 retiring one.
 
-Suite-wide license files and the `source/suite` link live in a symlink wrapper
-around each component (`passthru.unwrapped` is the build). Components are built
-against unwrapped dependencies, so editing docs, tests, scripts or Nix outside a
-component's own inputs rebuilds only the wrappers, not render, server or client.
+Suite-wide license files, dependency notices and the `source/suite` link live in
+a symlink wrapper around each component (`passthru.unwrapped` is the build).
+Dependency notices come from each component's dependency sources (Hex packages
+and `vendor/`, Go modules, Cargo crates), not from its build tree, so editing
+docs, tests, scripts or Nix outside a component's own inputs rebuilds only the
+wrappers, not render, server or client.
 
 ### Publication boundary
 

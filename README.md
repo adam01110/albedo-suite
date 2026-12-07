@@ -103,9 +103,9 @@ nix fmt
 default. Home Manager selects the package through `showDiffs`, which defaults
 to false. Both packages include the server changes.
 
-Edit the files under `src/` directly. There are no patch files. NUR supplies the
-pinned upstream build, and checksum checks reject changed upstream files before
-the suite copies its replacements into that build.
+Edit the files under `src/` directly. There are no patch files. Upstream's own
+flake, locked as the `albedo` input, builds the pinned source with the suite's
+replacements copied in; checksum checks reject changed upstream files first.
 
 [Development details](docs/development.md) cover checks, daemon tests and the
 upstream updater. Read the [maintenance guide](docs/agent-maintenance.md) before

@@ -5,11 +5,13 @@
 #   scripts/overlay-tree.sh client [dir]
 #   scripts/overlay-tree.sh sync server [dir]  # recopy src/<component> after edits
 #
-# The tree comes from the package's own phases (checksum guard, overlay copy,
-# vendored dependencies), so incremental `gleam build`/`go build` there match
-# the Nix build without rebuilding every component. Run tools with
-# `<dir>/shell gleam build` or `<dir>/shell go build ./...`. Overlay files that still
-# hold conflict markers are replaced by pristine upstream in the tree, with a note.
+# The tree is the pinned upstream source plus the overlay, as the packages
+# build it, so incremental `gleam build`/`go build` there need no Nix rebuild.
+# Tools come from the overlay-tree dev shell, built from upstream's nixpkgs, and
+# fetch Hex and Go modules on first use. Run them with `<dir>/shell gleam build`
+# (in apps/albedo) or `<dir>/shell go build ./...` (in cli). Overlay files that
+# still hold conflict markers are replaced by pristine upstream in the tree,
+# with a note.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 suite=$(pwd -P)
@@ -23,12 +25,6 @@ case $component in server | client) ;; *) echo "unknown component: $component" >
 dir=$(realpath -m "${2:-/tmp/albedo-overlay-$component}")
 case $dir/ in "$suite"/*) echo "tree must be outside the checkout" >&2 && exit 2 ;; esac
 case $suite/ in "${dir%/}"/*) echo "tree must not contain the checkout" >&2 && exit 2 ;; esac
-develop=(--no-update-lock-file ".#albedo-defaults.$component.unwrapped")
-if [ "$component" = client ]; then
-  # The client's check environment names the daemon; a tree needs none, so its
-  # shell must not wait for a server that may not compile mid-merge.
-  develop=(--impure --expr "((builtins.getFlake \"git+file://$suite\").packages.\${builtins.currentSystem}.albedo-defaults.client.unwrapped).overrideAttrs (_: { ALBEDO_TEST_DAEMON = \"\"; })")
-fi
 
 markers='^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>) '
 sync_tree() {
@@ -76,33 +72,29 @@ if [ -n "$(ls -A "$dir" 2>/dev/null)" ] && [ ! -f "$dir/shell" ] && [ ! -f "$dir
   echo "$dir is not an overlay tree; remove it or pick another directory" >&2
   exit 2
 fi
-# Unpacked vendor trees are read-only.
+upstream=$(nix eval --no-update-lock-file --raw .#albedo-defaults.upstream.outPath)
+# Copied store trees are read-only.
 if [ -e "$dir" ]; then chmod -R u+w "$dir"; fi
 rm -rf "$dir"
-mkdir -p "$dir"
-# Phases run in a subshell so a failing build still leaves the tree to inspect.
-nix develop "${develop[@]}" --command bash -c '
-  set -e
-  export NIX_BUILD_TOP="$1" TMPDIR="$1/tmp" out="$1/out" HOME="$1/home"
-  mkdir -p "$TMPDIR" "$HOME"
-  # Phase functions are not exported into `nix develop --command`.
-  source "$stdenv/setup"
-  cd "$1"
-  unpackPhase
-  cd "$sourceRoot"
-  pwd > "$1/.tree"
-  echo "$1/${sourceRoot%%/*}" > "$1/.root"
-  echo "$src" > "$1/.src"
-  for phase in patchPhase configurePhase buildPhase; do
-    if [ -n "${!phase:-}" ]; then eval "${!phase}"; else "$phase"; fi
-  done
-' bash "$dir" || echo "initial build failed; syncing the overlay and leaving the tree" >&2
-# `<dir>/shell <command...>` runs a command in the tree inside the build shell.
+mkdir -p "$dir/home"
+cp -r "$upstream" "$dir/source"
+chmod -R u+w "$dir/source"
+echo "$dir/source" >"$dir/.root"
+echo "$upstream" >"$dir/.src"
+case $component in
+server) echo "$dir/source/apps/albedo" >"$dir/.tree" ;;
+client) echo "$dir/source/cli" >"$dir/.tree" ;;
+esac
+# `<dir>/shell <command...>` runs a command in the tree inside the dev shell.
 {
   echo '#!/usr/bin/env bash'
-  printf 'cd %q && exec nix develop' "$suite"
-  printf ' %q' "${develop[@]}"
-  printf ' --command bash -c %q bash "$@"\n' 'export HOME="$(cat '"$dir"'/.tree)/../home" && cd "$(cat '"$dir"'/.tree)" && "$@"'
+  printf 'cd %q && exec nix develop --no-update-lock-file .#overlay-tree' "$suite"
+  printf ' --command bash -c %q bash "$@"\n' 'export HOME='"$dir"'/home && cd "$(cat '"$dir"'/.tree)" && "$@"'
 } >"$dir/shell"
 chmod +x "$dir/shell"
 sync_tree
+case $component in
+server) build=(gleam build) ;;
+client) build=(go build ./...) ;;
+esac
+"$dir/shell" "${build[@]}" || echo "initial build failed; the tree is left to inspect" >&2

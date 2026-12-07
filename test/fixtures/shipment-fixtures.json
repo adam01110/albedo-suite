@@ -1,0 +1,11 @@
+{
+ "kernel_support.py": {
+  "sha256": "25e65de25b2254e0f572476e297a0adf67917c0c663efcb3b9374b43bca2ade6",
+  "replacements": [
+   [
+    "f\"exec erl -pa {out}/*/ebin -eval 'albedo@@main:run(albedo)' -noshell -extra\\n\"",
+    "f\"exec erl -pa {out}/*/ebin -noshell -eval 'io:setopts(standard_io, [binary, {{encoding, utf8}}]), io:setopts(standard_error, [{{encoding, utf8}}]), {{ok, _}} = application:ensure_all_started(albedo), albedo:main(), init:stop().' -extra\\n\""
+   ]
+  ]
+ }
+}

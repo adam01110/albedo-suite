@@ -17,6 +17,10 @@
    [
     "        return content if isinstance(content, str) else \"\"",
     "        return message_text(first)"
+   ],
+   [
+    "            if \"albedo@@main\" in command:",
+    "            if \"albedo@@main\" in command or \"albedo:main()\" in command:"
    ]
   ]
  },

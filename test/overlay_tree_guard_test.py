@@ -35,19 +35,16 @@ class GuardTests(unittest.TestCase):
         )
 
     def fake_nix(self):
-        # Stands in for `nix develop`: unpacks an empty tree into its last
-        # argument, the tree directory, and writes the pointers the build would.
+        # Stands in for `nix eval`, naming an empty pristine tree, and for the
+        # dev shell, which runs nothing.
         bin_temp = tempfile.TemporaryDirectory()
         self.addCleanup(bin_temp.cleanup)
         bin_dir = Path(bin_temp.name)
+        (bin_dir / "pristine").mkdir()
         nix = bin_dir / "nix"
         nix.write_text(
             f"#!{shutil.which('bash')}\n"
-            'dir="${@: -1}"\n'
-            'mkdir -p "$dir/source"\n'
-            'echo "$dir/source" >"$dir/.tree"\n'
-            'echo "$dir/source" >"$dir/.root"\n'
-            'echo "$dir/pristine" >"$dir/.src"\n'
+            f'if [ "$1" = eval ]; then echo {bin_dir / "pristine"}; fi\n'
         )
         nix.chmod(0o755)
         return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}

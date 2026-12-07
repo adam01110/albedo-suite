@@ -535,6 +535,9 @@ class RunnerPropertyTests(unittest.TestCase):
             "harness.message_text(item)",
             (destination / "e2e/kernel_detach_test.py").read_text(),
         )
+        kernel_support = (destination / "e2e/kernel_support.py").read_text()
+        self.assertNotIn("albedo@@main", kernel_support)
+        self.assertEqual(kernel_support.count("albedo:main()"), 2)
         for path in destination.rglob("*"):
             if not path.is_symlink():
                 self.assertTrue(

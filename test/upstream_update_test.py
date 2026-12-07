@@ -65,10 +65,10 @@ class UpdateTests(unittest.TestCase):
         (self.suite / "upstream/pin.json").write_text(json.dumps(self.identities[0]))
         self.lock = {
             "nodes": {
-                "nur": {
+                "albedo": {
                     "inputs": {},
                     "locked": {"rev": "c" * 40},
-                    "original": {"repo": "NUR"},
+                    "original": {"url": "https://example.invalid/albedo"},
                 },
                 "nixpkgs": {"locked": {"rev": "fixed"}},
             }
@@ -287,7 +287,7 @@ class UpdateTests(unittest.TestCase):
                 assert cwd is not None
                 self.assertFalse((cwd / ".jj").exists())
                 lock = json.loads((cwd / "flake.lock").read_text())
-                lock["nodes"]["nur"]["locked"]["rev"] = "d" * 40
+                lock["nodes"]["albedo"]["locked"]["rev"] = "d" * 40
                 (cwd / "flake.lock").write_text(json.dumps(lock))
                 return ""
             raise AssertionError(args)

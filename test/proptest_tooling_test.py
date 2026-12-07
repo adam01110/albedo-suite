@@ -149,10 +149,10 @@ class Fixture:
         (self.suite / "upstream/pin.json").write_text(json.dumps(self.identities[0]))
         self.lock = {
             "nodes": {
-                "nur": {
+                "albedo": {
                     "inputs": {},
                     "locked": {"rev": "c" * 40},
-                    "original": {"repo": "NUR"},
+                    "original": {"url": "https://example.invalid/albedo"},
                 },
                 "nixpkgs": {"locked": {"rev": "fixed"}},
             }
@@ -363,7 +363,7 @@ class Fixture:
                 assert cwd is not None
                 lock_path = Path(cwd) / "flake.lock"
                 lock = json.loads(lock_path.read_text())
-                lock["nodes"]["nur"]["locked"]["rev"] = "d" * 40
+                lock["nodes"]["albedo"]["locked"]["rev"] = "d" * 40
                 lock_path.write_text(json.dumps(lock))
                 return ""
             raise AssertionError(args)
@@ -459,7 +459,7 @@ class UpdateModelTests(unittest.TestCase):
         self.assertEqual(pin["rev"], fixture.identities[1]["rev"])
         self.assertEqual(pin["sourceFiles"], fixture.inventory_names())
         self.assertEqual(
-            json.loads(after["flake.lock"])["nodes"]["nur"]["locked"]["rev"], "d" * 40
+            json.loads(after["flake.lock"])["nodes"]["albedo"]["locked"]["rev"], "d" * 40
         )
         # A second plan against the same pristine tree has nothing left to write.
         writes, merged, unresolved = u.merge_overlay(fixture.suite, fixture.new, fixture.new)

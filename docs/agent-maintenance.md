@@ -48,9 +48,11 @@ accident. Flag intentional behavior changes for the user.
 
 `src/server/` and `src/client/` are sparse replacements and additions using
 upstream-relative paths. They are not complete, independently buildable checkouts.
-`nix/modules/packages.nix` obtains `albedo-git` from the locked NUR input,
-verifies its source hash and original-file checksums, copies suite sources,
-then runs NUR's post-patch hooks. Preserve upstream dependencies and build hooks.
+`nix/modules/packages.nix` takes upstream from the locked `albedo` flake input,
+verifies its revision, source hash and original-file checksums, copies suite
+sources onto it, and builds with upstream's own flake evaluated from that tree.
+Preserve upstream's packaging, dependencies and build hooks; adapt the suite's
+overrides when upstream changes them.
 
 `upstream/pin.json` records the upstream revision, whole-source NAR hash and server
 source inventory. `upstream/server.sha256` and `upstream/client.sha256` describe
@@ -70,12 +72,11 @@ history onto an unrelated upstream repository.
    explicit request.
 2. Record the current pin and retain a readable copy of that exact upstream
    source before changing inputs. Select a specific new upstream revision and
-   review its changelog, source changes, dependencies and NUR package definitions.
+   review its changelog, source changes, dependencies and Nix packaging.
    Avoid resolving "latest" independently at different steps.
-3. Update the NUR lock only as needed to obtain the selected Albedo source. Inspect
-   the resolved `albedo-git` revision and hash; NUR's revision is not Albedo's
-   revision. If NUR does not supply the target yet, report that blocker rather than
-   weakening the pin assertion. Avoid unrelated input upgrades.
+3. Update only the `albedo` input (with upstream's own lock beneath it) to the
+   selected revision, and inspect the resolved revision and hash. Do not weaken
+   the pin assertion. Avoid unrelated input upgrades.
 4. For **every** replaced file, perform a three-way comparison: old pristine
    upstream, current suite source, and new pristine upstream. Carry forward the
    suite's intentional delta while retaining upstream fixes and refactors.
@@ -92,8 +93,8 @@ history onto an unrelated upstream repository.
    checksum manifests from the selected pristine source. Remove obsolete entries
    and add baselines for newly replaced upstream files. Never regenerate hashes
    from suite files, bless drift merely to unblock a build, or disable the guards.
-7. Reconcile NUR hook changes with `nix/modules/packages.nix`; keep applicable upstream
-   checks as well as suite checks. Update tests, feature docs and source
+7. Reconcile upstream Nix packaging changes with `nix/modules/packages.nix`;
+   keep applicable upstream checks as well as suite checks. Update tests, feature docs and source
    attribution in `THIRD_PARTY_NOTICES.md` when affected. Remove retired settings,
    registration and tests together; coordinate any Infra configuration changes
    rather than silently changing personal configuration.
@@ -126,7 +127,7 @@ python3 scripts/test-e2e.py --source /path/to/upstream --package /path/to/packag
 ```
 
 The paths in the last command are placeholders: use the selected package's
-`server.src` and its actual built output, never a mutable sibling checkout or an
+`upstream` source and its actual built output, never a mutable sibling checkout or an
 installed package from a different pin. The development shell materializes
 `.direnv/albedo-upstream` for Python tooling; it is not an editable source tree.
 Inspect formatter changes. `src/**` is excluded from treefmt, so validate source
