@@ -5543,7 +5543,9 @@ fn start_turn(state: State, opening: Opening) -> State {
 }
 
 /// The turn's inputs are committed: its worker may begin. A failed commit
-/// ends the worker before it did anything and puts the inputs back.
+/// ends the worker before it did anything and puts the inputs back. When it
+/// failed because a row was withdrawn after the turn took it, the turn starts
+/// again with the rows that still wait.
 fn opened(
   state: State,
   run_id: String,
@@ -5575,12 +5577,33 @@ fn opened(
       process.demonitor_process(run.monitor)
       kill(run.pid)
       bus.running(state.info.id, False)
-      session_state.State(..state, activity: turn.Resting)
-      |> failed_queued(error)
-      |> session_state.announce
+      let state = session_state.State(..state, activity: turn.Resting)
+      case withdrawn_since_taken(state, submissions) {
+        True ->
+          session_state.State(..state, active_submissions: [])
+          |> start_queued
+          |> session_state.announce
+        False -> failed_queued(state, error) |> session_state.announce
+      }
     }
     Error(_), None -> state
   }
+}
+
+/// Whether a stored inbox row these submissions deliver has stopped waiting,
+/// as a job notice does when the kernel withdraws it.
+fn withdrawn_since_taken(state: State, submissions: List(Submission)) -> Bool {
+  let ledger = runtime.ledger(state.host)
+  let taken = turn.letters(submissions)
+  {
+    use waiting <- result.try(mail.still_waiting(ledger, state.info.id, taken))
+    let gone = list.filter(taken, fn(id) { !list.contains(waiting, id) })
+    use stored <- result.map(
+      store.query(ledger, fn(db) { list.try_map(gone, mail.exists(db, _)) }),
+    )
+    gone != [] && list.all(stored, fn(exists) { exists })
+  }
+  |> result.unwrap(False)
 }
 
 fn editor_ready(state: State) -> Result(Nil, Refusal) {

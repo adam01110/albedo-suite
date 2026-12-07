@@ -44,9 +44,9 @@ class RunnerTests(unittest.TestCase):
         specifications = json.loads(
             (Path(__file__).parent / "fixtures/typed-response-fixtures.json").read_text()
         )
-        source = specifications["harness.py"]["replacements"][0][1]
+        old, source = specifications["harness.py"]["replacements"][0]
         namespace = {}
-        exec(source.removesuffix("def prompt_text(request):"), namespace)
+        exec(source.removesuffix(old), namespace)
         message_text = namespace["message_text"]
         self.assertEqual(message_text({"content": "plain"}), "plain")
         self.assertEqual(message_text({"content": [
@@ -91,7 +91,7 @@ class RunnerTests(unittest.TestCase):
             path = Path(directory) / "kernel_upgrade_test.py"
             source = (
                 "class Fixture:\n"
-                "    def test_kernel_upgrade_forces_the_swap_past_a_live_job(self):\n        self.cell(\"import os\\nsurvivor = 41\\nj = run('sleep', '60')\\nos.getpid()\")\n        self.edit_bundle()\n        self.app.restart()\n"
+                "    def test_kernel_upgrade_forces_the_swap_past_a_live_job(self) -> None:\n        self.cell(\"import os\\nsurvivor = 41\\nj = run('sleep', '60')\\nos.getpid()\")\n        self.edit_bundle()\n        self.app.restart()\n"
                 "        with self.app.api('/kernel/upgrade', {}):\n            pass\n"
             )
             path.write_text(source)

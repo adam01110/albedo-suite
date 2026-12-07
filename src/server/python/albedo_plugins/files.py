@@ -3,8 +3,6 @@
 Production searches use the daemon-owned FFF worker shared by host sessions.
 """
 
-from __future__ import annotations
-
 import asyncio
 import base64
 import bisect
@@ -17,11 +15,11 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Generator, Sequence
 from dataclasses import dataclass
 from io import BufferedReader
 from pathlib import Path
-from typing import Generic, NoReturn, Sequence, TypeVar, cast
+from typing import NoReturn, cast, override
 
 import albedo_hook as hook
 import albedo_trace
@@ -73,6 +71,7 @@ class Match:
     text: str
     context: bool = False
 
+    @override
     def __str__(self) -> str:
         mark = "-" if self.context else ":"
         return f"{self.path}{mark}{self.line}{mark} {self.text}"
@@ -88,10 +87,7 @@ class Match:
         return fields
 
 
-Result = TypeVar("Result")
-
-
-class Search(Generic[Result]):
+class Search[Result]:
     """Work that runs a supervised job, so its result exists only once awaited:
     `Search[Rows]` awaits to Rows. Using it without `await` explains that
     instead of printing a coroutine."""
@@ -125,8 +121,12 @@ class Search(Generic[Result]):
             f"use `await {self._call}(...)` to get its {self._result}"
         )
 
+    @override
     def __repr__(self) -> str:
-        return f"<{self._call}(...) has not run: use `await {self._call}(...)` for its {self._result}>"
+        return (
+            f"<{self._call}(...) has not run: "
+            f"use `await {self._call}(...)` for its {self._result}>"
+        )
 
     __str__ = __repr__
 
@@ -470,7 +470,7 @@ def _part_test(
     flags = re.ASCII | (re.IGNORECASE if case_sensitive is False else 0)
     try:
         compiled = re.compile(_python_boundaries(pattern), flags)
-    except (re.error, OverflowError):
+    except re.error, OverflowError:
         return None
     return lambda text: compiled.search(text) is not None
 
@@ -545,7 +545,11 @@ def _hits_in_read_numbering(
             if state["after"]:
                 context_row(number, text)
                 state["after"] -= 1
-            if provisional and provisional[0] != number and len(provisional[3]) < context:
+            if (
+                provisional
+                and provisional[0] != number
+                and len(provisional[3]) < context
+            ):
                 provisional[3].append((number, text))
         before.append((number, text))
         state["read"] += 1
@@ -707,7 +711,7 @@ class Files:
         before = 0
         while True:
             result = cast(
-                dict[str, str | int],
+                "dict[str, str | int]",
                 await host(
                     "files.image", {"entry": entry, "index": index, "before": before}
                 ),
@@ -715,7 +719,7 @@ class Files:
             data = result.get("data")
             if isinstance(data, str):
                 return base64.b64decode(data, validate=True)
-            before = cast(int, result["before"])
+            before = cast("int", result["before"])
 
     async def check(self, paths=None) -> dict:
         """Check current pending files, or enroll/select explicit local paths.
@@ -911,7 +915,7 @@ class Files:
                 for path, expected in batch_images.items():
                     try:
                         stable = _check_image(path) == expected
-                    except (OSError, ValueError):
+                    except OSError, ValueError:
                         stable = False
                     if path in format_versions:
                         assert formatter is not None
@@ -1033,7 +1037,10 @@ class Files:
         if number is not None:
             if not body:
                 retry = (
-                    f"read it alone with start_line={number}, end_line={number}, max_chars={row_chars + 1}"
+                    (
+                        f"read it alone with start_line={number}, "
+                        f"end_line={number}, max_chars={row_chars + 1}"
+                    )
                     if row_chars + 1 <= 200_000
                     else "it exceeds the 200000-character maximum"
                 )
@@ -1043,8 +1050,9 @@ class Files:
                 )
             else:
                 body.append(
-                    f"[stopped at max_chars={max_chars} characters; lines {number}-{last} "
-                    f"not shown; read again with start_line={number}, or raise max_chars]"
+                    f"[stopped at max_chars={max_chars} characters; "
+                    f"lines {number}-{last} not shown; "
+                    f"read again with start_line={number}, or raise max_chars]"
                 )
         elif last < requested:
             body.append(
@@ -1122,13 +1130,13 @@ class Files:
                 self._find(
                     pattern,
                     path,
-                    glob,
-                    context,
-                    max_results,
-                    literal,
-                    case_sensitive,
-                    hidden,
-                    ignored,
+                    glob=glob,
+                    context=context,
+                    max_results=max_results,
+                    literal=literal,
+                    case_sensitive=case_sensitive,
+                    hidden=hidden,
+                    ignored=ignored,
                 ),
             ),
         )
@@ -1137,6 +1145,7 @@ class Files:
         self,
         pattern: str,
         path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+        *,
         glob: str | Sequence[str] | None,
         context: int,
         max_results: int,
@@ -1219,7 +1228,9 @@ class Files:
         return Rows(
             sorted(lines, key=lambda m: (m.path, m.line)),
             truncated=dropped or total > max_results,
-            note=_empty_note(pattern, targets, searched, skipped, glob, [])
+            note=_empty_note(
+                pattern, targets, searched, skipped=skipped, glob=glob, withheld=[]
+            )
             if not lines
             else "",
         )
@@ -1238,13 +1249,17 @@ class Files:
         the search root when it has a /; other text uses ranked fuzzy filename matching.
         `path` may be one path or a list. Await it: `await files.paths(pattern)`."""
         return Search(
-            "files.paths", lambda: self._paths(pattern, path, glob, max_results, hidden)
+            "files.paths",
+            lambda: self._paths(
+                pattern, path, glob=glob, max_results=max_results, hidden=hidden
+            ),
         )
 
     async def _paths(
         self,
         pattern: str | None,
         path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+        *,
         glob: str | Sequence[str] | None,
         max_results: int,
         hidden: bool,
@@ -1425,6 +1440,7 @@ def _empty_note(
     pattern: str,
     targets: list[Path],
     searched: int,
+    *,
     skipped: list[str],
     glob: str | Sequence[str] | None,
     withheld: list[str],
@@ -1510,14 +1526,12 @@ def _replace(
             os.fsync(stream.fileno())
         if _snapshot(target) != snapshot:
             raise ValueError(
-                f"file changed while editing {target}; refusing to overwrite concurrent changes"
+                f"file changed while editing {target}; "
+                "refusing to overwrite concurrent changes"
             )
         os.replace(temporary, target)
     finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+        temporary.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -1563,16 +1577,18 @@ def _choose(
     )
     if line_hint is None:
         raise ValueError(
-            f"found {len(found)} occurrences in {path}: lines {listed}. Nothing was changed. "
-            "Retry with line_hint=<a line inside the range you want>, or widen old_str until it is unique.\n"
-            + _candidates(content, found)
+            f"found {len(found)} occurrences in {path}: lines {listed}. "
+            "Nothing was changed. Retry with "
+            "line_hint=<a line inside the range you want>, "
+            "or widen old_str until it is unique.\n" + _candidates(content, found)
         )
     inside = next(
         (one for one in found if one.start_line <= line_hint <= one.end_line), None
     )
     if inside is None:
         raise ValueError(
-            f"line_hint={line_hint} is inside none of the {len(found)} occurrences in {path}: lines {listed}. "
+            f"line_hint={line_hint} is inside none of the {len(found)} occurrences "
+            f"in {path}: lines {listed}. "
             f"Nothing was changed.\n{_candidates(content, found)}"
         )
     return inside
@@ -1653,7 +1669,8 @@ def _closest(content: str, needle: str) -> str:
             continue
         body = "\n".join(_numbered(number + 1, lines) for number in range(start, end))
         blocks.append(
-            f"closest candidate lines {start + 1}-{end} (similarity {score:.0%}):\n{body}"
+            f"closest candidate lines {start + 1}-{end} "
+            f"(similarity {score:.0%}):\n{body}"
         )
         if len(blocks) == 3:
             break

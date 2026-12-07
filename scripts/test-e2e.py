@@ -73,10 +73,10 @@ UPSTREAM_CASES = (
 def synchronize_kernel_upgrade_fixture(
     path,
     *,
-    expected_sha256="c618bd796e1f4bfd0bf2dae13164eb2f408f15e12ff5d27ee3cf0defbaee941e",
+    expected_sha256="f23b7e0dd948b0f46fd9aedb395297dc94e07ae38069004571a7dc042bf0fa2c",
 ):
     """Listener readiness precedes asynchronous kernel reattachment after restart."""
-    original = "    def test_kernel_upgrade_forces_the_swap_past_a_live_job(self):\n        self.cell(\"import os\\nsurvivor = 41\\nj = run('sleep', '60')\\nos.getpid()\")\n        self.edit_bundle()\n        self.app.restart()\n"
+    original = "    def test_kernel_upgrade_forces_the_swap_past_a_live_job(self) -> None:\n        self.cell(\"import os\\nsurvivor = 41\\nj = run('sleep', '60')\\nos.getpid()\")\n        self.edit_bundle()\n        self.app.restart()\n"
     barrier = '\n        def reattached():\n            with self.app.api(f"/sessions/{self.session}?tail=0") as response:\n                view = json.load(response)\n            return (\n                view["status"]["phase"] == "idle"\n                and view["pending_inputs"] == []\n                and view["kernel"]["state"] == "attached"\n            )\n\n        harness.wait_until(reattached, 10, "kernel did not finish reattaching after restart")\n        kernel = self.kernel()\n        self.assertTrue(kernel["stale"], kernel)\n        self.assertEqual(kernel["live_job_count"], 1, kernel)\n'
     source_bytes = path.read_bytes()
     source = source_bytes.decode()

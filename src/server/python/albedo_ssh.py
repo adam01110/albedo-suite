@@ -22,10 +22,8 @@ including bundles staged before managed environments. `hosts` lists the `Host`
 names of ~/.ssh/config and its includes, patterns left out.
 """
 
-from __future__ import annotations
-
-import hashlib
 import glob
+import hashlib
 import io
 import json
 import os
@@ -35,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import albedo_bundle
@@ -451,7 +450,8 @@ def _discover_python_script(candidate: str | None, floor: tuple[int, int]) -> st
     if candidate is not None:
         q = shlex.quote(candidate)
         return (
-            f"_v=$({q} -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])') || _v=none; "
+            f"_v=$({q} -c 'import sys; "
+            'print("%d.%d" % sys.version_info[:2])\') || _v=none; '
             f'printf "%s\\n%s\\n" "$_v" {q}'
         )
     major, minor = floor
@@ -461,11 +461,14 @@ def _discover_python_script(candidate: str | None, floor: tuple[int, int]) -> st
     return (
         "albedo_py_ver=none; albedo_py_cmd=python3; albedo_py_ok=0; "
         "albedo_check_py() { "
-        '  _v=$("$1" -c \'import sys; print("%d.%d" % sys.version_info[:2])\' 2>/dev/null) || return 1; '
+        '  _v=$("$1" -c \'import sys; '
+        'print("%d.%d" % sys.version_info[:2])\' 2>/dev/null) || return 1; '
         '  case "$_v" in [0-9]*.[0-9]*) ;; *) return 1;; esac; '
         "  _maj=${_v%%.*}; _min=${_v#*.}; "
-        '  if [ "$albedo_py_ver" = none ]; then albedo_py_ver=$_v; albedo_py_cmd=$1; fi; '
-        f'  if [ "$_maj" -gt {major} ] || {{ [ "$_maj" -eq {major} ] && [ "$_min" -ge {minor} ]; }}; then '
+        '  if [ "$albedo_py_ver" = none ]; then '
+        "albedo_py_ver=$_v; albedo_py_cmd=$1; fi; "
+        f'  if [ "$_maj" -gt {major} ] || '
+        f'{{ [ "$_maj" -eq {major} ] && [ "$_min" -ge {minor} ]; }}; then '
         "    albedo_py_ver=$_v; albedo_py_cmd=$1; albedo_py_ok=1; return 0; "
         "  fi; "
         "  return 1; "
@@ -473,7 +476,8 @@ def _discover_python_script(candidate: str | None, floor: tuple[int, int]) -> st
         "if albedo_check_py python3; then :; "
         f"elif albedo_check_py {sys_py}; then :; "
         f"elif albedo_check_py {prof_py}; then :; "
-        f"elif {{ {_nixos_shell_test()}; }} && ! command -v python3 >/dev/null 2>&1; then "
+        f"elif {{ {_nixos_shell_test()}; }} "
+        "&& ! command -v python3 >/dev/null 2>&1; then "
         f"  for _p in {store}/*-python3-3.*/bin/python3; do "
         '    case "$_p" in *-env/bin/python3) continue;; esac; '
         '    [ -x "$_p" ] && albedo_check_py "$_p" && break; '
@@ -590,7 +594,8 @@ def probe(
         cached = shlex.quote(current)
         check = (
             f"if envdir=$(CDPATH= cd -P {cached} 2>/dev/null && pwd -P); then "
-            f'"$envdir/bin/python" -E {setup} 2>/dev/null || echo cold; else echo cold; fi'
+            f'"$envdir/bin/python" -E {setup} 2>/dev/null '
+            "|| echo cold; else echo cold; fi"
         )
     try:
         prepared = run(target, in_login_shell(check), PROBE_TIMEOUT)
@@ -598,29 +603,36 @@ def probe(
             step("staging")
             tool = shlex.quote(albedo_uv.ensure_uv(target, system, arch, home))
             if not supported:
+                uv_python_dir = shlex.quote(home + "/" + STAGED_DIR + "/python")
                 uv_python = (
-                    f"export UV_PYTHON_INSTALL_DIR={shlex.quote(home + '/' + STAGED_DIR + '/python')}; "
+                    f"export UV_PYTHON_INSTALL_DIR={uv_python_dir}; "
                     f"{tool} --no-config python install --no-bin {fallback} >&2 && "
                     f"py=$({tool} --no-config python find --managed-python {fallback})"
                 )
                 if python == "none":
                     py_ok = (
                         '"$cand" -c "import sys; '
-                        f'raise SystemExit(0 if sys.version_info >= ({floor[0]}, {floor[1]}) else 1)" '
+                        "raise SystemExit("
+                        f'0 if sys.version_info >= ({floor[0]}, {floor[1]}) else 1)" '
                         "2>/dev/null"
                     )
                     interpreter = (
                         "{ py=''; "
                         f"if {_nixos_shell_test()}; then "
                         "  if command -v nix >/dev/null 2>&1; then "
-                        "    out=$(nix build --no-link --print-out-paths nixpkgs#python3 2>/dev/null || true); "
+                        "    out=$(nix build --no-link --print-out-paths "
+                        "nixpkgs#python3 2>/dev/null || true); "
                         '    cand="$out/bin/python3"; '
-                        f'    [ -n "$out" ] && [ -x "$cand" ] && {py_ok} && py="$cand"; '
+                        '    [ -n "$out" ] && [ -x "$cand" ] '
+                        f'&& {py_ok} && py="$cand"; '
                         "  fi; "
-                        '  if [ -z "$py" ] && command -v nix-build >/dev/null 2>&1; then '
-                        "    out=$(nix-build '<nixpkgs>' -A python3 --no-out-link 2>/dev/null || true); "
+                        '  if [ -z "$py" ] '
+                        "&& command -v nix-build >/dev/null 2>&1; then "
+                        "    out=$(nix-build '<nixpkgs>' -A python3 "
+                        "--no-out-link 2>/dev/null || true); "
                         '    cand="$out/bin/python3"; '
-                        f'    [ -n "$out" ] && [ -x "$cand" ] && {py_ok} && py="$cand"; '
+                        '    [ -n "$out" ] && [ -x "$cand" ] '
+                        f'&& {py_ok} && py="$cand"; '
                         "  fi; "
                         "fi; "
                         f'if [ -z "$py" ]; then {uv_python}; fi; }} && "$py"'
@@ -661,7 +673,7 @@ def probe(
 
 def _read_lines(path: str) -> list[str]:
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        with Path(path).open(encoding="utf-8", errors="replace") as handle:
             return handle.read().splitlines()
     except OSError:
         return []
@@ -709,10 +721,10 @@ def config_hosts(path: str | None = None, seen: set[str] | None = None) -> list[
             names += [w for w in words[1:] if not any(c in w for c in "*?!")]
         elif keyword == "include":
             for pattern in words[1:]:
-                pattern = os.path.expanduser(pattern)
-                if not os.path.isabs(pattern):
-                    pattern = os.path.join(os.path.expanduser("~/.ssh"), pattern)
-                for included in sorted(glob.glob(pattern)):
+                expanded = os.path.expanduser(pattern)
+                if not os.path.isabs(expanded):
+                    expanded = os.path.join(os.path.expanduser("~/.ssh"), expanded)
+                for included in sorted(glob.glob(expanded)):
                     names += config_hosts(included, seen)
     if top:
         names += known_hosts(os.path.dirname(path))

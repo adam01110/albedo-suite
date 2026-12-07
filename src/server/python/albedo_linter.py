@@ -258,7 +258,7 @@ async def _run(linter: Linter, path: Path, cwd: Path) -> tuple[int, str, str, bo
         try:
             process.stdin.write(data or b"")
             await process.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
+        except BrokenPipeError, ConnectionResetError:
             pass
         finally:
             process.stdin.close()
@@ -291,7 +291,7 @@ def _kill(process) -> None:
 def _int(value: object) -> int | None:
     try:
         number = int(str(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     return number if number > 0 else None
 

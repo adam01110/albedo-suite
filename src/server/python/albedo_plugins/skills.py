@@ -42,7 +42,7 @@ class Skills:
     async def resources(self, name: str) -> SkillResources:
         """List resource names without reading or executing their contents."""
         return SkillResources(
-            cast(dict[str, object], await host("skills.resources", {"name": name}))
+            cast("dict[str, object]", await host("skills.resources", {"name": name}))
         )
 
     async def read(
@@ -55,7 +55,7 @@ class Skills:
     ) -> SkillPage:
         """Read one bounded page from a cataloged skill resource."""
         page = cast(
-            dict[str, object],
+            "dict[str, object]",
             await host(
                 "skills.read",
                 {"name": name, "resource": resource, "offset": offset, "limit": limit},
@@ -64,7 +64,7 @@ class Skills:
         # the daemon names the skill when this read loads it
         loaded = page.pop("skill", None)
         if loaded is not None:
-            albedo_trace.skill(cast(dict[str, str], loaded))
+            albedo_trace.skill(cast("dict[str, str]", loaded))
         return SkillPage(page)
 
 

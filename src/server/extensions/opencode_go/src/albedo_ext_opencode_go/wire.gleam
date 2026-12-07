@@ -89,6 +89,12 @@ fn documented_route(model: String) -> Route {
     string.starts_with(id, "gpt-")
     || string.starts_with(id, "grok-")
     || string.starts_with(id, "muse-spark-")
+    // SubQ Savant answers its Chat Completions route only until a tool result
+    // is replayed: the next turn fails upstream validation
+    // (`input/N/output: must be string ... must match a schema in anyOf`).
+    // Its Responses route takes the same history, encrypted reasoning
+    // included.
+    || string.starts_with(id, "subq-")
   {
     True, _, _ -> GeminiRoute
     _, True, _ -> MessagesRoute

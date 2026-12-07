@@ -33,8 +33,6 @@ subscription and notifies the agent; `set_filter(id, fn)` then `resume(id)`
 continues from the saved cursor.
 """
 
-from __future__ import annotations
-
 import builtins
 import keyword
 import re
@@ -82,7 +80,10 @@ def _matches(term: str, words: set[str]) -> bool:
 def _own_description(item: Operation) -> str:
     """The server's description, without the untrusted-tool label the daemon
     puts in front of it for the model."""
-    label = f"Untrusted remote MCP tool '{item.get('tool')}' from server '{item.get('server')}'. "
+    label = (
+        f"Untrusted remote MCP tool '{item.get('tool')}' "
+        f"from server '{item.get('server')}'. "
+    )
     return str(item.get("description", "")).removeprefix(label)
 
 
@@ -144,14 +145,14 @@ class Mcp:
                     raise
                 if failure is None or code in ("not_found", "unknown"):
                     failure = error
-        raise cast(Exception, failure)
+        raise cast("Exception", failure)
 
     async def _operations(self) -> list[Operation]:
         operations: list[Operation] = []
         for source in SOURCES:
             try:
                 operations += cast(
-                    list[Operation], await self._host(f"{source}.list", {})
+                    "list[Operation]", await self._host(f"{source}.list", {})
                 )
             except self._error as error:
                 if getattr(error, "code", None) != "unavailable":
@@ -256,7 +257,7 @@ class Mcp:
 
         async def call(given: dict[str, object]) -> Record:
             result = await self._call(given)
-            return cast(Record, _record(result))
+            return cast("Record", _record(result))
 
         return await albedo_trace.noted(
             "mcp",
@@ -296,7 +297,7 @@ class Events:
         `delivery`, `inputSchema`, and `payloadSchema`. Discovery opens a
         connection, so this can raise McpError."""
         return cast(
-            list[Record],
+            "list[Record]",
             _record(await self._host("mcp_events.list", {"server": server})),
         )
 
@@ -319,7 +320,7 @@ class Events:
             "arguments": {} if arguments is None else arguments,
             "max_age_ms": max_age_ms,
         }
-        return cast(Record, _record(await self._host("mcp_events.subscribe", given)))
+        return cast("Record", _record(await self._host("mcp_events.subscribe", given)))
 
     async def unsubscribe(self, id: str) -> bool:
         """Remove one subscription by the `id` `subscribe()` or
@@ -346,7 +347,7 @@ class Events:
         )
         # Only a daemon that saved the filter may have this kernel run it.
         _FILTERS[id] = fn
-        return cast(Record, _record(record))
+        return cast("Record", _record(record))
 
     async def clear_filter(self, id: str) -> Record:
         """Stop filtering a subscription: the agent is notified about every
@@ -354,20 +355,22 @@ class Events:
         the daemon refuses."""
         record = await self._host("mcp_events.clear_filter", {"id": id})
         _FILTERS.pop(id, None)
-        return cast(Record, _record(record))
+        return cast("Record", _record(record))
 
     async def resume(self, id: str) -> Record:
         """Poll a paused subscription again from its saved cursor, once what
         its `detail` names is fixed. Raises McpError when the server's
         configuration changed since it was saved: unsubscribe and subscribe
         again for that."""
-        return cast(Record, _record(await self._host("mcp_events.resume", {"id": id})))
+        return cast(
+            "Record", _record(await self._host("mcp_events.resume", {"id": id}))
+        )
 
     async def subscriptions(self) -> builtins.list[Record]:
         """Every subscription this session keeps, with its server, event name,
         arguments, cursor, `next_at`, `status`, `detail`, and `truncated`."""
         return cast(
-            list[Record], _record(await self._host("mcp_events.subscriptions", {}))
+            "list[Record]", _record(await self._host("mcp_events.subscriptions", {}))
         )
 
 
@@ -394,17 +397,19 @@ def _shared_servers(operations: list[Operation]) -> set[str]:
 
 
 def _method(mcp: Mcp, item: Operation) -> Callable[..., Coroutine[Any, Any, Record]]:
-    name = cast(str, item["name"])
-    schema = cast(dict[str, object], item.get("parameters") or {})
-    properties = cast(dict[str, object], schema.get("properties") or {})
-    required = cast(list[str], schema.get("required") or [])
+    name = cast("str", item["name"])
+    schema = cast("dict[str, object]", item.get("parameters") or {})
+    properties = cast("dict[str, object]", schema.get("properties") or {})
+    required = cast("list[str]", schema.get("required") or [])
     names = required + [key for key in properties if key not in required]
 
     async def call(**arguments: object) -> Record:
         return await mcp.call(name, arguments)
 
-    call.__name__ = _identifier(cast(str, item["tool"]))
-    call.__qualname__ = f"mcp.{_identifier(cast(str, item['server']))}.{call.__name__}"
+    call.__name__ = _identifier(cast("str", item["tool"]))
+    call.__qualname__ = (
+        f"mcp.{_identifier(cast('str', item['server']))}.{call.__name__}"
+    )
     call.__doc__ = str(item.get("description", "")) + (
         "\n\nArguments: " + ", ".join(names) if names else ""
     )
@@ -429,7 +434,9 @@ class Channels:
         and `detail`. Subscribing again returns the one already saved. Raises
         McpError when the server is not a configured channel."""
         given = {"server": server}
-        return cast(Record, _record(await self._host("mcp_channels.subscribe", given)))
+        return cast(
+            "Record", _record(await self._host("mcp_channels.subscribe", given))
+        )
 
     async def unsubscribe(self, server: str) -> bool:
         """Stop listening to one server; True when this session listened."""
@@ -440,7 +447,7 @@ class Channels:
         """This session's subscriptions, each with the `status` its listener
         last reported and a `detail` saying why it is not listening."""
         return cast(
-            list[Record],
+            "list[Record]",
             _record(await self._host("mcp_channels.subscriptions", {})),
         )
 

@@ -724,7 +724,9 @@ class Lsp:
                     if method == "references":
                         params["context"] = {"includeDeclaration": include_declaration}
                     result = await client.request(
-                        "textDocument/" + method, params, config["requestTimeoutMs"] / 1000
+                        "textDocument/" + method,
+                        params,
+                        config["requestTimeoutMs"] / 1000,
                     )
                 return {
                     "server": config["id"],

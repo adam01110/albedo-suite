@@ -192,7 +192,15 @@ class FindQueryEscapingTests(unittest.TestCase):
 
     async def query(self, pattern):
         await files_module.Files()._find(
-            pattern, self.directory, None, 0, 5, True, None, False, False
+            pattern,
+            self.directory,
+            glob=None,
+            context=0,
+            max_results=5,
+            literal=True,
+            case_sensitive=None,
+            hidden=False,
+            ignored=False,
         )
         return self.fff.queries[-1]
 
