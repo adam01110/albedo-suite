@@ -1,13 +1,25 @@
 # Configuration
 
-All options are under `programs.albedo`. Import
-`albedo-suite.homeManagerModules.default`. You do not need an overlay.
+Import `albedo-suite.homeManagerModules.default`. It builds on upstream's Home
+Manager module ([upstream docs](https://tangled.org/okami.mom/albedo/blob/main/docs/home-manager.md)),
+so upstream's options work as documented there, with two suite changes:
+`services.albedo.home` selects the Albedo home, and the client alone
+(`programs.albedo.enable`) manages that home and its settings documents.
+`services.albedo.enable` additionally declares the daemon as a login user
+service; leave it off to keep the CLI starting the daemon on demand.
+
+Options are split by what reads them:
+
+- `programs.albedo`: the client and its wrapper (`enable`, `package`,
+  `showDiffs`, `environment`, `icons`, `appendInstructions`, `skills`).
+- `services.albedo`: the daemon's home and settings (`home`, `settings`, and the
+  suite's `mcp`, `formatter`, `linter` and `lsp`).
 
 ## Providers
 
 ```nix
-programs.albedo = {
-  activeProvider = "main";
+services.albedo.settings.config = {
+  active = "main";
   providers.main = {
     extension = "codex";
     protocol = "responses";
@@ -19,16 +31,16 @@ programs.albedo = {
 Replace `YOUR_MODEL` with a model your provider supports. Albedo manages
 authentication at runtime. Do not put tokens in these profiles.
 
-The module leaves `config.json` untouched when no profiles are declared. When
-you declare profiles, `activeProvider` must name one of them.
+The module leaves `config.json` untouched when no profiles are declared. A
+declared `active` must name one of the declared profiles.
 
 ### OpenCode Go
 
 A Home Manager profile for the upstream OpenCode Go provider:
 
 ```nix
-programs.albedo = {
-  activeProvider = "go";
+services.albedo.settings.config = {
+  active = "go";
   providers.go = {
     extension = "opencode-go";
     baseUrl = "https://opencode.ai/inference/go/v1";
@@ -47,7 +59,7 @@ adaptive-effort settings. Authentication stays in runtime credentials, not Nix.
 
 ```nix
 {lib, pkgs, ...}: {
-  programs.albedo.mcp = {
+  services.albedo.mcp = {
     enable = true;
     lazy = true;
     servers.docs = {
@@ -82,7 +94,7 @@ and load servers and when they close.
 
 ```nix
 {lib, pkgs, ...}: {
-  programs.albedo.formatter = {
+  services.albedo.formatter = {
     enable = true;
     settings = {
       timeoutMs = 45000;
@@ -104,16 +116,16 @@ explains file staging, retries and cancellation.
 
 ## LSP
 
-Set `programs.albedo.lsp.enable = true` and declare servers under
-`programs.albedo.lsp.settings`. The module merges these into the existing
+Set `services.albedo.lsp.enable = true` and declare servers under
+`services.albedo.lsp.settings`. The module merges these into the existing
 extension settings document. [Local LSP](lsp.md) describes the temporary
 compatibility layer, server fields and explicit diagnostics/navigation tools.
 It neither starts servers at session setup nor adds a final-reply gate.
 
 ## Linters
 
-Set `programs.albedo.linter.enable = true` and declare commands, output parsers
-and file chains under `programs.albedo.linter.settings`. [Linters](linter.md)
+Set `services.albedo.linter.enable = true` and declare commands, output parsers
+and file chains under `services.albedo.linter.settings`. [Linters](linter.md)
 describes the fields. Linting runs only inside `files.check()`, after
 formatting.
 
@@ -121,50 +133,46 @@ formatting.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `package` | Selected by `showDiffs` | Custom Albedo package |
-| `finalPackage` | Wrapped `package` | Read-only package for launchers; includes `home` and `environment` |
-| `showDiffs` | `false` | Select the package with diffs shown by default |
-| `home` | `${config.xdg.dataHome}/albedo` | Absolute runtime directory |
-| `environment` | `{}` | Public CLI variables, such as GNUPGHOME or JJ_CONFIG paths |
-| `appendInstructions` | `null` | Source file installed as `~/.agents/APPEND_SYSTEM.md` |
-| `settings` | `{}` | Raw extension JSON escape hatch |
+| `programs.albedo.package` | Wrapped package selected by `showDiffs` | Installed client; the wrapper sets `ALBEDO_HOME` and `environment` |
+| `programs.albedo.showDiffs` | `false` | Select the package with diffs shown by default |
+| `programs.albedo.environment` | `{}` | Public CLI variables, such as GNUPGHOME or JJ_CONFIG paths |
+| `programs.albedo.appendInstructions` | `null` | Source file installed as `~/.agents/APPEND_SYSTEM.md` |
+| `services.albedo.home` | `${config.xdg.dataHome}/albedo` | Absolute Albedo home |
+| `services.albedo.settings` | `{}` | Native `config`, `extensions`, `capabilities` and `picker` documents |
 
-Providers, settings, environment and instructions are visible in the Nix store.
-Keep private values in runtime authentication or `secretFiles`, not these fields.
+A custom `programs.albedo.package` replaces the wrapper, so it no longer sets
+`ALBEDO_HOME` or `environment`.
+
+Settings, environment and instructions are visible in the Nix store. Keep
+private values in runtime authentication or `secretFiles`, not these fields.
 Raw `settings` bypasses the typed server checks. Apply the same secret
 restrictions there. Enable MCP, formatting, linting and LSP through
-`mcp.enable`, `formatter.enable`, `linter.enable` and `lsp.enable`, rather than
-conflicting `settings.enabled` values.
+`mcp.enable`, `formatter.enable`, `linter.enable` and `lsp.enable`; a
+conflicting `settings.extensions.enabled` value fails evaluation.
 
 ## Applying changes
 
-The activation helper acquires Albedo's daemon lock and validates the existing
-JSON. It replaces each changed document atomically with permissions 0600.
-Undeclared settings, profiles and authentication remain in the document.
+Upstream's activation merges each declared document recursively over the
+existing file with mode 0600, keeping undeclared settings, profiles and
+authentication, and refuses a pending settings recovery. The suite adds a guard
+before the merge that refuses to activate while a daemon holds the home's lock.
 
-The helper refuses to write while a daemon is running or settings recovery is
-pending. It also refuses malformed JSON and legacy provider settings that
-Albedo has not migrated.
-
-The helper merges nested settings and keeps undeclared entries. Remove obsolete
-servers or profiles from the runtime document explicitly. Disabling MCP or
-formatting updates its enable bit.
-
-Each document is atomic on its own. The extensions and provider documents do
-not share a transaction. The module does not move or delete existing runtime
-data.
+Remove obsolete servers or profiles from the runtime document explicitly.
+Disabling MCP or formatting updates its enable bit. The module does not move or
+delete existing runtime data.
 
 ## Skill preferences
 
-For custom activation entries, `albedo-configure HOME DEFAULTS capabilities.json`
-merges this document under the same daemon lock as the other settings. Defaults
-use this shape:
+Declare choices in the capabilities document:
 
-```json
-{"global": {"skills": {"research": false, "customize-albedo": true}}}
+```nix
+services.albedo.settings.capabilities.global.skills = {
+  research = false;
+  customize-albedo = true;
+};
 ```
 
-The helper preserves other choices and refuses invalid capability groups.
+Other choices stay as they are.
 
 ## Terminal colors
 

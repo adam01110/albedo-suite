@@ -6,7 +6,6 @@
   # keep-sorted end
   ...
 }: let
-  inherit (builtins) isAttrs;
   inherit
     (lib)
     # keep-sorted start
@@ -14,10 +13,9 @@
     escapeShellArgs
     mapAttrs
     mapAttrsToList
+    mkDefault
     mkIf
-    mkOption
     recursiveUpdate
-    types
     # keep-sorted end
     ;
   inherit
@@ -31,9 +29,9 @@
   jsonFormat = pkgs.formats.json {};
 
   cfg = config.programs.albedo;
-  userEnabled = cfg.settings.enabled or {};
-  enabledMatches = name: value:
-    !isAttrs userEnabled || !(userEnabled ? ${name}) || userEnabled.${name} == value;
+  service = config.services.albedo;
+  manages = cfg.enable || service.enable;
+  providers = service.settings.config or {};
 
   mkServer = name: server: let
     launchConfig = jsonFormat.generate "albedo-${name}-mcp.json" {
@@ -52,74 +50,64 @@
         inherit (server) idleTimeoutMs;
       });
 
-  extensionSettings = recursiveUpdate cfg.settings {
-    enabled = {
-      formatter = cfg.formatter.enable;
-      linter = cfg.linter.enable;
-      lsp = cfg.lsp.enable;
-      mcp = cfg.mcp.enable;
-    };
-    formatter = cfg.formatter.settings;
-    linter = cfg.linter.settings;
-    lsp = cfg.lsp.settings;
-    mcp = {
-      lazy = cfg.mcp.lazy;
-      idleTimeoutMs = cfg.mcp.idleTimeoutMs;
-      servers = mapAttrs mkServer cfg.mcp.servers;
-    };
-  };
-  extensionsFile = jsonFormat.generate "albedo-extensions.json" extensionSettings;
-  providersFile = jsonFormat.generate "albedo-config.json" {
-    active = cfg.activeProvider;
-    inherit (cfg) providers;
-  };
-
+  # The component commands can start on their own, so each gets the runtime.
   wrapped = symlinkJoin {
     name = "albedo-wrapped";
     meta.mainProgram = "albedo";
-    paths = [cfg.package];
+    paths = [
+      (
+        if cfg.showDiffs
+        then suitePackages.albedo-defaults
+        else suitePackages.albedo-patched
+      )
+    ];
     nativeBuildInputs = [makeWrapper];
-    # The component commands can start on their own, so each gets the runtime.
     postBuild = ''
       for name in albedo albedo-{acp,server,tui,web}; do
         [[ -e $out/bin/$name ]] || continue
         wrapProgram $out/bin/$name \
-          --set ALBEDO_HOME ${escapeShellArg cfg.home} \
+          --set ALBEDO_HOME ${escapeShellArg service.home} \
           ${escapeShellArgs (lib.concatLists (mapAttrsToList (name: value: ["--set" name value]) cfg.environment))}
       done
     '';
   };
 in {
-  options.programs.albedo.finalPackage = mkOption {
-    type = types.package;
-    default = wrapped;
-    readOnly = true;
-    description = "Albedo package wrapped with the configured runtime directory and environment.";
-  };
+  config = {
+    programs.albedo.package = mkDefault wrapped;
 
-  config = mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = isAttrs userEnabled;
-        message = "programs.albedo.settings.enabled must be an attribute set.";
-      }
-      {
-        assertion = enabledMatches "mcp" cfg.mcp.enable && enabledMatches "formatter" cfg.formatter.enable && enabledMatches "linter" cfg.linter.enable && enabledMatches "lsp" cfg.lsp.enable;
-        message = "Use programs.albedo.mcp.enable, formatter.enable, linter.enable and lsp.enable instead of conflicting settings.enabled values.";
-      }
-    ];
-    home.sessionVariables.ALBEDO_HOME = cfg.home;
-    home.packages = [cfg.finalPackage];
-    home.file = mkIf (cfg.appendInstructions != null) {
-      ".agents/APPEND_SYSTEM.md".source = cfg.appendInstructions;
+    # Suite extensions write their sections of extensions.json.
+    services.albedo.settings.extensions = {
+      enabled = {
+        formatter = service.formatter.enable;
+        linter = service.linter.enable;
+        lsp = service.lsp.enable;
+        mcp = service.mcp.enable;
+      };
+      formatter = service.formatter.settings;
+      linter = service.linter.settings;
+      lsp = service.lsp.settings;
+      mcp = {
+        inherit (service.mcp) idleTimeoutMs lazy;
+        servers = mapAttrs mkServer service.mcp.servers;
+      };
     };
 
-    # Keep writable documents and authentication state outside the Nix store.
-    home.activation.configureAlbedoSettings = lib.hm.dag.entryAfter ["writeBoundary"] ''
-      run ${lib.getExe suitePackages.albedo-configure} ${escapeShellArg cfg.home} ${extensionsFile}
-      ${lib.optionalString (cfg.activeProvider != null) ''
-        run ${lib.getExe suitePackages.albedo-configure} ${escapeShellArg cfg.home} ${providersFile} config.json
-      ''}
-    '';
+    assertions = [
+      {
+        assertion = !(providers ? active) || (providers.providers or {}) ? ${providers.active or ""};
+        message = "services.albedo.settings.config.active must name a profile in config.providers.";
+      }
+    ];
+
+    home = {
+      sessionVariables = mkIf cfg.enable {ALBEDO_HOME = service.home;};
+      file = mkIf (cfg.enable && cfg.appendInstructions != null) {
+        ".agents/APPEND_SYSTEM.md".source = cfg.appendInstructions;
+      };
+      # Upstream merges settings without checking for a running daemon.
+      activation.checkAlbedoDaemon = mkIf manages (lib.hm.dag.entryBefore ["writeBoundary"] ''
+        run ${lib.getExe suitePackages.albedo-settings-guard} ${escapeShellArg service.home}
+      '');
+    };
   };
 }

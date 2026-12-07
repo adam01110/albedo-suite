@@ -16,7 +16,7 @@
 
   jsonFormat = pkgs.formats.json {};
 in {
-  options.programs.albedo.lsp = {
+  options.services.albedo.lsp = {
     enable = mkEnableOption "temporary local language-server diagnostics and navigation";
     settings = mkOption {
       type = types.attrsOf jsonFormat.type;

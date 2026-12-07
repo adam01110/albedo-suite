@@ -84,7 +84,7 @@
 
     checks.helpers = runCommand "albedo-helper-tests" {nativeBuildInputs = [pkgs.python314];} ''
       export PYTHONDONTWRITEBYTECODE=1
-      export ALBEDO_CONFIGURE=${suitePackages.albedo-configure}/bin/albedo-configure
+      export ALBEDO_SETTINGS_GUARD=${suitePackages.albedo-settings-guard}/bin/albedo-settings-guard
       export ALBEDO_MCP_LAUNCHER=${suitePackages.albedo-mcp-launcher}/bin/albedo-mcp-launcher
       python3 -m unittest discover -s ${../../test} -p helpers_test.py -v
       touch $out

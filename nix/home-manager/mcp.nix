@@ -10,7 +10,6 @@
     (lib)
     # keep-sorted start
     mkEnableOption
-    mkIf
     mkOption
     types
     # keep-sorted end
@@ -18,13 +17,13 @@
 
   jsonFormat = pkgs.formats.json {};
 
-  cfg = config.programs.albedo;
+  cfg = config.services.albedo;
   absoluteString = types.addCheck types.str (value: lib.hasPrefix "/" value);
   validEnvironment = environment:
     lib.all (name: builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null)
     (builtins.attrNames environment);
 in {
-  options.programs.albedo.mcp = {
+  options.services.albedo.mcp = {
     enable = mkEnableOption "MCP server support";
     lazy = mkOption {
       type = types.bool;
@@ -82,7 +81,7 @@ in {
     };
   };
 
-  config = mkIf cfg.enable {
+  config = {
     assertions = [
       {
         assertion =

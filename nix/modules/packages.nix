@@ -420,12 +420,12 @@
     inherit
       (self.packages.${final.stdenv.hostPlatform.system})
       # keep-sorted start
-      albedo-configure
       albedo-defaults
       albedo-fff
       albedo-mcp-launcher
       albedo-monitor
       albedo-patched
+      albedo-settings-guard
       # keep-sorted end
       ;
   };

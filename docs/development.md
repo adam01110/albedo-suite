@@ -288,8 +288,8 @@ The native Responses bridge replaces the old local adapter; its narrow
 reasoning-detail extension preserves encrypted items in both existing histories
 and new turns, without changing native sparse tool-call indices.
 `test/suite_bridge_test.gleam` checks both replay paths and index correlation.
-The `albedo_openai/request.gleam` replacement sends Chat Completions tool-result
-images in call and attachment order; the pinned upstream reverses them.
+Chat Completions tool-result images keep call and attachment order through
+upstream's encoder; `test/proptest/openai_request_prop.gleam` guards it.
 See [provider configuration](configuration.md#opencode-go).
 
 `upstream/pin.json` records the current Albedo revision, which must equal the

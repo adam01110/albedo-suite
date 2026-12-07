@@ -16,7 +16,7 @@
 
   jsonFormat = pkgs.formats.json {};
 in {
-  options.programs.albedo = {
+  options.services.albedo = {
     linter = {
       enable = mkEnableOption "temporary explicit read-only linting with files.check()";
       settings = mkOption {

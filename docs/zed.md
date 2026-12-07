@@ -108,7 +108,7 @@ Public Home Manager configuration can select the provider without storing a
 secret:
 
 ```nix
-programs.albedo.providers.zed = {
+services.albedo.settings.config.providers.zed = {
   extension = "zed";
   baseUrl = "https://cloud.zed.dev";
   protocol = "chat_completions";
@@ -116,7 +116,7 @@ programs.albedo.providers.zed = {
 };
 ```
 
-Set `activeProvider = "zed"` when managing profiles; preserve other profiles as
+Set `services.albedo.settings.config.active = "zed"` to select it; preserve other profiles as
 usual. Sign in separately through runtime `/login zed`.
 
 ## Native protocols

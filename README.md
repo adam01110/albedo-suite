@@ -82,13 +82,17 @@ Import the module into Home Manager:
 }
 ```
 
-The runtime directory defaults to `$XDG_DATA_HOME/albedo` (`~/.local/share/albedo`
-unless Home Manager's `xdg.dataHome` is changed). The module does not
-move existing data. Stop the daemon before activation. The settings helper
-refuses to write while it is running.
+The module extends upstream's Home Manager module: client options stay under
+`programs.albedo`, and the daemon's home and settings live under
+`services.albedo`. The Albedo home (`services.albedo.home`) defaults to
+`$XDG_DATA_HOME/albedo` (`~/.local/share/albedo` unless Home Manager's
+`xdg.dataHome` is changed). The module does not move existing data. Stop the
+daemon before activation; the suite's guard refuses to merge settings while it
+is running. `services.albedo.enable` is optional: without it the CLI keeps
+starting the daemon on demand.
 
 [Configuration](docs/configuration.md) covers providers, MCP credentials,
-formatter commands and other options. The helper merges settings into the
+formatter commands and other options. Activation merges settings into the
 existing documents. Removing an entry from Nix does not delete its runtime copy.
 
 ## Development

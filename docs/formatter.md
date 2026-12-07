@@ -1,7 +1,7 @@
 # Explicit file checks
 
 Formatting is optional and disabled until configured with
-`programs.albedo.formatter.enable` and `programs.albedo.formatter.settings`.
+`services.albedo.formatter.enable` and `services.albedo.formatter.settings`.
 No formatter commands are supplied by default. This is a temporary compatibility
 layer; see the [retirement notes](development.md#temporary-compatibility-layers).
 

@@ -1,7 +1,7 @@
 # Linters
 
 Linting is optional and disabled until configured with
-`programs.albedo.linter.enable` and `programs.albedo.linter.settings`. No linters
+`services.albedo.linter.enable` and `services.albedo.linter.settings`. No linters
 are supplied by default. This is a temporary compatibility layer; see the
 [retirement notes](development.md#temporary-compatibility-layers).
 
@@ -9,7 +9,7 @@ are supplied by default. This is a temporary compatibility layer; see the
 
 ```nix
 {lib, pkgs, ...}: {
-  programs.albedo.linter = {
+  services.albedo.linter = {
     enable = true;
     settings = {
       timeoutMs = 30000;

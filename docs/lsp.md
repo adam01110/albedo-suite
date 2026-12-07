@@ -8,7 +8,7 @@ stay in Infra. [Retirement notes](development.md#temporary-compatibility-layers)
 
 ```nix
 {lib, pkgs, ...}: {
-  programs.albedo.lsp = {
+  services.albedo.lsp = {
     enable = true;
     settings = {
       version = 1;

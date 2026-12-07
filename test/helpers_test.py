@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
@@ -38,145 +37,26 @@ class HelperFixture(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-class ConfigureTests(HelperFixture):
-    def configure(self, defaults, target="extensions.json"):
-        managed_file = self.root / "defaults.json"
-        self.write_json(managed_file, defaults)
-        return self.run_helper("ALBEDO_CONFIGURE", self.home, managed_file, target)
+class SettingsGuardTests(HelperFixture):
+    def guard(self, home=None):
+        return self.run_helper("ALBEDO_SETTINGS_GUARD", home or self.home)
 
-    def test_recursive_merge_preserves_credentials_permissions_and_mtime(self):
-        destination = self.home / "extensions.json"
-        credential = "PRIVATE_RUNTIME_SENTINEL"
-        original = {
-            "enabled": {"other": True},
-            "credentials": {"key": credential},
-        }
-        defaults = {"enabled": {"formatter": True}}
-        self.write_json(destination, original)
+    def test_free_or_missing_home_passes(self):
+        self.assert_succeeded(self.guard())
+        missing = self.root / "missing"
+        self.assert_succeeded(self.guard(missing))
+        self.assertFalse(missing.exists())
 
-        self.assert_succeeded(self.configure(defaults))
-        self.assertEqual(
-            json.loads(destination.read_text()),
-            {
-                "enabled": {"other": True, "formatter": True},
-                "credentials": {"key": credential},
-            },
-        )
-        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
-
-        modified_at = destination.stat().st_mtime_ns
-        self.assert_succeeded(self.configure(defaults))
-        self.assertEqual(destination.stat().st_mtime_ns, modified_at)
-
-    def test_capability_choices_merge_without_removing_unmanaged_choices(self):
-        destination = self.home / "capabilities.json"
-        original = {
-            "global": {
-                "skills": {"unmanaged": True, "research": True},
-                "instructions": {"private-instructions": False},
-                "mcp": {"docs": True},
-            },
-            "unrelated": "PRESERVE_SENTINEL",
-        }
-        choices = {"research": False, "customize-albedo": True}
-        defaults = {"global": {"skills": choices}}
-
-        self.assert_succeeded(self.configure(defaults, "capabilities.json"))
-        self.assertEqual(json.loads(destination.read_text()), defaults)
-        self.write_json(destination, original)
-        self.assert_succeeded(self.configure(defaults, "capabilities.json"))
-        expected = json.loads(json.dumps(original))
-        expected["global"]["skills"].update(choices)
-        self.assertEqual(json.loads(destination.read_text()), expected)
-
-    def test_capability_changes_respect_daemon_lock_and_pending_recovery(self):
-        destination = self.home / "capabilities.json"
-        settings = self.home / "extensions.json"
-        original = {"global": {"skills": {"research": True}}}
-        defaults = {"global": {"skills": {"research": False}}}
-        self.write_json(destination, original)
+    def test_running_daemon_lock_refuses(self):
         connection = sqlite3.connect(self.home / "daemon.lock")
         try:
             connection.execute("BEGIN EXCLUSIVE")
-            self.assertNotEqual(
-                self.configure(defaults, "capabilities.json").returncode, 0
-            )
-            self.assertEqual(json.loads(destination.read_text()), original)
-            # The refusal precedes creating a settings document.
-            self.assertNotEqual(self.configure({}).returncode, 0)
-            self.assertFalse(settings.exists())
+            result = self.guard()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Stop the Albedo daemon", result.stderr)
         finally:
             connection.close()
-        (self.home / ".settings-recovery").touch()
-        self.assertNotEqual(self.configure(defaults, "capabilities.json").returncode, 0)
-        self.assertEqual(json.loads(destination.read_text()), original)
-        self.assertNotEqual(self.configure({}).returncode, 0)
-        self.assertFalse(settings.exists())
-
-    def test_invalid_documents_are_left_untouched(self):
-        cases = [
-            (
-                "extensions.json",
-                {"enabled": {}},
-                ["[1]", "{} {}", "{broken", '{"enabled":false}'],
-            ),
-            (
-                "capabilities.json",
-                {},
-                [
-                    [],
-                    {"global": None},
-                    {"global": {"skills": None}},
-                    {"global": {"skills": []}},
-                    {"global": {"skills": {"research": "false"}}},
-                    {"global": {"instructions": {"AGENTS.md": 0}}},
-                    {"global": {"mcp": {"docs": "true"}}},
-                ],
-            ),
-            ("config.json", {"providers": {}, "active": "missing"}, [{"model": "legacy"}]),
-        ]
-        for target, defaults, documents in cases:
-            destination = self.home / target
-            for document in documents:
-                text = document if isinstance(document, str) else json.dumps(document)
-                with self.subTest(target=target, document=text):
-                    destination.write_text(text)
-                    result = self.configure(defaults, target)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(destination.read_text(), text)
-        destination = self.home / "capabilities.json"
-        self.write_json(destination, {})
-        result = self.configure({"global": {"skills": {"bad": 1}}}, "capabilities.json")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(json.loads(destination.read_text()), {})
-
-    def test_adding_provider_preserves_existing_authentication(self):
-        destination = self.home / "config.json"
-        existing_profile = {"model": "x", "account": "PRIVATE_ACCOUNT_SENTINEL"}
-        self.write_json(
-            destination,
-            {
-                "active": "old",
-                "providers": {"old": existing_profile},
-            },
-        )
-        new_profile = {"model": "fixture", "extension": "codex"}
-
-        result = self.configure(
-            {
-                "active": "new",
-                "providers": {"new": new_profile},
-            },
-            "config.json",
-        )
-        self.assert_succeeded(result)
-        self.assertEqual(
-            json.loads(destination.read_text()),
-            {
-                "active": "new",
-                "providers": {"old": existing_profile, "new": new_profile},
-            },
-        )
+        self.assert_succeeded(self.guard())
 
 
 class McpLauncherTests(HelperFixture):

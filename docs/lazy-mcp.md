@@ -1,6 +1,6 @@
 # Lazy MCP
 
-Set `programs.albedo.mcp.lazy = true` to defer connections until requested.
+Set `services.albedo.mcp.lazy = true` to defer connections until requested.
 The Home Manager option defaults to true. Without Home Manager, Albedo keeps
 upstream eager discovery when `mcp.lazy` is absent or false in `extensions.json`.
 
@@ -18,7 +18,7 @@ resources and prompts are not fetched or injected.
 Home Manager:
 
 ```nix
-programs.albedo.mcp.servers.docs = {
+services.albedo.mcp.servers.docs = {
   command = "/path/to/docs-mcp";
   description = "Retrieve API docs. Load for version-specific coding questions.";
 };
@@ -48,13 +48,13 @@ reload or close stops every server.
 
 ## Connections and failures
 
-Home Manager defaults `programs.albedo.mcp.idleTimeoutMs` to 60000 (60 seconds).
+Home Manager defaults `services.albedo.mcp.idleTimeoutMs` to 60000 (60 seconds).
 Each server may set its own `idleTimeoutMs`, which overrides the default; use
 `0` for servers that hold state in their process, such as an open document, so
 they stay connected until the session closes or reloads:
 
 ```nix
-programs.albedo.mcp.servers.slides = {
+services.albedo.mcp.servers.slides = {
   command = "/path/to/slides-mcp";
   idleTimeoutMs = 0;
 };

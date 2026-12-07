@@ -2,28 +2,13 @@ package tui
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 )
 
-// importDraftAttachments renumbers recovered markers without replacing live attachments.
-func importDraftAttachments[T any, K markerKind[T]](dst *attachments[T, K], text string, items []T) string {
-	var source attachments[T, K]
-	source.restore(items)
-	markers := make(map[int]string)
-	for _, n := range source.referenced(text) {
-		markers[n] = dst.add(source.byNumber[n])
-	}
-	pattern := source.kind.pattern()
-	return pattern.ReplaceAllStringFunc(text, func(marker string) string {
-		n, _ := strconv.Atoi(pattern.FindStringSubmatch(marker)[1])
-		if replacement, ok := markers[n]; ok {
-			return replacement
-		}
-		return marker
-	})
-}
-
+// restoreCancelledInputs restores the cancelled turns captured when the
+// interrupt was sent, so a stream receipt that retired them first loses
+// nothing, through upstream's attachment renumbering. The restore is one
+// undoable edit and leaves the composer in INSERT.
 func (m *ChatModel) restoreCancelledInputs(cancelled []PendingUserTurn) {
 	if len(cancelled) == 0 {
 		return
@@ -34,8 +19,7 @@ func (m *ChatModel) restoreCancelledInputs(cancelled []PendingUserTurn) {
 		text = ""
 	}
 	for _, turn := range cancelled {
-		recovered := importDraftAttachments(&m.Images, turn.Text, unseen(turn.Images))
-		recovered = importDraftAttachments(&m.Pastes, recovered, turn.Pastes)
+		recovered := m.Pastes.adopt(m.Images.adopt(turn.Text, unseen(turn.Images)), turn.Pastes)
 		if text != "" {
 			text += "\n\n"
 		}
@@ -49,7 +33,8 @@ func (m *ChatModel) restoreCancelledInputs(cancelled []PendingUserTurn) {
 	m.refreshViewportContent()
 }
 
-// restoreCancelled applies native ID-based recovery through the Vim-aware draft path.
+// restoreCancelled is upstream's ID-based entry point, routed through the
+// suite's restore.
 func (m *ChatModel) restoreCancelled(ids []string) {
 	var cancelled []PendingUserTurn
 	for _, turn := range m.pendingUsers {

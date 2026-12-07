@@ -16,7 +16,7 @@
 
   jsonFormat = pkgs.formats.json {};
 in {
-  options.programs.albedo = {
+  options.services.albedo = {
     formatter = {
       enable = mkEnableOption "temporary explicit tracked-file formatting with files.check()";
       settings = mkOption {

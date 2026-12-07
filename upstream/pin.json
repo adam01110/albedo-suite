@@ -53,6 +53,7 @@
     "extensions/opencode_go/src/albedo_ext_opencode_go/routing.gleam",
     "extensions/opencode_go/src/albedo_ext_opencode_go/wire.gleam",
     "extensions/run/src/albedo_ext_run/extension.gleam",
+    "nix/home-manager/module.nix",
     "packages/albedo_anthropic/src/albedo_anthropic/request.gleam",
     "packages/albedo_gemini/src/albedo_gemini/request.gleam",
     "packages/albedo_gemini/src/albedo_gemini/stream.gleam",

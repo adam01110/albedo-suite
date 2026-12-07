@@ -219,7 +219,7 @@ fn encode_inputs(
           flatten(
             json.object([
               #("role", json.string("user")),
-              #("content", json.preprocessed_array(list.reverse(images))),
+              #("content", json.preprocessed_array(images)),
             ]),
           ),
           ..encoded
@@ -245,14 +245,11 @@ fn chat_tool_run(
       let images = case attached {
         [] -> images
         _ ->
-          list.fold(
-            attached,
-            [
-              text_part(ChatCompletions, "Images from tool call " <> id <> ":"),
-              ..images
-            ],
-            fn(parts, image) { [image_part(ChatCompletions, image), ..parts] },
-          )
+          list.flatten([
+            images,
+            [text_part(ChatCompletions, "Images from tool call " <> id <> ":")],
+            list.map(attached, image_part(ChatCompletions, _)),
+          ])
       }
       chat_tool_run(rest, [flatten(tool), ..encoded], images)
     }
