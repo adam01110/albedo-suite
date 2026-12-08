@@ -33,18 +33,20 @@ type UsageTotals struct {
 
 // UsageDay is one day of the client's, beginning at Start.
 type UsageDay struct {
-	Start time.Time
 	UsageTotals
+
+	Start time.Time
 }
 
 // UsageLine is what one profile, account and model used over the whole window.
 // Account is empty for a provider without an account pool.
 type UsageLine struct {
+	UsageTotals
+
 	Profile  string
 	Provider string
 	Account  string
 	Model    string
-	UsageTotals
 }
 
 // UsageScope is one provider and account the window's calls were made under,

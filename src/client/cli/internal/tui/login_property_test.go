@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,9 +24,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"albedo/cli/internal/config"
 	"albedo/cli/internal/daemon"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // toggleRequest is one PATCH /settings/providers the client sent.
@@ -105,9 +108,14 @@ func (d *fakeProvidersDaemon) settingsJSON() map[string]any {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_, _ = w.Write(data)
 }
 
 func (d *fakeProvidersDaemon) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +168,7 @@ func (d *fakeProvidersDaemon) serveHTTP(w http.ResponseWriter, r *http.Request) 
 // selectedRow returns the view line drawn on the selection surface: the one
 // carrying the list's selection bar.
 func selectedRow(view string) (string, bool) {
-	for _, line := range strings.Split(view, "\n") {
+	for line := range strings.SplitSeq(view, "\n") {
 		plain := ansi.Strip(line)
 		// Wide frames inset every row from the terminal's edge.
 		if strings.HasPrefix(strings.TrimLeft(plain, " "), ansi.Strip(chrome.SelectBar())) {
@@ -172,9 +180,7 @@ func selectedRow(view string) (string, bool) {
 
 func cloneProfiles(in map[string]config.Settings) map[string]config.Settings {
 	out := make(map[string]config.Settings, len(in))
-	for name, s := range in {
-		out[name] = s
-	}
+	maps.Copy(out, in)
 	return out
 }
 
@@ -182,7 +188,7 @@ func cloneProfiles(in map[string]config.Settings) map[string]config.Settings {
 // is unset (on), explicit true, or explicit false, in that generator order.
 func generatedProfiles(count uint8, states []uint8) map[string]config.Settings {
 	profiles := map[string]config.Settings{}
-	for i := 0; i < int(count%5); i++ {
+	for i := range int(count % 5) {
 		state := uint8(0)
 		if i < len(states) {
 			state = states[i] % 3
@@ -235,7 +241,7 @@ func TestPropLoginProviderToggle(t *testing.T) {
 	conn := commandTestConnection(t, d.serveHTTP)
 	coverage := map[string]int{}
 
-	f := func(count uint8, states []uint8, actions []uint8) bool {
+	f := func(count uint8, states, actions []uint8) bool {
 		profiles := generatedProfiles(count, states)
 		names := make([]string, 0, len(profiles))
 		for name := range profiles {
@@ -249,7 +255,7 @@ func TestPropLoginProviderToggle(t *testing.T) {
 		d.toggles()
 
 		m := NewLoginModel(conn, "", nil)
-		defer m.Close()
+		defer func() { _ = m.Close() }()
 		m.SetSize(120, 30)
 		m.Profiles = config.Profiles{Active: active, Providers: cloneProfiles(profiles), ETag: d.providerETag()}
 		m.advanced = true
@@ -312,13 +318,12 @@ func TestPropLoginProviderToggle(t *testing.T) {
 					t.Fatalf("daemon did not apply %+v", requests[0])
 				}
 				if applied.Error != "" {
-					var apiErr *daemon.APIError
 					cause := ""
-					if errors.As(msg.(providerAvailabilityMsg).Result.Err, &apiErr) {
+					if apiErr, ok := errors.AsType[*daemon.APIError](msg.(providerAvailabilityMsg).Result.Err); ok {
 						cause = fmt.Sprintf(" status=%d code=%s detail=%s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
 					}
 					chain := []string{}
-					for err := error(msg.(providerAvailabilityMsg).Result.Err); err != nil; err = errors.Unwrap(err) {
+					for err := msg.(providerAvailabilityMsg).Result.Err; err != nil; err = errors.Unwrap(err) {
 						chain = append(chain, fmt.Sprintf("%T: %v", err, err))
 					}
 					t.Fatalf("accepted toggle reported %q (daemon etag %s, client etag %s, saw %+v%s, count=%d states=%v action=%d chain=%v)", applied.Error, d.providerETag(), m.Profiles.ETag, requests, cause, count, states, action, chain)
@@ -367,14 +372,15 @@ func TestPropLoginProviderToggle(t *testing.T) {
 					if requests := d.toggles(); len(requests) != 0 {
 						t.Fatalf("choosing %q patched providers: %+v", line, requests)
 					}
-					if disabled {
+					switch {
+					case disabled:
 						coverage["enter on a disabled profile"]++
 						if selected.Step != StepAdvanced || !strings.Contains(selected.Status, "disabled") {
 							t.Fatalf("disabled row %q was chosen: step %v status %q", line, selected.Step, selected.Status)
 						}
-					} else if selected.Step == StepAdvanced {
+					case selected.Step == StepAdvanced:
 						t.Fatalf("choosing %q stayed on the list", line)
-					} else {
+					default:
 						coverage["enter on an enabled or other row"]++
 					}
 					m.advanced = true
@@ -419,7 +425,7 @@ func TestPropSessionViewerCostColumn(t *testing.T) {
 		width := 1 + int(rawWidth%200)
 		costSets := []float64{0, 0.001, 1.234, 999.99, 12345, 999999}
 		sessions := make([]daemon.Session, 0, 6)
-		for i := 0; i < 6; i++ {
+		for i := range 6 {
 			value := costSets[i]
 			if i < len(costs) && costs[i]%4 == 0 {
 				// Keep the formatted cost inside the column's eight cells.
@@ -456,7 +462,7 @@ func TestPropSessionViewerCostColumn(t *testing.T) {
 			row := ""
 			for _, line := range lines {
 				plain := ansi.Strip(line)
-				if strings.Contains(plain, "session "+fmt.Sprint(i)) {
+				if strings.Contains(plain, "session "+strconv.Itoa(i)) {
 					row = plain
 					break
 				}

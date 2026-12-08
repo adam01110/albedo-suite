@@ -30,8 +30,8 @@ this guide describes the constraints to preserve, not a frozen file inventory.
   sharing and local/SSH isolation, bounded indexes, timeouts and shutdown. Do not
   silently substitute another search engine or create a worker per Python kernel.
 - Preserve OpenCode Go discovery, login and protocol routing. Provider state must
-  reflect the selected protocol before history projection; catalog trimming must
-  retain SDK metadata needed for routing.
+  reflect the selected protocol before history projection; routes come from the
+  api the gateway lists, as upstream reads it.
 - Preserve CLI resume behavior and the two package variants: `albedo-defaults`
   enables diffs by default; `albedo-patched` retains upstream's diff default.
   Both include the server changes and the existing diff toggle.
@@ -123,11 +123,12 @@ nix develop
 nix fmt
 nix build .#albedo-defaults .#albedo-patched
 nix flake check
-python3 scripts/test-e2e.py --source /path/to/upstream --package /path/to/package
+python3 scripts/test-e2e.py --source /path/to/source --package /path/to/package
 ```
 
 The paths in the last command are placeholders: use the selected package's
-`upstream` source and its actual built output, never a mutable sibling checkout or an
+`source` (pinned upstream plus the overlay, so scenarios read the suite's
+contract and kernel Python) and its actual built output, never a mutable sibling checkout or an
 installed package from a different pin. The development shell materializes
 `.direnv/albedo-upstream` for Python tooling; it is not an editable source tree.
 Inspect formatter changes. `src/**` is excluded from treefmt, so validate source

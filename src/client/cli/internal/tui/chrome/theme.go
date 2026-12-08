@@ -198,7 +198,7 @@ func GradientText(s string, bold bool) string {
 	if gradient(0) == nil {
 		return DefaultStyles.Agent.Bold(bold).Render(s)
 	}
-	return ramp(rampKey{text: s, bold: bold}, func() string {
+	return ramp(rampKey{text: s, bold: bold, rule: 0}, func() string {
 		runes := []rune(s)
 		var b strings.Builder
 		st := lipgloss.NewStyle().Bold(bold)
@@ -221,9 +221,10 @@ type rampKey struct {
 // ramps keeps renderings of the brand ramp. They change only with the
 // detected ink, and every frame's header asks for the same few again.
 var ramps struct {
+	sync.Mutex
+
 	byKey map[rampKey]string
 	ink   Ink
-	sync.Mutex
 }
 
 func ramp(key rampKey, render func() string) string {
@@ -260,7 +261,7 @@ func TitleRule(width int, left, right string) string {
 	if n < 1 {
 		return left
 	}
-	return left + " " + ramp(rampKey{rule: n}, func() string { return fadeRule(n) }) + right
+	return left + " " + ramp(rampKey{text: "", bold: false, rule: n}, func() string { return fadeRule(n) }) + right
 }
 
 // fadeRule is n rule cells fading from the brand's end into Decor.
@@ -437,13 +438,13 @@ func LanguageStyle(name, linguist string) lipgloss.Style {
 
 // identityHues tell things apart that have no meaning of their own to show:
 // agents in the orchestrator view, hosts beside their paths.
-var identityHues = []string{"#e08cf5", "#6fd1c4", "#b6e37a", "#b9a6f5", "#80aaf9", "#f5a97f"}
+var identityHues = [...]string{"#e08cf5", "#6fd1c4", "#b6e37a", "#b9a6f5", "#80aaf9", "#f5a97f"}
 
 // HostStyle colors a host label the same way every time, legible on the
 // terminal's background like a language's color.
 func HostStyle(host string) lipgloss.Style {
 	h := fnv.New32a()
-	h.Write([]byte(host))
+	_, _ = h.Write([]byte(host))
 	if CurrentInk.Base16() {
 		hues := base16Hues(CurrentInk.base16)
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(hues[h.Sum32()%uint32(len(hues))]))
@@ -508,22 +509,17 @@ func (c Ink) Background() string { return c.bg }
 func (c Ink) Base16() bool { return c.base16[0] != "" }
 
 // base16Hues are a palette's identity hues, in the order identityHues sets.
-func base16Hues(p [16]string) []string {
-	return []string{p[14], p[12], p[8], p[10], p[11], p[13], p[9], p[15]}
+func base16Hues(p [16]string) [8]string {
+	return [...]string{p[14], p[12], p[8], p[10], p[11], p[13], p[9], p[15]}
 }
 
 // An explicit palette bypasses terminal queries, including unreliable multiplexer replies.
 func loadBase16Theme() (bool, error) {
-	path := os.Getenv("ALBEDO_THEME_FILE")
-	explicit := path != ""
-	if !explicit {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			return false, nil
-		}
-		path = filepath.Join(dir, "albedo", "theme.json")
+	path, explicit := overrideFile("ALBEDO_THEME_FILE", "theme.json")
+	if path == "" {
+		return false, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: operator-chosen theme file
 	if !explicit && errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -532,7 +528,7 @@ func loadBase16Theme() (bool, error) {
 	}
 	palette, err := parseBase16Theme(data)
 	if err != nil {
-		return false, fmt.Errorf("Albedo theme %s: %w", path, err)
+		return false, fmt.Errorf("parse Albedo theme %s: %w", path, err)
 	}
 	UseBase16Theme(palette)
 	return true, nil
@@ -554,7 +550,7 @@ func parseBase16Theme(data []byte) ([16]string, error) {
 		palette[i] = strings.ToLower(value)
 	}
 	if len(values) != len(palette) {
-		return palette, fmt.Errorf("expected exactly 16 Base16 colors")
+		return palette, errors.New("expected exactly 16 Base16 colors")
 	}
 	return palette, nil
 }
@@ -590,7 +586,7 @@ func base16Nearest(hex string) string {
 	best, distance := p[8], math.Inf(1)
 	for _, value := range p[8:] {
 		slot := ParseHex(value)
-		d := math.Pow(c.r-slot.r, 2) + math.Pow(c.g-slot.g, 2) + math.Pow(c.b-slot.b, 2)
+		d := (c.r-slot.r)*(c.r-slot.r) + (c.g-slot.g)*(c.g-slot.g) + (c.b-slot.b)*(c.b-slot.b)
 		if d < distance {
 			best, distance = value, d
 		}

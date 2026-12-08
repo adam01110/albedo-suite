@@ -1,5 +1,4 @@
-//// OpenCode Go extensions: the SDK-metadata route table, the documented family
-//// routing, ownership of the documented endpoints, the shape of each
+//// OpenCode Go extensions: the documented family routing, ownership of the documented endpoints, the shape of each
 //// protocol's exchange, and the per-endpoint model listing.
 ////
 //// Every oracle below is written from the documented rules (docs/development.md,
@@ -46,21 +45,13 @@ fn pick(values: List(a)) -> qcheck.Generator(a) {
   qcheck.from_generators(qcheck.return(first), list.map(rest, qcheck.return))
 }
 
-const sdks = [
-  "@ai-sdk/anthropic",
-  "@ai-sdk/openai",
-  "@ai-sdk/openai-compatible",
-  "@ai-sdk/google",
-  "unknown-sdk",
-  "@ai-sdk/azure",
-]
-
 const prefixes = [
   "claude-",
   "gemini-",
   "gpt-",
   "grok-",
   "muse-spark-",
+  "subq-",
   "glm-",
   "qwen-",
   "CLAUDE-",
@@ -82,64 +73,9 @@ fn model_id() -> qcheck.Generator(String) {
   prefix <> tail
 }
 
-/// A catalog entry for one model: absent, present with no SDK of its own, or
-/// present with its own SDK package.
-pub type Entry {
-  NoEntry
-  EmptyEntry
-  ModelSdk(String)
-}
-
-pub type Metadata {
-  Metadata(provider_sdk: Option(String), model: String, entry: Entry)
-}
-
-fn metadata() -> qcheck.Generator(Metadata) {
-  use provider_sdk, model, entry <- qcheck.map3(
-    qcheck.option_from(pick(sdks)),
-    model_id(),
-    qcheck.from_weighted_generators(#(4, qcheck.return(EmptyEntry)), [
-      #(4, pick(sdks) |> qcheck.map(ModelSdk)),
-      #(3, qcheck.return(NoEntry)),
-    ]),
-  )
-  Metadata(provider_sdk, model, entry)
-}
-
-/// The models.json a models.dev download holds for OpenCode Go.
-fn catalog_json(meta: Metadata) -> String {
-  let models = case meta.entry {
-    NoEntry -> []
-    EmptyEntry -> [#(meta.model, json.object([]))]
-    ModelSdk(sdk) -> [
-      #(
-        meta.model,
-        json.object([
-          #("provider", json.object([#("npm", json.string(sdk))])),
-        ]),
-      ),
-    ]
-  }
-  let provider = case meta.provider_sdk {
-    None -> [#("models", json.object(models))]
-    Some(sdk) -> [#("npm", json.string(sdk)), #("models", json.object(models))]
-  }
-  json.to_string(json.object([#("opencode-go", json.object(provider))]))
-}
-
 // Independent oracles
 
-fn sdk_route(npm: String) -> String {
-  case npm {
-    "@ai-sdk/anthropic" -> "messages"
-    "@ai-sdk/openai" -> "responses"
-    "@ai-sdk/openai-compatible" -> "chat_completions"
-    "@ai-sdk/google" -> "gemini"
-    _ -> ""
-  }
-}
-
-/// The documented family routing for a model the catalog does not name.
+/// The documented family routing for a model the gateway's list does not name.
 fn family_route(model: String) -> String {
   let id = string.lowercase(string.trim(model))
   case
@@ -148,35 +84,12 @@ fn family_route(model: String) -> String {
     string.starts_with(id, "gpt-")
       || string.starts_with(id, "grok-")
       || string.starts_with(id, "muse-spark-")
+      || string.starts_with(id, "subq-")
   {
     True, _, _ -> "gemini"
     _, True, _ -> "messages"
     _, _, True -> "responses"
     False, False, False -> "chat_completions"
-  }
-}
-
-fn inherited_sdk(meta: Metadata) -> String {
-  case meta.provider_sdk {
-    Some(sdk) -> sdk_route(sdk)
-    None -> ""
-  }
-}
-
-/// The route the catalog metadata names for the model: only an entry for the
-/// model itself may inherit the provider's SDK.
-fn expected_metadata_route(meta: Metadata) -> String {
-  case meta.entry {
-    NoEntry -> ""
-    EmptyEntry -> inherited_sdk(meta)
-    ModelSdk(sdk) -> sdk_route(sdk)
-  }
-}
-
-fn expected_route(meta: Metadata) -> String {
-  case expected_metadata_route(meta) {
-    "" -> family_route(meta.model)
-    route -> route
   }
 }
 
@@ -294,52 +207,9 @@ fn option_text(value: Option(String)) -> String {
 
 // Properties
 
-/// The SDK package a model's catalog metadata names decides its protocol: an
-/// entry with no SDK of its own inherits the provider's, an absent entry does
-/// not, and a model the catalog does not name keeps the family routing.
-fn routes_from_metadata(home: String, meta: Metadata) -> Nil {
-  proptest.write_file(
-    home <> "/models.json",
-    <<catalog_json(meta):utf8>>,
-    1_700_000_000,
-  )
-  let expected_named = expected_metadata_route(meta)
-  let named = routing.metadata_route(home, meta.model)
-  proptest.bump(case expected_named {
-    "" -> "no_metadata_route"
-    _ -> "metadata_route"
-  })
-  expect(
-    named == expected_named,
-    "metadata_route("
-    <> meta.model
-    <> ") = "
-    <> named
-    <> ", expected "
-    <> expected_named,
-  )
-  let expected = expected_route(meta)
-  let route = route_name(wire.route(meta.model))
-  proptest.bump(expected)
-  expect(
-    route == expected,
-    "wire.route(" <> meta.model <> ") = " <> route <> ", expected " <> expected,
-  )
-}
-
 /// The documented family routing applies to any model id, however it is cased
-/// or padded, when the catalog names no SDK for it.
-fn family_routes(home: String, model: String) -> Nil {
-  proptest.write_file(
-    home <> "/models.json",
-    <<"{\"opencode-go\":{\"name\":\"OpenCode Go\",\"models\":{}}":utf8>>,
-    1_700_000_000,
-  )
-  let named = routing.metadata_route(home, model)
-  expect(
-    named == "",
-    "metadata_route(" <> model <> ") = " <> named <> ", expected \"\"",
-  )
+/// or padded.
+fn family_routes(model: String) -> Nil {
   let expected = family_route(model)
   let route = route_name(wire.route(model))
   proptest.bump(expected)
@@ -471,8 +341,8 @@ fn shaped() -> qcheck.Generator(Shaped) {
     qcheck.bounded_int(0, 2),
   ))
   let shared = case tail.3, tail.4 {
-    Some(text), 1 -> string.byte_size(text) / 2
-    Some(text), 2 -> string.byte_size(text)
+    Some(text), 1 -> string.code_unit_size(text) / 2
+    Some(text), 2 -> string.code_unit_size(text)
     _, _ -> 0
   }
   qcheck.return(Shaped(
@@ -519,7 +389,7 @@ fn expected_marks(shaped: Shaped) -> Int {
         _ -> 1
       }
       let system = case shaped.instructions {
-        Some(text) if text != "" && shaped.shared > 0 -> case string.byte_size(text) > shaped.shared {
+        Some(text) if text != "" && shaped.shared > 0 -> case string.code_unit_size(text) > shaped.shared {
           True -> 2
           False -> 1
         }
@@ -664,8 +534,9 @@ fn messages_shape(shaped: Shaped) -> Nil {
         <> " for "
         <> shaped.model,
       )
-      let marks = list.length(wire.cache_marks(request))
-      let messages_route = wire.route(shaped.model) == wire.MessagesRoute
+      let route = wire.route(shaped.model)
+      let marks = list.length(wire.cache_marks(route, request))
+      let messages_route = route == wire.MessagesRoute
       case messages_route {
         True ->
           expect(
@@ -975,16 +846,10 @@ pub fn main() -> Nil {
   let home = "/tmp/albedo-opencode-prop-" <> int.to_string(proptest.unique())
   proptest.putenv("ALBEDO_HOME", home)
   proptest.check(
-    "catalog metadata picks the documented route",
-    40,
-    metadata(),
-    fn(meta) { routes_from_metadata(home, meta) },
-  )
-  proptest.check(
     "model families keep their documented route",
     40,
     model_id(),
-    fn(model) { family_routes(home, model) },
+    family_routes,
   )
   proptest.check(
     "the catalog owns only the documented endpoints",

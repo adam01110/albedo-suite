@@ -1,10 +1,11 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"fmt"
 	"math"
 	"strings"
+
+	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/tui/chrome"
 

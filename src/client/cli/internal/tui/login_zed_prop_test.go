@@ -6,13 +6,14 @@
 package tui
 
 import (
-	"albedo/cli/internal/config"
-	"albedo/cli/internal/daemon"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/quick"
+
+	"albedo/cli/internal/config"
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -257,7 +258,7 @@ func loginScreenAt(t *testing.T, step uint8) LoginModel {
 // touch the screen: everything it carries describes a state that is already
 // gone, whether or not it is still the right shape for the step it lands in.
 func TestPropLoginStaleMessageLeavesState(t *testing.T) {
-	f := func(kind uint8, step uint8) bool {
+	f := func(kind, step uint8) bool {
 		m := loginScreenAt(t, step)
 		before := snapshotOf(m)
 		got, _ := m.Update(loginStaleMsg(kind, step, m.Generation-1))

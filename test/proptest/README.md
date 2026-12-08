@@ -26,10 +26,8 @@ Then run every `*_prop` module, or name the ones you want:
 PROPTEST_COUNT=200 [PROPTEST_SEED=n] scripts/proptest-server.sh /tmp/albedo-overlay-server-<name> [module...]
 ```
 
-The script fetches qcheck and its dependencies from Hex at the sha256
-checksums in `hex-packages.txt`, which the server check fetches too. It copies
-them, together with `test/proptest/*`, into the tree's `test/` directory, so no
-manifest changes. The Zed state machines run with
+qcheck and its dependencies are dev dependencies the daemon's manifest locks.
+The script copies `test/proptest/*` into the tree's `test/` directory. The Zed state machines run with
 `<tree>/shell gleam run -m suite_zed_prop_test`, from
 `<tree>/source/apps/albedo` after copying `test/albedo_zed_prop.erl` and
 `test/suite_zed_prop_test.gleam` there.

@@ -1,8 +1,9 @@
 package tui
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"unicode"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // Capture literal arguments before parsing counts or normal-mode commands.
@@ -104,117 +105,131 @@ func (m *ChatModel) vimFind(input vimInput, char rune, repeat bool) tea.Cmd {
 	return m.vimApplyOperator(input.operator, vimRange{a, b, false, string(text[a:b])}, before)
 }
 
+var vimObjectPairs = map[rune][2]rune{'(': {'(', ')'}, ')': {'(', ')'}, 'b': {'(', ')'}, '[': {'[', ']'}, ']': {'[', ']'}, '{': {'{', '}'}, '}': {'{', '}'}, 'B': {'{', '}'}, '<': {'<', '>'}, '>': {'<', '>'}, '\'': {'\'', '\''}, '"': {'"', '"'}, '`': {'`', '`'}}
+
 func vimTextObject(text []rune, pos int, object rune, around bool, count int) (vimRange, bool) {
 	if pos >= len(text) {
 		return vimRange{}, false
 	}
-	a, b := pos, pos
 	if object == 'w' || object == 'W' {
-		// Words, their whitespace and counts stay on the cursor's logical line.
-		start, end := vimBounds(text, pos)
-		if pos == end {
+		return vimWordObject(text, pos, object, around, count)
+	}
+	pair, ok := vimObjectPairs[object]
+	if !ok {
+		return vimRange{}, false
+	}
+	var a, b int
+	if pair[0] == pair[1] {
+		if count != 1 {
 			return vimRange{}, false
 		}
-		class := func(r rune) int {
-			if object == 'W' && !unicode.IsSpace(r) {
-				return 1
-			}
-			return vimClass(r)
+		a, b = vimQuotePair(text, pos, pair[0])
+	} else {
+		a, b = vimBracketPair(text, pos, pair, count)
+	}
+	if a < 0 || b < 0 {
+		return vimRange{}, false
+	}
+	if around {
+		b++
+	} else {
+		a++
+	}
+	return vimRange{a, b, false, string(text[a:b])}, true
+}
+
+// vimWordObject selects count words; words, their whitespace and counts stay
+// on the cursor's logical line.
+func vimWordObject(text []rune, pos int, object rune, around bool, count int) (vimRange, bool) {
+	start, end := vimBounds(text, pos)
+	if pos == end {
+		return vimRange{}, false
+	}
+	class := func(r rune) int {
+		if object == 'W' && !unicode.IsSpace(r) {
+			return 1
 		}
-		c := class(text[pos])
-		for a > start && class(text[a-1]) == c {
-			a--
+		return vimClass(r)
+	}
+	a, c := pos, class(text[pos])
+	for a > start && class(text[a-1]) == c {
+		a--
+	}
+	b := pos + 1
+	for b < end && class(text[b]) == c {
+		b++
+	}
+	for range count - 1 {
+		for b < end && unicode.IsSpace(text[b]) {
+			b++
 		}
-		b = pos + 1
+		if b == end {
+			break
+		}
+		c = class(text[b])
 		for b < end && class(text[b]) == c {
 			b++
 		}
-		for range count - 1 {
-			for b < end && unicode.IsSpace(text[b]) {
-				b++
-			}
-			if b == end {
-				break
-			}
-			c = class(text[b])
-			for b < end && class(text[b]) == c {
-				b++
-			}
-		}
-		if around && class(text[pos]) == 0 && b < end {
-			c = class(text[b])
-			for b < end && class(text[b]) == c {
-				b++
-			}
-		} else if around {
-			old := b
-			for b < end && unicode.IsSpace(text[b]) {
-				b++
-			}
-			if b == old {
-				for a > start && unicode.IsSpace(text[a-1]) {
-					a--
-				}
-			}
-		}
-	} else {
-		pairs := map[rune][2]rune{'(': {'(', ')'}, ')': {'(', ')'}, 'b': {'(', ')'}, '[': {'[', ']'}, ']': {'[', ']'}, '{': {'{', '}'}, '}': {'{', '}'}, 'B': {'{', '}'}, '<': {'<', '>'}, '>': {'<', '>'}, '\'': {'\'', '\''}, '"': {'"', '"'}, '`': {'`', '`'}}
-		pair, ok := pairs[object]
-		if !ok {
-			return vimRange{}, false
-		}
-		if pair[0] == pair[1] {
-			if count != 1 {
-				return vimRange{}, false
-			}
-			start, end := vimBounds(text, pos)
-			a, b = -1, -1
-			for i := start; i < end; i++ {
-				if text[i] != pair[0] || (i > start && text[i-1] == '\\') {
-					continue
-				}
-				if a == -1 {
-					a = i
-				} else {
-					b = i
-					if pos <= b {
-						break
-					}
-					a, b = -1, -1
-				}
-			}
-			if a < 0 || b < 0 {
-				return vimRange{}, false
-			}
-		} else {
-			// A stack finds the innermost containing pair, then counted outer pairs.
-			stack := []int{}
-			a, b = -1, -1
-			for i, r := range text {
-				if r == pair[0] {
-					stack = append(stack, i)
-				}
-				if r == pair[1] && len(stack) > 0 {
-					left := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
-					if left <= pos && pos <= i {
-						count--
-						if count == 0 {
-							a, b = left, i
-							break
-						}
-					}
-				}
-			}
-			if a < 0 {
-				return vimRange{}, false
-			}
-		}
-		if around {
+	}
+	if around && class(text[pos]) == 0 && b < end {
+		c = class(text[b])
+		for b < end && class(text[b]) == c {
 			b++
-		} else {
-			a++
+		}
+	} else if around {
+		old := b
+		for b < end && unicode.IsSpace(text[b]) {
+			b++
+		}
+		if b == old {
+			for a > start && unicode.IsSpace(text[a-1]) {
+				a--
+			}
 		}
 	}
 	return vimRange{a, b, false, string(text[a:b])}, true
+}
+
+// vimQuotePair finds the unescaped quotes on the cursor's line that enclose
+// pos or follow it, or -1, -1.
+func vimQuotePair(text []rune, pos int, quote rune) (int, int) {
+	start, end := vimBounds(text, pos)
+	a, b := -1, -1
+	for i := start; i < end; i++ {
+		if text[i] != quote || (i > start && text[i-1] == '\\') {
+			continue
+		}
+		if a == -1 {
+			a = i
+		} else {
+			b = i
+			if pos <= b {
+				break
+			}
+			a, b = -1, -1
+		}
+	}
+	return a, b
+}
+
+// vimBracketPair finds the count-th pair containing pos, innermost first, or
+// -1, -1. A stack finds the innermost containing pair, then outer ones.
+func vimBracketPair(text []rune, pos int, pair [2]rune, count int) (int, int) {
+	stack := []int{}
+	for i, r := range text {
+		if r == pair[0] {
+			stack = append(stack, i)
+		}
+		if r == pair[1] && len(stack) > 0 {
+			left := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if left <= pos && pos <= i {
+				count--
+				if count == 0 {
+					return left, i
+				}
+			}
+		}
+	}
+	return -1, -1
 }

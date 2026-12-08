@@ -1,13 +1,14 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"context"
 	"errors"
 	"maps"
 	"net/http"
 	"slices"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -17,166 +18,198 @@ import (
 func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case sessionFactsMsg:
-		if msg.Gen != m.SessionFactsGen {
-			return nil, true
-		}
-		m.refreshingSession = false
-		previousModel, previousProfile := m.Chat.Model, m.Chat.Provider
-		m.applySessionFacts(msg)
-		var name tea.Cmd
-		if m.Chat.Model != previousModel || m.Chat.Provider != previousProfile {
-			name = m.Chat.modelNameCmd()
-		}
-		if m.sessionRefreshPending {
-			m.sessionRefreshPending = false
-			return tea.Batch(name, m.refreshSessionFactsCmd()), true
-		}
-		return name, true
-
+		return m.handleSessionFactsMsg(msg), true
 	case SessionPreviewMsg:
 		var cmd tea.Cmd
 		m.SessionPicker, cmd = m.SessionPicker.Update(msg)
 		return cmd, true
-
 	case sessionDeletedMsg:
-		if msg.Err != nil {
-			m.AddError(chrome.OperationError(msg.Err, "Could not delete the session: ", "The session may already be deleted. Refresh the session list before trying again."))
-			return nil, true
-		}
-		m.ClearNotices()
-		if msg.Result == nil {
-			return nil, true
-		}
-		deleted := slices.Clone(msg.Result.DeletedIDs)
-		if msg.Result.OK && !slices.Contains(deleted, msg.ID) {
-			deleted = append(deleted, msg.ID)
-		}
-		for _, id := range deleted {
-			delete(m.pendingBySession, id)
-			m.SessionPicker.ForgetPreview(id)
-		}
-		m.Sessions = slices.DeleteFunc(m.Sessions, func(s daemon.Session) bool { return slices.Contains(deleted, s.ID) })
-		m.updateSessionPickerItems()
-		if !msg.Result.OK || msg.Result.Truncated {
-			m.AddNotice(msg.Result.Message)
-			m.SessionPicker.notice = msg.Result.Message
-			m.SessionGen++
-			return m.loadSessionsCmd(m.SessionGen, msg.Result.Message), true
-		}
-		return nil, true
+		return m.handleSessionDeletedMsg(msg), true
 	case chrome.SessionRenameMsg:
 		m.SessionGen++
 		return m.renameSessionCmd(msg), true
 	case chrome.SessionRenamedMsg:
-		var cmd tea.Cmd
-		if m.State == AppStateAgents {
-			m.Agents, cmd = m.Agents.Update(msg)
-		}
-		if msg.Err != nil {
-			m.SessionPicker.notice = chrome.OperationError(msg.Err, "Could not rename the session: ", "The session name may have changed. Refresh the session list before trying again.")
-			return tea.Batch(cmd, m.refusedConfigurationCmd(msg.Err)), true
-		}
-		if current, ok := m.session(msg.Configuration.Value.ID); ok {
-			current.ETag = msg.Configuration.ETag
-			if msg.Configuration.Value.Name != nil {
-				current.Title = *msg.Configuration.Value.Name
-			} else {
-				current.Title = current.AutomaticTitle
-			}
-			m.updateSession(current)
-		}
-		m.SessionPicker.notice = ""
-		return cmd, true
+		return m.handleSessionRenamedMsg(msg), true
 	case sessionsLoadedMsg:
-		if msg.Gen != m.SessionGen {
-			return nil, true
-		}
-		m.listingSessions = false
-		if msg.Err != nil {
-			m.SessionPicker.Loading = false
-			m.AddError("Could not load sessions: " + msg.Err.Error())
-			return nil, true
-		}
-		m.SessionPicker.TotalCost = msg.TotalCost
-		m.applySessionList(msg.Sessions)
-
-		m.ClearNotices()
-		if msg.Notice != "" {
-			m.AddNotice(msg.Notice)
-			m.SessionPicker.notice = msg.Notice
-		}
-		return m.SessionPicker.PreviewCmd(), true
+		return m.handleSessionsLoadedMsg(msg), true
 	case sessionCreationPreparedMsg:
-		if m.pendingCreations == nil {
-			m.pendingCreations = make(map[string]pendingOperation)
-		}
-		// Record the handle before admission so navigation cannot discard an uncertain result.
-		m.pendingCreations[msg.Handle.ID()] = pendingOperation{Handle: msg.Handle}
-		return func() tea.Msg {
-			session, err := daemon.CreateSessionOperation(context.Background(), msg.Conn, msg.Handle)
-			return sessionCreatedMsg{Session: session, Err: err, Gen: msg.Gen, Handle: msg.Handle}
-		}, true
+		return m.handleSessionCreationPreparedMsg(msg), true
 	case sessionCreationRecoveryMsg:
-		if pending, exists := m.pendingCreations[msg.Handle.ID()]; !exists || pending.Expired {
-			return nil, true
-		}
-		conn, handle, gen := m.Conn, msg.Handle, msg.Gen
-		return func() tea.Msg {
-			session, err := daemon.ResolveCreation(context.Background(), conn, handle)
-			return sessionCreatedMsg{Session: session, Err: err, Handle: handle, Gen: gen}
-		}, true
+		return m.handleSessionCreationRecoveryMsg(msg), true
 	case sessionCreatedMsg:
-		if msg.Gen != m.SessionGen && (msg.Handle == nil || m.pendingCreations[msg.Handle.ID()].Handle == nil) {
-			return nil, true
-		}
-		if msg.Handle != nil {
-			if m.pendingCreations == nil {
-				m.pendingCreations = make(map[string]pendingOperation)
-			}
-			m.pendingCreations[msg.Handle.ID()] = pendingOperation{Handle: msg.Handle}
-		}
-		if msg.Handle != nil && daemon.IsOperationExpired(msg.Err) {
-			pending := m.pendingCreations[msg.Handle.ID()]
-			pending.Expired = true
-			m.pendingCreations[msg.Handle.ID()] = pending
-			m.AddError("Session operation " + msg.Handle.ID() + " expired; its outcome is unresolved.")
-			return nil, true
-		}
-		if msg.Err != nil && msg.Handle != nil {
-			if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err); uncertain {
-				m.AddError("Not sure whether that session was created. Checking…")
-				return creationRecoveryCmd(m.Tick, msg.Handle, msg.Gen), true
-			}
-			if api, ok := errors.AsType[*daemon.APIError](msg.Err); ok && (api.Code == "operation_unknown" || api.StatusCode >= 500) {
-				return creationRecoveryCmd(m.Tick, msg.Handle, msg.Gen), true
-			}
-		}
-		if msg.Handle != nil {
-			delete(m.pendingCreations, msg.Handle.ID())
-		}
-		if msg.Gen != m.SessionGen || m.State == AppStatePersonasPage {
-			if msg.Err != nil {
-				m.AddError(msg.Err.Error())
-				return nil, true
-			}
-			if !slices.ContainsFunc(m.Sessions, func(session daemon.Session) bool { return session.ID == msg.Session.ID }) {
-				m.Sessions = append(m.Sessions, msg.Session)
-			}
-			m.updateSessionPickerItems()
-			m.ClearNotices()
-			m.AddNotice("Recovered the created session " + msg.Session.ID)
-			return nil, true
-		}
-		if msg.Err != nil && m.State == AppStateFolderPicker {
-			m.FolderPicker.Refused(errors.New(chrome.OperationError(msg.Err, "", "The session may already exist. Check the session list before creating another.")))
-			return nil, true
-		}
-		if msg.Err != nil {
-			m.AddError(chrome.OperationError(msg.Err, "Could not create a session: ", "The session may already exist. Check the session list before creating another."))
-			return nil, true
-		}
-		return m.setChatSession(msg.Session, true), true
+		return m.handleSessionCreatedMsg(msg), true
 	}
+	return nil, false
+}
+
+func (m *Workspace) handleSessionFactsMsg(msg sessionFactsMsg) tea.Cmd {
+	if msg.Gen != m.SessionFactsGen {
+		return nil
+	}
+	m.refreshingSession = false
+	previousModel, previousProfile := m.Chat.Model, m.Chat.Provider
+	m.applySessionFacts(msg)
+	var name tea.Cmd
+	if m.Chat.Model != previousModel || m.Chat.Provider != previousProfile {
+		name = m.Chat.modelNameCmd()
+	}
+	if m.sessionRefreshPending {
+		m.sessionRefreshPending = false
+		return tea.Batch(name, m.refreshSessionFactsCmd())
+	}
+	return name
+}
+
+func (m *Workspace) handleSessionDeletedMsg(msg sessionDeletedMsg) tea.Cmd {
+	if msg.Err != nil {
+		m.AddError(chrome.OperationError(msg.Err, "Could not delete the session: ", "The session may already be deleted. Refresh the session list before trying again."))
+		return nil
+	}
+	m.ClearNotices()
+	if msg.Result == nil {
+		return nil
+	}
+	deleted := slices.Clone(msg.Result.DeletedIDs)
+	if msg.Result.OK && !slices.Contains(deleted, msg.ID) {
+		deleted = append(deleted, msg.ID)
+	}
+	for _, id := range deleted {
+		delete(m.pendingBySession, id)
+		m.SessionPicker.ForgetPreview(id)
+	}
+	m.Sessions = slices.DeleteFunc(m.Sessions, func(s daemon.Session) bool { return slices.Contains(deleted, s.ID) })
+	m.updateSessionPickerItems()
+	if !msg.Result.OK || msg.Result.Truncated {
+		m.AddNotice(msg.Result.Message)
+		m.SessionPicker.notice = msg.Result.Message
+		m.SessionGen++
+		return m.loadSessionsCmd(m.SessionGen, msg.Result.Message)
+	}
+	return nil
+}
+
+func (m *Workspace) handleSessionRenamedMsg(msg chrome.SessionRenamedMsg) tea.Cmd {
+	var cmd tea.Cmd
+	if m.State == AppStateAgents {
+		m.Agents, cmd = m.Agents.Update(msg)
+	}
+	if msg.Err != nil {
+		m.SessionPicker.notice = chrome.OperationError(msg.Err, "Could not rename the session: ", "The session name may have changed. Refresh the session list before trying again.")
+		return tea.Batch(cmd, m.refusedConfigurationCmd(msg.Err))
+	}
+	if current, ok := m.session(msg.Configuration.Value.ID); ok {
+		current.ETag = msg.Configuration.ETag
+		if msg.Configuration.Value.Name != nil {
+			current.Title = *msg.Configuration.Value.Name
+		} else {
+			current.Title = current.AutomaticTitle
+		}
+		m.updateSession(current)
+	}
+	m.SessionPicker.notice = ""
+	return cmd
+}
+
+func (m *Workspace) handleSessionsLoadedMsg(msg sessionsLoadedMsg) tea.Cmd {
+	if msg.Gen != m.SessionGen {
+		return nil
+	}
+	m.listingSessions = false
+	if msg.Err != nil {
+		m.SessionPicker.Loading = false
+		m.AddError("Could not load sessions: " + msg.Err.Error())
+		return nil
+	}
+	m.SessionPicker.TotalCost = msg.TotalCost
+	m.applySessionList(msg.Sessions)
+
+	m.ClearNotices()
+	if msg.Notice != "" {
+		m.AddNotice(msg.Notice)
+		m.SessionPicker.notice = msg.Notice
+	}
+	return m.SessionPicker.PreviewCmd()
+}
+
+func (m *Workspace) handleSessionCreationPreparedMsg(msg sessionCreationPreparedMsg) tea.Cmd {
+	if m.pendingCreations == nil {
+		m.pendingCreations = make(map[string]pendingOperation)
+	}
+	// Record the handle before admission so navigation cannot discard an uncertain result.
+	m.pendingCreations[msg.Handle.ID()] = pendingOperation{Handle: msg.Handle}
+	return func() tea.Msg {
+		session, err := daemon.CreateSessionOperation(context.Background(), msg.Conn, msg.Handle)
+		return sessionCreatedMsg{Session: session, Err: err, Gen: msg.Gen, Handle: msg.Handle}
+	}
+}
+
+func (m *Workspace) handleSessionCreationRecoveryMsg(msg sessionCreationRecoveryMsg) tea.Cmd {
+	if pending, exists := m.pendingCreations[msg.Handle.ID()]; !exists || pending.Expired {
+		return nil
+	}
+	conn, handle, gen := m.Conn, msg.Handle, msg.Gen
+	return func() tea.Msg {
+		session, err := daemon.ResolveCreation(context.Background(), conn, handle)
+		return sessionCreatedMsg{Session: session, Err: err, Handle: handle, Gen: gen}
+	}
+}
+
+func (m *Workspace) handleSessionCreatedMsg(msg sessionCreatedMsg) tea.Cmd {
+	if msg.Gen != m.SessionGen && (msg.Handle == nil || m.pendingCreations[msg.Handle.ID()].Handle == nil) {
+		return nil
+	}
+	if cmd, handled := m.handlePendingSessionCreated(msg); handled {
+		return cmd
+	}
+	if msg.Gen != m.SessionGen || m.State == AppStatePersonasPage {
+		if msg.Err != nil {
+			m.AddError(msg.Err.Error())
+			return nil
+		}
+		if !slices.ContainsFunc(m.Sessions, func(session daemon.Session) bool { return session.ID == msg.Session.ID }) {
+			m.Sessions = append(m.Sessions, msg.Session)
+		}
+		m.updateSessionPickerItems()
+		m.ClearNotices()
+		m.AddNotice("Recovered the created session " + msg.Session.ID)
+		return nil
+	}
+	if msg.Err != nil && m.State == AppStateFolderPicker {
+		m.FolderPicker.Refused(errors.New(chrome.OperationError(msg.Err, "", "The session may already exist. Check the session list before creating another.")))
+		return nil
+	}
+	if msg.Err != nil {
+		m.AddError(chrome.OperationError(msg.Err, "Could not create a session: ", "The session may already exist. Check the session list before creating another."))
+		return nil
+	}
+	return m.setChatSession(msg.Session, true)
+}
+
+func (m *Workspace) handlePendingSessionCreated(msg sessionCreatedMsg) (tea.Cmd, bool) {
+	if msg.Handle == nil {
+		return nil, false
+	}
+	if m.pendingCreations == nil {
+		m.pendingCreations = make(map[string]pendingOperation)
+	}
+	m.pendingCreations[msg.Handle.ID()] = pendingOperation{Handle: msg.Handle}
+	if daemon.IsOperationExpired(msg.Err) {
+		pending := m.pendingCreations[msg.Handle.ID()]
+		pending.Expired = true
+		m.pendingCreations[msg.Handle.ID()] = pending
+		m.AddError("Session operation " + msg.Handle.ID() + " expired; its outcome is unresolved.")
+		return nil, true
+	}
+	if msg.Err != nil {
+		if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err); uncertain {
+			m.AddError("Not sure whether that session was created. Checking…")
+			return creationRecoveryCmd(m.Tick, msg.Handle, msg.Gen), true
+		}
+		if api, ok := errors.AsType[*daemon.APIError](msg.Err); ok && (api.Code == "operation_unknown" || api.StatusCode >= 500) {
+			return creationRecoveryCmd(m.Tick, msg.Handle, msg.Gen), true
+		}
+	}
+	delete(m.pendingCreations, msg.Handle.ID())
 	return nil, false
 }
 

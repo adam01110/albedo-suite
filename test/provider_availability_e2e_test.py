@@ -4,10 +4,9 @@ import json
 import unittest
 import urllib.error
 
-from harness import Albedo, Provider, exclusive, latest_user, python, text
+from harness import Albedo, Provider, latest_user, python, text
 
 
-@exclusive
 class ProviderAvailabilityTests(unittest.TestCase):
     def setUp(self):
         def script(request):
@@ -30,8 +29,8 @@ class ProviderAvailabilityTests(unittest.TestCase):
         self.gateway = Provider(
             lambda _: text("unused"), catalog={"data": [{"id": "router-model"}]}
         )
-        self.addCleanup(self.provider.close)
-        self.addCleanup(self.gateway.close)
+        self.addCleanup(self.provider.release)
+        self.addCleanup(self.gateway.release)
         self.app = Albedo(
             self.provider,
             providers={

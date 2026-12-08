@@ -1,21 +1,23 @@
 """Staged formatting for explicit checks of bounded workspace edits."""
 
-from __future__ import annotations
-
 import asyncio
+import contextlib
 import hashlib
 import os
 import re
-from pathlib import Path
 import signal
 import stat
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 MAX_FILES = 1024
 MAX_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT = 16 * 1024
 MAX_CONTEXT_FILES = 20000
+_OVERFLOW_WRITES = (
+    "formatter tracking exceeds 1024 files; finish pending files before further writes"
+)
 
 
 @dataclass(frozen=True)
@@ -24,18 +26,23 @@ class Postimage:
     identity: tuple[int, ...]
 
 
-_root: Path | None = None
-_config: dict = {}
-_pending: dict[Path, Postimage | str] = {}
-_overflow = ""
-_versions: dict[Path, int] = {}
-_generation = 0
-_lock: asyncio.Lock | None = None
+@dataclass
+class _State:
+    root: Path | None = None
+    # Host-supplied configuration, validated where each key is read.
+    config: dict[str, object] = field(default_factory=dict)  # noqa: AL026
+    pending: dict[Path, Postimage | str] = field(default_factory=dict)
+    overflow: str = ""
+    versions: dict[Path, int] = field(default_factory=dict)
+    generation: int = 0
+    lock: asyncio.Lock | None = None
 
 
-def configure(config: dict, workspace: str | None = None) -> None:
+_STATE = _State()
+
+
+def configure(config: dict[str, object], workspace: str | None = None) -> None:
     """Enable local tracking without adding a model-visible binding."""
-    global _root, _config, _lock, _overflow, _generation
     timeout = config.get("timeoutMs", 120000)
     if (
         isinstance(timeout, bool)
@@ -43,18 +50,23 @@ def configure(config: dict, workspace: str | None = None) -> None:
         or not 0 < timeout <= 120000
     ):
         raise ValueError("formatter timeoutMs must be in 1..120000")
-    _root = Path(workspace or os.getcwd()).resolve(strict=True)
-    _config = config
-    _pending.clear()
-    _versions.clear()
-    _generation = 0
-    _overflow = ""
-    _lock = asyncio.Lock()
+    _STATE.root = (Path(workspace) if workspace else Path.cwd()).resolve(strict=True)
+    _STATE.config = config
+    _STATE.pending.clear()
+    _STATE.versions.clear()
+    _STATE.generation = 0
+    _STATE.overflow = ""
+    _STATE.lock = asyncio.Lock()
+
+
+def _timeout_ms() -> int:
+    timeout = _STATE.config.get("timeoutMs", 120000)
+    return timeout if isinstance(timeout, int) else 120000
 
 
 def _canonical(path: Path) -> Path:
     resolved = path.resolve(strict=True)
-    if _root is None or not resolved.is_relative_to(_root):
+    if _STATE.root is None or not resolved.is_relative_to(_STATE.root):
         raise ValueError(f"formatter path outside workspace: {path}")
     return resolved
 
@@ -73,7 +85,7 @@ def _read(path: Path, *, boundary: Path | None = None) -> tuple[bytes, Postimage
         data = stream.read(MAX_BYTES + 1)
         after = os.fstat(stream.fileno())
 
-    def identity(info):
+    def identity(info: os.stat_result) -> tuple[int, ...]:
         return (
             info.st_dev,
             info.st_ino,
@@ -92,27 +104,32 @@ def _read(path: Path, *, boundary: Path | None = None) -> tuple[bytes, Postimage
     return data, Postimage(hashlib.sha256(data).digest(), identity(after))
 
 
+def _next_generation() -> int:
+    _STATE.generation += 1
+    return _STATE.generation
+
+
 def record(path: str | Path) -> None:
     """Remember the postimage, not a command to run after each write."""
-    global _overflow, _generation
-    if _root is None:
+    if _STATE.root is None:
         return
-    target = Path(os.path.abspath(Path(path).expanduser()))
-    if not target.is_relative_to(_root):
+    # Lexically absolute, so a symlink inside the workspace still counts.
+    target = Path(os.path.normpath(Path.cwd() / Path(path).expanduser()))
+    if not target.is_relative_to(_STATE.root):
         return
+    pending = _STATE.pending
     try:
         target = _canonical(target)
-        if target not in _pending and len(_pending) >= MAX_FILES:
-            _overflow = "formatter tracking exceeds 1024 files; finish pending files before further writes"
+        if target not in pending and len(pending) >= MAX_FILES:
+            _STATE.overflow = _OVERFLOW_WRITES
             return
-        _generation += 1
-        _versions[target] = _generation
-        _pending[target] = _read(target)[1]
+        _STATE.versions[target] = _next_generation()
+        pending[target] = _read(target)[1]
     except (OSError, ValueError) as error:
-        if target in _pending or len(_pending) < MAX_FILES:
-            _pending[target] = str(error)[:MAX_OUTPUT]
+        if target in pending or len(pending) < MAX_FILES:
+            pending[target] = str(error)[:MAX_OUTPUT]
         else:
-            _overflow = "formatter tracking exceeds 1024 files"
+            _STATE.overflow = "formatter tracking exceeds 1024 files"
 
 
 def _argv(value: object) -> list[str]:
@@ -122,71 +139,64 @@ def _argv(value: object) -> list[str]:
         or not all(isinstance(x, str) and x and "\x00" not in x for x in value)
     ):
         raise ValueError("formatter command must be a nonempty argv list")
-    return value
+    return [str(item) for item in value]
 
 
 def _commands(
     path: Path, staged: Path, context: Path | None = None, *, project_only: bool = False
 ) -> list[tuple[list[str], Path]]:
-    assert _root is not None
+    root = _STATE.root
+    assert root is not None
     directory = path.parent
     while True:
         for name in ("treefmt.toml", ".treefmt.toml"):
             config = directory / name
             if config.is_file():
                 _canonical(config)
-                command = _argv(_config.get("treefmt"))
+                command = _argv(_STATE.config.get("treefmt"))
+                config_file = context / config.relative_to(root) if context else config
                 return [
                     (
-                        command
-                        + [
+                        [
+                            *command,
                             "--no-cache",
                             "--config-file",
-                            str(
-                                context / config.relative_to(_root)
-                                if context
-                                else config
-                            ),
+                            str(config_file),
                             "--tree-root",
-                            str(context or _root),
+                            str(context or root),
                             "--",
                             str(staged),
                         ],
-                        context / directory.relative_to(_root)
-                        if context
-                        else directory,
+                        context / directory.relative_to(root) if context else directory,
                     )
                 ]
         if (directory / "flake.nix").is_file():
             _canonical(directory / "flake.nix")
-            command = _argv(_config.get("nix"))
-            return [
-                (
-                    command + ["fmt", "--", str(staged)],
-                    directory,
-                )
-            ]
-        if directory == _root:
+            command = _argv(_STATE.config.get("nix"))
+            return [([*command, "fmt", "--", str(staged)], directory)]
+        if directory == root:
             break
         directory = directory.parent
     return [] if project_only else _file_commands(path, staged)
 
 
 def _snapshot(destination: Path, paths: list[Path]) -> None:
-    """Stage tracked targets; expose other project context through read-through links."""
-    assert _root is not None
-    directories = {_root}
+    """Stage tracked targets; expose other project context through read-through
+    links."""
+    root = _STATE.root
+    assert root is not None
+    directories = {root}
     targets = set(paths)
     for path in paths:
         directory = path.parent
-        while directory.is_relative_to(_root):
+        while directory.is_relative_to(root):
             directories.add(directory)
-            if directory == _root:
+            if directory == root:
                 break
             directory = directory.parent
     count = 0
     for directory in sorted(directories):
-        target_directory = destination / directory.relative_to(_root)
+        target_directory = destination / directory.relative_to(root)
         target_directory.mkdir(parents=True, exist_ok=True)
         for source in directory.iterdir():
             if source in directories:
@@ -204,13 +214,17 @@ def _snapshot(destination: Path, paths: list[Path]) -> None:
 
 
 def _file_commands(path: Path, staged: Path) -> list[tuple[list[str], Path]]:
+    chains = _STATE.config.get("chains")
+    formatters = _STATE.config.get("formatters")
+    names = chains.get(path.suffix, []) if isinstance(chains, dict) else []
     commands = []
-    for name in _config.get("chains", {}).get(path.suffix, []):
-        formatter = _config.get("formatters", {}).get(name)
-        if not isinstance(formatter, dict):
-            raise ValueError(f"formatter chain refers to unknown formatter: {name}")
-        command = _argv(formatter.get("command"))
-        commands.append((command + [str(staged)], path.parent))
+    for name in names:
+        match formatters.get(name) if isinstance(formatters, dict) else None:
+            case dict() as formatter:
+                command = _argv(formatter.get("command"))
+                commands.append(([*command, str(staged)], path.parent))
+            case _:
+                raise ValueError(f"formatter chain refers to unknown formatter: {name}")
     return commands
 
 
@@ -253,11 +267,8 @@ async def _run(
         process = await asyncio.shield(spawn)
     except asyncio.CancelledError:
         process = await spawn
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        # Do not capture potentially unbounded output while reaping a cancelled spawn.
+        _kill(process)
+        # Do not capture unbounded output while reaping a cancelled spawn.
         if process.stdout is not None:
             while await process.stdout.read(4096):
                 pass
@@ -265,7 +276,7 @@ async def _run(
         raise
     output = bytearray()
 
-    async def drain():
+    async def drain() -> int:
         assert process.stdout is not None
         while chunk := await process.stdout.read(4096):
             output.extend(chunk[: max(0, MAX_OUTPUT - len(output))])
@@ -273,22 +284,22 @@ async def _run(
 
     task = asyncio.create_task(drain())
     try:
-        code = await asyncio.wait_for(
-            asyncio.shield(task), _config.get("timeoutMs", 120000) / 1000
-        )
-        if code:
-            diagnostic = output.decode(errors="replace")
-            if nix_fmt and _missing_formatter(diagnostic):
-                raise MissingFormatter(diagnostic)
-            raise ValueError(f"formatter exited {code}: {diagnostic}")
+        code = await asyncio.wait_for(asyncio.shield(task), _timeout_ms() / 1000)
     except BaseException:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _kill(process)
         await process.wait()
         await task
         raise
+    if code:
+        diagnostic = output.decode(errors="replace")
+        if nix_fmt and _missing_formatter(diagnostic):
+            raise MissingFormatter(diagnostic)
+        raise ValueError(f"formatter exited {code}: {diagnostic}")
+
+
+def _kill(process: asyncio.subprocess.Process) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
 
 
 def _publish(path: Path, staged: Path, expected: Postimage) -> bool:
@@ -307,143 +318,192 @@ def _publish(path: Path, staged: Path, expected: Postimage) -> bool:
             os.fsync(stream.fileno())
         if _read(path)[1] != expected:
             raise ValueError(f"formatter refuses concurrent change: {path}")
-        os.replace(temporary, path)
+        Path(temporary).replace(path)
     finally:
         temporary.unlink(missing_ok=True)
     return True
 
 
 def workspace() -> Path | None:
-    return _root
+    return _STATE.root
 
 
 def pending_paths() -> tuple[Path, ...]:
-    return tuple(_pending)
+    return tuple(_STATE.pending)
+
+
+def version(path: Path) -> int | None:
+    """The generation the last recorded write of `path` got."""
+    return _STATE.versions.get(path)
+
+
+def settle(path: Path) -> None:
+    """Forget a checked file's generation once it is no longer pending."""
+    if path not in _STATE.pending:
+        _STATE.versions.pop(path, None)
+
+
+@dataclass
+class _Batch:
+    """What one finish() did, as its report names it."""
+
+    details: bool
+    changed: bool = False
+    checked: list[str] = field(default_factory=list)
+    unmatched: list[str] = field(default_factory=list)
+    changed_paths: list[str] = field(default_factory=list)
+    reconciled: list[str] = field(default_factory=list)
+    snapshots: dict[Path, tuple[Postimage, int | None]] = field(default_factory=dict)
+
+    def report(self, *, ok: bool, error: str = "") -> dict[str, object]:
+        result: dict[str, object] = {"ok": ok, "error": error, "changed": self.changed}
+        if self.details:
+            result.update(
+                checked=self.checked,
+                unmatched=self.unmatched,
+                changed_paths=self.changed_paths,
+                reconciled=self.reconciled,
+                _snapshots=self.snapshots,
+            )
+        return result
+
+
+def _postimage(entry: Postimage | str) -> Postimage:
+    """A tracked postimage; a recorded failure is raised as the batch's error."""
+    if isinstance(entry, Postimage):
+        return entry
+    raise ValueError(entry)
+
+
+async def _apply(
+    command: tuple[list[str], Path],
+    *,
+    path: Path,
+    staged: Path,
+    original: bytes,
+    context: Path | None,
+) -> None:
+    """Run one command on the staged copy; a flake without a formatter falls
+    back to the file's own formatter chain."""
+    argv, cwd = command
+    nix = _argv_or_empty(_STATE.config.get("nix"))
+    nix_fmt = argv == [*nix, "fmt", "--", str(staged)]
+    try:
+        await _run(argv, cwd, nix_fmt=nix_fmt, tree_root=context if nix_fmt else None)
+    except MissingFormatter:
+        # An absent flake formatter is not a formatter failure.
+        _restore(staged, original)
+        for fallback, fallback_cwd in _file_commands(path, staged):
+            await _run(fallback, fallback_cwd)
+
+
+def _restore(staged: Path, original: bytes) -> None:
+    _read(staged, boundary=staged.parent)
+    staged.write_bytes(original)
+
+
+def _stage(
+    staged: Path, original: bytes, expected: Postimage, context: Path | None
+) -> None:
+    if context is not None:
+        _read(staged, boundary=context)
+    staged.write_bytes(original)
+    staged.chmod(stat.S_IMODE(expected.identity[2]))
+
+
+def _argv_or_empty(value: object) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+@dataclass(frozen=True)
+class _Work:
+    path: Path
+    expected: Postimage
+    generation: int | None
+    original: bytes
+
+
+async def _format(
+    batch: _Batch, work: _Work, staged: Path, context: Path | None
+) -> None:
+    """Format `path` on its staged copy, then publish it unless it changed."""
+    path, expected, generation = work.path, work.expected, work.generation
+    _stage(staged, work.original, expected, context)
+    commands = _commands(path, staged, context)
+    for command in commands:
+        await _apply(
+            command, path=path, staged=staged, original=work.original, context=context
+        )
+    # A write during the await must not be confused with this snapshot.
+    if _STATE.pending.get(path) != expected or _STATE.versions.get(path) != generation:
+        raise ValueError(f"formatter file edited during check: {path}")
+    if commands:
+        if _publish(path, staged, expected):
+            batch.changed = True
+            batch.changed_paths.append(str(path))
+    elif _read(path)[1] != expected:
+        raise ValueError(f"formatter refuses concurrent change: {path}")
+    batch.snapshots[path] = (_read(path)[1], generation)
+    (batch.checked if commands else batch.unmatched).append(str(path))
+    del _STATE.pending[path]
+    if not batch.details:
+        _STATE.versions.pop(path, None)
+
+
+async def _batch(batch: _Batch, paths: set[Path] | None, *, adopt: bool) -> None:
+    root = _STATE.root
+    assert root is not None
+    pending = _STATE.pending
+    if _STATE.overflow:
+        raise ValueError(_STATE.overflow)
+    selected = set(pending) if paths is None else paths
+    if len(set(pending) | selected) > MAX_FILES:
+        raise ValueError("formatter tracking capacity exceeded before enrollment")
+    if adopt:
+        for path in sorted(selected):
+            current = _read(path)[1]
+            if path in pending and pending[path] != current:
+                batch.reconciled.append(str(path))
+            record(path)
+    work = [
+        (path, expected, _STATE.versions.get(path))
+        for path, expected in list(pending.items())
+        if path in selected
+    ]
+    with tempfile.TemporaryDirectory(prefix="albedo-project-format-") as project:
+        project_context = None
+        for path, entry, generation in work:
+            expected = _postimage(entry)
+            original, current = _read(path)
+            if current != expected:
+                raise ValueError(f"formatter refuses concurrent change: {path}")
+            job = _Work(path, expected, generation, original)
+            if _commands(path, path, project_only=True):
+                if project_context is None:
+                    project_context = Path(project) / "workspace"
+                    _snapshot(project_context, [item[0] for item in work])
+                staged = project_context / path.relative_to(root)
+                await _format(batch, job, staged, project_context)
+                continue
+            with tempfile.TemporaryDirectory(
+                dir=path.parent, prefix="albedo-format-"
+            ) as directory:
+                await _format(batch, job, Path(directory) / path.name, None)
 
 
 async def finish(
     paths: set[Path] | None = None, *, adopt: bool = False, details: bool = False
-) -> dict:
+) -> dict[str, object]:
     """Format staged copies, revalidate postimages, then atomically publish."""
-    changed = False
-    checked = []
-    unmatched = []
-    changed_paths = []
-    reconciled = []
-    snapshots = {}
-
-    def report(ok, error=""):
-        result = {"ok": ok, "error": error, "changed": changed}
-        if details:
-            result.update(
-                checked=checked,
-                unmatched=unmatched,
-                changed_paths=changed_paths,
-                reconciled=reconciled,
-                _snapshots=snapshots,
-            )
-        return result
-
-    if _root is None:
-        return report(True)
-    assert _lock is not None
-    async with _lock:
+    batch = _Batch(details)
+    if _STATE.root is None:
+        return batch.report(ok=True)
+    assert _STATE.lock is not None
+    async with _STATE.lock:
         try:
-            async with asyncio.timeout(
-                min(_config.get("timeoutMs", 120000), 45000) / 1000
-            ):
-                if _overflow:
-                    raise ValueError(_overflow)
-                selected = set(_pending) if paths is None else paths
-                if len(set(_pending) | selected) > MAX_FILES:
-                    raise ValueError(
-                        "formatter tracking capacity exceeded before enrollment"
-                    )
-                if adopt:
-                    for path in sorted(selected):
-                        current = _read(path)[1]
-                        if path in _pending and _pending[path] != current:
-                            reconciled.append(str(path))
-                        record(path)
-                work = [
-                    (path, expected, _versions.get(path))
-                    for path, expected in list(_pending.items())
-                    if path in selected
-                ]
-                with tempfile.TemporaryDirectory(
-                    prefix="albedo-project-format-"
-                ) as project_directory:
-                    project_context = None
-                    for path, expected, generation in work:
-                        if isinstance(expected, str):
-                            raise ValueError(expected)
-                        original, current = _read(path)
-                        if current != expected:
-                            raise ValueError(
-                                f"formatter refuses concurrent change: {path}"
-                            )
-                        is_project = bool(_commands(path, path, project_only=True))
-                        with tempfile.TemporaryDirectory(
-                            dir=None if is_project else path.parent,
-                            prefix="albedo-format-",
-                        ) as directory:
-                            if is_project and project_context is None:
-                                project_context = Path(project_directory) / "workspace"
-                                _snapshot(project_context, [item[0] for item in work])
-                            context = project_context if is_project else None
-                            if context is not None:
-                                staged = context / path.relative_to(_root)
-                            else:
-                                staged = Path(directory) / path.name
-                            if context is not None:
-                                _read(staged, boundary=context)
-                            staged.write_bytes(original)
-                            staged.chmod(stat.S_IMODE(expected.identity[2]))
-                            commands = _commands(path, staged, context)
-                            for argv, cwd in commands:
-                                nix_fmt = argv == _config.get("nix", []) + [
-                                    "fmt",
-                                    "--",
-                                    str(staged),
-                                ]
-                                try:
-                                    await _run(
-                                        argv,
-                                        cwd,
-                                        nix_fmt=nix_fmt,
-                                        tree_root=context if nix_fmt else None,
-                                    )
-                                except MissingFormatter:
-                                    # An absent flake formatter is not a formatter failure.
-                                    _read(staged, boundary=staged.parent)
-                                    staged.write_bytes(original)
-                                    for fallback, fallback_cwd in _file_commands(
-                                        path, staged
-                                    ):
-                                        await _run(fallback, fallback_cwd)
-                            # A write during the await must not be confused with this snapshot.
-                            if (
-                                _pending.get(path) != expected
-                                or _versions.get(path) != generation
-                            ):
-                                raise ValueError(
-                                    f"formatter file edited during check: {path}"
-                                )
-                            if commands:
-                                if _publish(path, staged, expected):
-                                    changed = True
-                                    changed_paths.append(str(path))
-                            else:
-                                if _read(path)[1] != expected:
-                                    raise ValueError(
-                                        f"formatter refuses concurrent change: {path}"
-                                    )
-                            snapshots[path] = (_read(path)[1], generation)
-                            (checked if commands else unmatched).append(str(path))
-                            del _pending[path]
-                            if not details:
-                                _versions.pop(path, None)
-            return report(True)
-        except (OSError, ValueError, asyncio.TimeoutError) as error:
+            async with asyncio.timeout(min(_timeout_ms(), 45000) / 1000):
+                await _batch(batch, paths, adopt=adopt)
+        except (TimeoutError, OSError, ValueError) as error:
             message = str(error) or "formatter timed out"
-            return report(False, message[:MAX_OUTPUT])
+            return batch.report(ok=False, error=message[:MAX_OUTPUT])
+        return batch.report(ok=True)

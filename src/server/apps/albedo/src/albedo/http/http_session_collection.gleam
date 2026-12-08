@@ -460,7 +460,7 @@ pub fn next(
   }
   use batch <- result.try(batch)
   case
-    string.byte_size(option.unwrap(batch, ""))
+    string.code_unit_size(option.unwrap(batch, ""))
     <= sdk_http_api.response_limit - 1024
   {
     True -> Ok(batch)

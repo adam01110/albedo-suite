@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/terminalui"
 	"fmt"
 	"math"
 	"net/url"
@@ -9,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/daemon"
 
@@ -40,7 +41,7 @@ type usageDisplayDay struct {
 
 // rows are today's models, then each of the days, today first and newest
 // first, a day with nothing used drawn faint.
-func (m UsageModel) rows() []listEntry {
+func (m *UsageModel) rows() []listEntry {
 	days := m.days()
 	if len(days) == 0 {
 		return nil
@@ -66,7 +67,7 @@ func (m UsageModel) rows() []listEntry {
 //
 // The week was read first, so its last day is today or the day before it; the
 // days before today are closed, and the week's answer has them either way.
-func (m UsageModel) days() []usageDisplayDay {
+func (m *UsageModel) days() []usageDisplayDay {
 	today, ok := m.todayDay()
 	if !ok {
 		return nil
@@ -83,7 +84,7 @@ func (m UsageModel) days() []usageDisplayDay {
 // todayDay is the day the screen calls today: the last of the answer that asked
 // for one day. A daemon that sent no day still named the week's last one, which
 // is then the day to draw.
-func (m UsageModel) todayDay() (usageDisplayDay, bool) {
+func (m *UsageModel) todayDay() (usageDisplayDay, bool) {
 	for _, days := range [][]daemon.UsageDay{m.today.Days, m.week.Days} {
 		if n := len(days); n > 0 {
 			return usageDisplayDay{start: days[n-1].Start, totals: days[n-1].UsageTotals}, true
@@ -98,7 +99,7 @@ func usageSize(t daemon.UsageTotals) int64 { return t.InputTokens + t.OutputToke
 // zone is the clock the days were counted on: the offset the daemon answered
 // with, so a label matches the day it summed even if this terminal's zone
 // changed since.
-func (m UsageModel) zone() *time.Location {
+func (m *UsageModel) zone() *time.Location {
 	offset := m.today.UTCOffsetMinutes
 	if len(m.today.Days) == 0 {
 		offset = m.week.UTCOffsetMinutes
@@ -109,7 +110,7 @@ func (m UsageModel) zone() *time.Location {
 // readAt is when the answers on screen were read: the day answer's stamp, the
 // later of the two, which names a day where the clock the requests left on
 // would misdate a slow one.
-func (m UsageModel) readAt() time.Time {
+func (m *UsageModel) readAt() time.Time {
 	if !m.today.GeneratedAt.IsZero() {
 		return m.today.GeneratedAt
 	}
@@ -118,7 +119,7 @@ func (m UsageModel) readAt() time.Time {
 
 // dayName is a day against the clock the totals were read on: today,
 // yesterday, then its weekday and date.
-func (m UsageModel) dayName(start time.Time) string {
+func (m *UsageModel) dayName(start time.Time) string {
 	zone := m.zone()
 	day, now := start.In(zone), m.readAt().In(zone)
 	switch {
@@ -198,7 +199,7 @@ func usageWho(line daemon.UsageLine, lines []daemon.UsageLine) string {
 	return line.Profile
 }
 
-func (m UsageModel) dayEntry(day usageDisplayDay, scale int64) listEntry {
+func (m *UsageModel) dayEntry(day usageDisplayDay, scale int64) listEntry {
 	name := m.dayName(day.start)
 	return listEntry{
 		key:     usageDayKey(day.start),
@@ -211,7 +212,7 @@ func (m UsageModel) dayEntry(day usageDisplayDay, scale int64) listEntry {
 	}
 }
 
-func (m UsageModel) lineEntry(line daemon.UsageLine, scale int64) listEntry {
+func (m *UsageModel) lineEntry(line daemon.UsageLine, scale int64) listEntry {
 	who := usageWho(line, m.today.Lines)
 	provider := usageProviderName(line.Provider)
 	return listEntry{
@@ -407,7 +408,7 @@ func countedText(n int64, noun string) string {
 // summary is the highlighted row's counts on one line, for a terminal with no
 // room for the pane. A day nothing was used on has none: its row already says
 // so, and the frame must not draw the empty line.
-func (m UsageModel) summary() string {
+func (m *UsageModel) summary() string {
 	row, ok := m.highlighted()
 	if !ok {
 		return ""
@@ -420,7 +421,7 @@ func (m UsageModel) summary() string {
 }
 
 // rowTotals is what the row a key names used, from whichever section it is in.
-func (m UsageModel) rowTotals(key string) daemon.UsageTotals {
+func (m *UsageModel) rowTotals(key string) daemon.UsageTotals {
 	for _, line := range m.today.Lines {
 		if usageLineKey(line) == key {
 			return line.UsageTotals
@@ -445,7 +446,7 @@ func usageTotalsText(t daemon.UsageTotals) string {
 // period is the header's right end: what the days it lists come to, and when a
 // read failed, how old the rows still on screen are. The footer says why, and
 // its row belongs to the keys.
-func (m UsageModel) period() string {
+func (m *UsageModel) period() string {
 	days := m.days()
 	if len(days) == 0 {
 		return ""
@@ -455,7 +456,7 @@ func (m UsageModel) period() string {
 		in += day.totals.InputTokens
 		out += day.totals.OutputTokens
 	}
-	name := "last " + fmt.Sprint(len(days)) + " days"
+	name := "last " + strconv.Itoa(len(days)) + " days"
 	if len(days) == 1 {
 		name = "today"
 	}
@@ -469,7 +470,7 @@ func (m UsageModel) period() string {
 // standing is the quiet line beside the hints: a list the daemon cut is only
 // the busiest models, which matters more than where the limits are, and it has
 // to fit beside the hints at 70 columns.
-func (m UsageModel) standing() string {
+func (m *UsageModel) standing() string {
 	if m.today.LinesTruncated {
 		return "busiest models only"
 	}
@@ -479,7 +480,7 @@ func (m UsageModel) standing() string {
 // stale is when the rows still on screen were read, when the last refresh
 // failed over them: a failed read keeps the last good one up rather than a
 // blank screen.
-func (m UsageModel) stale() string {
+func (m *UsageModel) stale() string {
 	if m.Error == "" {
 		return ""
 	}
@@ -489,7 +490,7 @@ func (m UsageModel) stale() string {
 // asOf is when the rows on screen were read, in the clock the daemon counted
 // them on: the hour when that was on the screen's own day, the day too once the
 // read is older.
-func (m UsageModel) asOf() string {
+func (m *UsageModel) asOf() string {
 	at := m.readAt()
 	if at.IsZero() {
 		return ""
@@ -503,7 +504,7 @@ func (m UsageModel) asOf() string {
 	return at.Format("Mon 2 Jan 15:04")
 }
 
-func (m UsageModel) footer(render chrome.FooterRenderer, width int) string {
+func (m *UsageModel) footer(render chrome.FooterRenderer, width int) string {
 	if m.tab == usageProfileTab {
 		return m.profileFooter(render, width)
 	}
@@ -525,11 +526,11 @@ func (m UsageModel) footer(render chrome.FooterRenderer, width int) string {
 	return render(width, hints, status, urgent)
 }
 
-func (m UsageModel) Page() terminalui.Page {
+func (m *UsageModel) Page() terminalui.Page {
 	return m.PageWithFooter(chrome.FooterLine)
 }
 
-func (m UsageModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
+func (m *UsageModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	lv := m.listView
 	switch {
 	case m.Loading:
@@ -548,6 +549,6 @@ func (m UsageModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page
 	return f
 }
 
-func (m UsageModel) Keys(width int, render chrome.FooterRenderer) string {
+func (m *UsageModel) Keys(width int, render chrome.FooterRenderer) string {
 	return m.footer(render, width)
 }

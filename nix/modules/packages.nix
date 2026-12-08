@@ -104,7 +104,7 @@
     ];
 
     # The suite ships neither the iMessage bridge nor the browser client.
-    daemon = (upstreamPackages.daemon.override {photon = pkgs.emptyDirectory;}).overrideAttrs (old: {
+    daemon = (upstreamPackages.daemon.override {photonPython = pkgs.emptyDirectory;}).overrideAttrs (old: {
       meta = old.meta // {inherit license;};
       buildPhase = assert pkgs.lib.hasInfix registryPackages old.buildPhase;
         builtins.replaceStrings [registryPackages] ["${registryPackages}${toString suiteExtensions} "] old.buildPhase;
@@ -136,16 +136,16 @@
             # The packages tested here must not need the daemon blanked above.
             if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,daemon,webui,terminal,tui}; then exit 1; fi
           '';
-        # Tests keep buildPhase's -trimpath, so they reuse its objects instead
-        # of recompiling every package without it.
-        checkPhase = let
-          strip = ''
-            # We do not set trimpath for tests, in case they reference test assets
-            export GOFLAGS=''${GOFLAGS//-trimpath/}
-          '';
-        in
-          assert pkgs.lib.hasInfix strip old.checkPhase;
-            builtins.replaceStrings [strip] [""] old.checkPhase;
+        # gomod2nix's goCheckHook without its -trimpath removal: tests keep
+        # buildPhase's flags, so they reuse its objects instead of recompiling
+        # every package without it.
+        checkPhase = ''
+          runHook preCheck
+          for pkg in $(getGoDirs test); do
+            buildGoDir test "$pkg"
+          done
+          runHook postCheck
+        '';
         postCheck =
           (old.postCheck or "")
           + ''
@@ -218,7 +218,7 @@
         else package;
       clientBuild = client showDiffs;
       components = {
-        client = notices "client" [clientBuild.goModules] clientBuild;
+        client = notices "client" [clientBuild.vendorEnv] clientBuild;
         server = notices "server" [hexSources "${source}/vendor"] daemon;
         render = notices "render" [upstreamPackages.render.cargoDeps] upstreamPackages.render;
       };
@@ -242,6 +242,12 @@
           // {
             inherit source upstream;
             daemon = components.server;
+            # Upstream's kernel test environment: pytest, xdist and hypothesis
+            # for its E2E scenarios.
+            testPython = upstreamPackages.albedo-kernel-python-test;
+            # The kernel's locked wheels, which loopback SSH scenarios install
+            # offline.
+            uvTestWheels = upstreamPackages.albedo-kernel-python.testWheels;
           }
           # The same composite without suite notices, which link the whole
           # tree, so E2E checks survive docs, test and Nix edits.

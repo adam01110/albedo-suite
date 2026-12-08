@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/config"
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -13,13 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"albedo/cli/internal/config"
+	"albedo/cli/internal/daemon"
+
 	"albedo/cli/internal/tui/chrome"
 
 	tea "charm.land/bubbletea/v2"
 )
 
 // signInFor finds the daemon sign-in a profile extension or provider name uses.
-func (m LoginModel) signInFor(provider string) (daemon.SignIn, bool) {
+func (m *LoginModel) signInFor(provider string) (daemon.SignIn, bool) {
 	i := slices.IndexFunc(m.SignIns, func(login daemon.SignIn) bool { return login.Provider == provider })
 	if i < 0 {
 		return daemon.SignIn{}, false
@@ -29,7 +30,7 @@ func (m LoginModel) signInFor(provider string) (daemon.SignIn, bool) {
 
 // signedOut reports a sign-in provider with no stored account, which cannot run
 // until the user signs in again.
-func (m LoginModel) signedOut(provider string) bool {
+func (m *LoginModel) signedOut(provider string) bool {
 	if _, known := m.signInFor(provider); !known {
 		return false
 	}
@@ -37,12 +38,12 @@ func (m LoginModel) signedOut(provider string) bool {
 }
 
 // accountsFor lists the accounts signed in to a provider.
-func (m LoginModel) accountsFor(provider string) []daemon.Account {
+func (m *LoginModel) accountsFor(provider string) []daemon.Account {
 	return slices.DeleteFunc(slices.Clone(m.Accounts), func(account daemon.Account) bool { return account.Provider != provider })
 }
 
 // accountAt resolves a chooser row back to the account it lists.
-func (m LoginModel) accountAt(id string) (daemon.Account, bool) {
+func (m *LoginModel) accountAt(id string) (daemon.Account, bool) {
 	index, err := strconv.Atoi(strings.TrimPrefix(id, "account:"))
 	if err != nil || index < 0 || index >= len(m.Accounts) {
 		return daemon.Account{}, false
@@ -147,7 +148,7 @@ func (m *LoginModel) buildAdvancedPicker() {
 // profileDetail is a profile's one-line summary: what it runs and how it
 // authenticates. A browser-only provider has no api-key form, so a key it still
 // carries is reported as unused rather than as its credential.
-func (m LoginModel) profileDetail(settings config.Settings, extension string) string {
+func (m *LoginModel) profileDetail(settings config.Settings, extension string) string {
 	detail := cmp.Or(settings.Model, "no model yet") + " · " + extension
 	if browserOnly(extension) && hasKey(settings) {
 		return detail + " · stored key unused"
@@ -163,7 +164,7 @@ func (m LoginModel) profileDetail(settings config.Settings, extension string) st
 
 // profileFacts are what a profile's pane says: what it sends, with what, and
 // where its credentials stand.
-func (m LoginModel) profileFacts(settings config.Settings, extension string) []loginFact {
+func (m *LoginModel) profileFacts(settings config.Settings, extension string) []loginFact {
 	var facts []loginFact
 	_, signIn := m.signInFor(extension)
 	switch {
@@ -210,7 +211,7 @@ func (m LoginModel) profileFacts(settings config.Settings, extension string) []l
 }
 
 // accountLabel names the account an id belongs to, or reports it is gone.
-func (m LoginModel) accountLabel(id string) string {
+func (m *LoginModel) accountLabel(id string) string {
 	if i := slices.IndexFunc(m.Accounts, func(account daemon.Account) bool { return account.ID == id }); i >= 0 {
 		return m.Accounts[i].Label
 	}
@@ -242,7 +243,7 @@ func accountDetail(account daemon.Account) string {
 
 // accountFacts are what an account's pane says: the provider holding it, the
 // profiles using it, and, when two accounts share a label, its id.
-func (m LoginModel) accountFacts(account daemon.Account) []loginFact {
+func (m *LoginModel) accountFacts(account daemon.Account) []loginFact {
 	facts := []loginFact{
 		{"provider", account.Provider},
 		{"used by", joinOr(account.SelectedByProfiles, ", ", "no profile yet")},
@@ -261,7 +262,7 @@ func (m LoginModel) accountFacts(account daemon.Account) []loginFact {
 
 // sharedAccountLabel reports whether another account of the same provider
 // carries this one's label, so the two rows are told apart by id.
-func (m LoginModel) sharedAccountLabel(account daemon.Account) bool {
+func (m *LoginModel) sharedAccountLabel(account daemon.Account) bool {
 	return slices.ContainsFunc(m.Accounts, func(other daemon.Account) bool {
 		return other.ID != account.ID && other.Provider == account.Provider && other.Label == account.Label
 	})
@@ -297,7 +298,7 @@ func joinDetail(detail, word string) string {
 }
 
 // removalFor maps a chooser row to what removing it would delete.
-func (m LoginModel) removalFor(id string) (removal, bool) {
+func (m *LoginModel) removalFor(id string) (removal, bool) {
 	if name, ok := strings.CutPrefix(id, "use:"); ok {
 		if _, saved := m.Profiles.Providers[name]; saved {
 			return removal{Kind: "provider", ID: name, Label: name}, true
@@ -344,10 +345,11 @@ func (m *LoginModel) confirmKey(msg tea.KeyPressMsg) tea.Cmd {
 // reloadCmd changes the daemon's accounts or the saved profiles, then re-reads
 // what /login can choose from, also after a refused change, so the rows show
 // what the daemon holds. A refusal is the error it reports.
-func (m LoginModel) reloadCmd(change func(context.Context) error) tea.Cmd {
+func (m *LoginModel) reloadCmd(change func(context.Context) error) tea.Cmd {
+	conn, ctx, gen := m.Conn, m.readCtx, m.Generation
 	return func() tea.Msg {
-		changeErr := change(context.Background())
-		result := m.listSignIns(m.readCtx, m.Generation)
+		changeErr := change(context.WithoutCancel(ctx))
+		result := listSignIns(ctx, conn, gen)
 		result.Mutation = true
 		if changeErr != nil {
 			result.Err = changeErr
@@ -356,21 +358,25 @@ func (m LoginModel) reloadCmd(change func(context.Context) error) tea.Cmd {
 	}
 }
 
-func (m LoginModel) removeCmd(target removal) tea.Cmd {
+func (m *LoginModel) removeCmd(target removal) tea.Cmd {
+	conn, profiles := m.Conn, m.Profiles
+	profiles.Providers = maps.Clone(profiles.Providers)
 	return m.reloadCmd(func(ctx context.Context) error {
 		if target.Kind == "account" {
-			return daemon.RemoveAccount(ctx, m.Conn, target.ID)
+			return daemon.RemoveAccount(ctx, conn, target.ID)
 		}
-		return daemon.DeleteProvider(ctx, m.Conn, target.ID, m.Profiles)
+		return daemon.DeleteProvider(ctx, conn, target.ID, profiles)
 	})
 }
 
-func (m LoginModel) selectAccountCmd(account daemon.Account) tea.Cmd {
+func (m *LoginModel) selectAccountCmd(account daemon.Account) tea.Cmd {
+	conn, name, profiles := m.Conn, m.Name, m.Profiles
+	profiles.Providers = maps.Clone(profiles.Providers)
 	// A browser-only profile's only credential is an account, so choosing one
 	// also clears a key left from the removed manual-token path.
-	clearKey := browserOnly(m.Profiles.Providers[m.Name].Extension)
+	clearKey := browserOnly(profiles.Providers[name].Extension)
 	return m.reloadCmd(func(ctx context.Context) error {
-		return daemon.SelectProfileAccount(ctx, m.Conn, m.Name, account, m.Profiles, clearKey)
+		return daemon.SelectProfileAccount(ctx, conn, name, account, profiles, clearKey)
 	})
 }
 
@@ -577,10 +583,11 @@ func (m *LoginModel) beginLoginCmd() tea.Cmd {
 	m.LoginValues = nil
 	m.LoginFields = nil
 	return func() tea.Msg {
-		started, err := daemon.StartProviderLogin(context.Background(), conn, provider, flow, values)
+		bg := context.WithoutCancel(lifetime)
+		started, err := daemon.StartProviderLogin(bg, conn, provider, flow, values)
 		// Cleanup also runs if the program has already stopped receiving messages.
 		if lifetime.Err() != nil && started.ID != "" {
-			if cleanupErr := daemon.CancelSignIn(context.Background(), conn, started.ID); cleanupErr == nil {
+			if cleanupErr := daemon.CancelSignIn(bg, conn, started.ID); cleanupErr == nil {
 				return signInStartedMsg{Err: lifetime.Err(), Gen: gen}
 			}
 		}
@@ -604,9 +611,10 @@ func (m *LoginModel) acceptLoginField(text string) tea.Cmd {
 	return m.nextLoginField()
 }
 
-func (m LoginModel) pollSignInCmd(id string, gen int) tea.Cmd {
+func (m *LoginModel) pollSignInCmd(id string, gen int) tea.Cmd {
+	ctx, conn := m.readCtx, m.Conn
 	return func() tea.Msg {
-		status, err := daemon.PollSignIn(m.readCtx, m.Conn, id)
+		status, err := daemon.PollSignIn(ctx, conn, id)
 		return signInStatusMsg{ID: id, State: status.State, Message: status.Message, ETag: status.ETag, Instructions: status.Instructions, Accounts: status.Accounts, URL: status.URL, Err: err, Gen: gen}
 	}
 }
@@ -617,9 +625,10 @@ func signInPollTickCmd(id string, gen int) tea.Cmd {
 	})
 }
 
-func (m LoginModel) inputSignInCmd(id, input string, gen int) tea.Cmd {
+func (m *LoginModel) inputSignInCmd(id, input string, gen int) tea.Cmd {
+	conn, etag := m.Conn, m.LoginETag
 	return func() tea.Msg {
-		if err := daemon.SignInInput(context.Background(), m.Conn, id, input, m.LoginETag); err != nil {
+		if err := daemon.SignInInput(context.Background(), conn, id, input, etag); err != nil {
 			return signInStatusMsg{ID: id, Err: err, Gen: gen}
 		}
 		return signInPollMsg{ID: id, Gen: gen}
@@ -628,12 +637,13 @@ func (m LoginModel) inputSignInCmd(id, input string, gen int) tea.Cmd {
 
 // cancelSignInCmd drops a sign-in this client no longer waits for, closing the
 // daemon's callback listener.
-func (m LoginModel) cancelSignInCmd(id string) tea.Cmd {
-	if id == "" || m.Conn == nil {
+func (m *LoginModel) cancelSignInCmd(id string) tea.Cmd {
+	conn := m.Conn
+	if id == "" || conn == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		_ = daemon.CancelSignIn(context.Background(), m.Conn, id)
+		_ = daemon.CancelSignIn(context.Background(), conn, id)
 		return nil
 	}
 }
@@ -663,12 +673,12 @@ func (m *LoginModel) Close() tea.Cmd {
 
 // listSignIns reads what the daemon can sign in with, the accounts it holds,
 // and which profiles it holds an api key for.
-func (m LoginModel) listSignIns(ctx context.Context, gen int) signInsLoadedMsg {
-	listed, err := daemon.SignInList(ctx, m.Conn)
+func listSignIns(ctx context.Context, conn *daemon.Connection, gen int) signInsLoadedMsg {
+	listed, err := daemon.SignInList(ctx, conn)
 	if err != nil {
 		return signInsLoadedMsg{Err: err, Gen: gen}
 	}
-	settings, err := daemon.GetSettings(ctx, m.Conn)
+	settings, err := daemon.GetSettings(ctx, conn)
 	if err != nil {
 		return signInsLoadedMsg{Loaded: true, Listed: listed, Err: err, Gen: gen}
 	}
@@ -676,7 +686,7 @@ func (m LoginModel) listSignIns(ctx context.Context, gen int) signInsLoadedMsg {
 }
 
 // Startup already read profiles; only authentication choices need loading.
-func (m LoginModel) initWithProfiles(profiles config.Profiles) tea.Cmd {
+func (m *LoginModel) initWithProfiles(profiles config.Profiles) tea.Cmd {
 	conn, ctx, gen := m.Conn, m.readCtx, m.Generation
 	profiles.Providers = maps.Clone(profiles.Providers)
 	return func() tea.Msg {

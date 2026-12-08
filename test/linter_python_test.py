@@ -32,8 +32,8 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         self.fs = file_plugin.Files()
 
     async def asyncTearDown(self):
-        linter._root = None
-        linter._pending.clear()
+        linter._STATE.root = None
+        linter._STATE.pending.clear()
         self.temp.cleanup()
 
     def configure(self, linters, chains, **extra):

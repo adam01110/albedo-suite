@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/daemon/protocol"
 	"cmp"
 	"fmt"
 	"math"
@@ -10,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -48,7 +49,7 @@ func jobLabel(job protocol.KernelJob) string {
 // agedJobs are the live jobs past their grace, oldest first: the work the
 // sidebar and the idle status line call background. A job with no start time
 // is settled.
-func (m ChatModel) agedJobs() []protocol.KernelJob {
+func (m *ChatModel) agedJobs() []protocol.KernelJob {
 	jobs := make([]protocol.KernelJob, 0, len(m.Status.RunningJobs))
 	for _, job := range startOrder(m.Status.RunningJobs) {
 		if isAgedJob(job) {
@@ -60,7 +61,7 @@ func (m ChatModel) agedJobs() []protocol.KernelJob {
 
 // backgroundJobCount is the background work the interface names: top-level
 // aged jobs, plus live remote jobs the observation could only count.
-func (m ChatModel) backgroundJobCount() int64 {
+func (m *ChatModel) backgroundJobCount() int64 {
 	var count, allTop int64
 	for _, job := range m.Status.RunningJobs {
 		if isTopLevelJob(job, m.Status.RunningJobs) {
@@ -77,7 +78,7 @@ func (m ChatModel) backgroundJobCount() int64 {
 }
 
 // jobRows is the background jobs past their grace, as the sidebar lists them.
-func (m ChatModel) jobRows() []PageRow {
+func (m *ChatModel) jobRows() []PageRow {
 	jobs := m.agedJobs()
 	if len(jobs) == 0 {
 		return nil
@@ -99,6 +100,7 @@ func (m ChatModel) jobRows() []PageRow {
 // sidebarGlance separates the total activity count from its visible rows.
 type sidebarGlance struct {
 	PageGlance
+
 	total int
 }
 
@@ -110,7 +112,7 @@ const agentsGlance = "agents"
 
 // activeGlances lists nonempty extensions, background jobs, agents, then
 // activity.
-func (m ChatModel) activeGlances() []sidebarGlance {
+func (m *ChatModel) activeGlances() []sidebarGlance {
 	var glances []sidebarGlance
 	var agents *sidebarGlance
 	for _, g := range m.Glances {
@@ -124,20 +126,20 @@ func (m ChatModel) activeGlances() []sidebarGlance {
 		glances = append(glances, sidebarGlance{PageGlance: g})
 	}
 	if rows := m.jobRows(); len(rows) > 0 {
-		glances = append(glances, sidebarGlance{PageGlance: PageGlance{Title: "background jobs", Rows: rows}})
+		glances = append(glances, sidebarGlance{Title: "background jobs", Rows: rows})
 	}
 	if agents != nil {
 		glances = append(glances, *agents)
 	}
 	if rows := m.activityRows(); len(rows) > 0 {
-		glances = append(glances, sidebarGlance{PageGlance: PageGlance{Title: "activity", Rows: rows}, total: m.activityCount()})
+		glances = append(glances, sidebarGlance{Title: "activity", Rows: rows, total: m.activityCount()})
 	}
 	return glances
 }
 
 // glanceCounts counts each glance the sidebar leaves out: all of them without
 // a sidebar, the ones that did not fit its height with one.
-func (m ChatModel) glanceCounts() []string {
+func (m *ChatModel) glanceCounts() []string {
 	omitted := m.activeGlances()
 	if m.sidebarWidth() > 0 {
 		_, omitted = m.sidebarRows()
@@ -157,7 +159,7 @@ func (m ChatModel) glanceCounts() []string {
 // within the viewport's height. A glance with no room for its title and one
 // row is returned as omitted. The stack is cached on what it draws from; see
 // frameCache.glances.
-func (m ChatModel) sidebarRows() ([]string, []sidebarGlance) {
+func (m *ChatModel) sidebarRows() ([]string, []sidebarGlance) {
 	if m.frame != nil {
 		block := m.frame.glances(m)
 		return block.rows, block.omitted
@@ -166,7 +168,7 @@ func (m ChatModel) sidebarRows() ([]string, []sidebarGlance) {
 }
 
 // buildSidebar stacks the sidebar's rows without consulting the frame cache.
-func (m ChatModel) buildSidebar() ([]string, []sidebarGlance) {
+func (m *ChatModel) buildSidebar() ([]string, []sidebarGlance) {
 	var rows []string
 	var omitted []sidebarGlance
 	room := m.Viewport.Height()
@@ -187,7 +189,7 @@ func (m ChatModel) buildSidebar() ([]string, []sidebarGlance) {
 
 // glanceRows renders a glance's title and rows in at most limit rows, one
 // line per row.
-func (m ChatModel) glanceRows(g sidebarGlance, limit int) []string {
+func (m *ChatModel) glanceRows(g sidebarGlance, limit int) []string {
 	shown := min(limit-1, len(g.Rows))
 	if len(g.Rows) > shown {
 		shown = limit - 2
@@ -202,6 +204,7 @@ func (m ChatModel) glanceRows(g sidebarGlance, limit int) []string {
 			mark, style = "!", chrome.DefaultStyles.Warning
 		case ToneMuted:
 			mark = "✓"
+		case TonePlain:
 		}
 		label := oneLine(item.Text)
 		// a row whose id is its own text (a skill's name) needs no number
@@ -216,7 +219,7 @@ func (m ChatModel) glanceRows(g sidebarGlance, limit int) []string {
 	return rows
 }
 
-func (m ChatModel) footerLine(render chrome.FooterRenderer) string {
+func (m *ChatModel) footerLine(render chrome.FooterRenderer) string {
 	width := m.chatWidth()
 	right, compact := m.contextStat()
 	cost := chrome.DefaultStyles.Faint.Render(" · " + m.costStat())
@@ -228,13 +231,13 @@ func (m ChatModel) footerLine(render chrome.FooterRenderer) string {
 	return render(width, m.keyHints(), right, false)
 }
 
-func (m ChatModel) Keys(width int, render chrome.FooterRenderer) string {
+func (m *ChatModel) Keys(width int, render chrome.FooterRenderer) string {
 	return render(width, m.keyHints(), "", false)
 }
 
 // modeHints lead the composer's keys with the vim mode and the key that
 // leaves it (albedo-suite): NORMAL in the theme's cyan, INSERT in its green.
-func (m ChatModel) modeHints() []chrome.Hint {
+func (m *ChatModel) modeHints() []chrome.Hint {
 	toggle, style := chrome.Hint{Key: "i", Does: "type", Lead: true}, chrome.DefaultStyles.You
 	if !m.vim.normal {
 		toggle, style = chrome.Hint{Key: "esc", Does: "normal", Lead: true}, chrome.DefaultStyles.Success
@@ -242,7 +245,7 @@ func (m ChatModel) modeHints() []chrome.Hint {
 	return []chrome.Hint{{Does: style.Bold(true).Render(m.vimMode()), Lead: true}, toggle}
 }
 
-func (m ChatModel) keyHints() []chrome.Hint {
+func (m *ChatModel) keyHints() []chrome.Hint {
 	if m.terms != nil {
 		return m.terms.hints()
 	}
@@ -288,7 +291,7 @@ func (m ChatModel) keyHints() []chrome.Hint {
 // (38%)", with a shorter form for narrow footers. The share turns yellow near
 // the window, where compaction starts. The session's spend is shown separately
 // by costStat as one catalog-rate estimate for every provider.
-func (m ChatModel) contextStat() (full, short string) {
+func (m *ChatModel) contextStat() (full, short string) {
 	usage := m.Usage
 	if usage == nil || usage.Model != "" && m.Model != "" && usage.Model != m.Model {
 		return chrome.DefaultStyles.Faint.Render("—/— cached"), chrome.DefaultStyles.Faint.Render("—/—")
@@ -385,7 +388,7 @@ func shortCount(n int) string {
 	}
 }
 
-func (m ChatModel) costStat() string {
+func (m *ChatModel) costStat() string {
 	if m.Usage == nil {
 		return "cost n/a"
 	}

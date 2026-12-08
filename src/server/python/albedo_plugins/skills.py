@@ -1,4 +1,5 @@
-from typing import cast
+from dataclasses import dataclass
+from typing import override
 
 import albedo_trace
 from albedo_api import Host, HostError, PythonApi, Record, scoped_host
@@ -22,6 +23,7 @@ class SkillPage(Record):
     truncated: bool
     size: int
 
+    @override
     def __str__(self) -> str:
         text = f"# Skill resource: {self.path} ({self.encoding})\n\n{self.content}"
         if self.truncated:
@@ -31,19 +33,36 @@ class SkillPage(Record):
             )
         return text
 
+    @override
     def __repr__(self) -> str:
         return str(self)
 
 
-host: Host
+@dataclass
+class _State:
+    host: Host | None = None
+
+
+_STATE = _State()
+
+
+def _host() -> Host:
+    if _STATE.host is None:
+        raise RuntimeError("skills plugin not initialized")
+    return _STATE.host
+
+
+async def _host_dict(method: str, args: dict[str, object]) -> dict[str, object]:
+    reply = await _host()(method, args)
+    if not isinstance(reply, dict):
+        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
+    return reply
 
 
 class Skills:
     async def resources(self, name: str) -> SkillResources:
         """List resource names without reading or executing their contents."""
-        return SkillResources(
-            cast("dict[str, object]", await host("skills.resources", {"name": name}))
-        )
+        return SkillResources(await _host_dict("skills.resources", {"name": name}))
 
     async def read(
         self,
@@ -54,17 +73,16 @@ class Skills:
         limit: int = 16_384,
     ) -> SkillPage:
         """Read one bounded page from a cataloged skill resource."""
-        page = cast(
-            "dict[str, object]",
-            await host(
-                "skills.read",
-                {"name": name, "resource": resource, "offset": offset, "limit": limit},
-            ),
+        page = await _host_dict(
+            "skills.read",
+            {"name": name, "resource": resource, "offset": offset, "limit": limit},
         )
         # the daemon names the skill when this read loads it
         loaded = page.pop("skill", None)
         if loaded is not None:
-            albedo_trace.skill(cast("dict[str, str]", loaded))
+            if not isinstance(loaded, dict):
+                raise TypeError("skills.read skill metadata must be a dict")
+            albedo_trace.skill(loaded)
         return SkillPage(page)
 
 
@@ -73,6 +91,5 @@ class SkillsError(HostError):
 
 
 def setup(api: PythonApi) -> dict[str, object]:
-    global host
-    host = scoped_host(api.host, SkillsError)
+    _STATE.host = scoped_host(api.host, SkillsError)
     return {"skills": Skills(), "SkillsError": SkillsError}

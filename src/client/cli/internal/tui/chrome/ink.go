@@ -316,7 +316,8 @@ func DetectInk() error {
 	}
 	detected, ok := MixInk(parseColors(reply))
 	if path := os.Getenv("ALBEDO_INK_DEBUG"); path != "" {
-		_ = os.WriteFile(path, fmt.Appendf(nil, "reply %q\ntrusted %v\nink %+v\n", reply, ok, detected), 0o644)
+		//nolint:gosec // G703: ALBEDO_INK_DEBUG is an explicit operator-configured debug output path.
+		_ = os.WriteFile(path, fmt.Appendf(nil, "reply %q\ntrusted %v\nink %+v\n", reply, ok, detected), 0o600)
 	}
 	if ok {
 		UseInk(detected)

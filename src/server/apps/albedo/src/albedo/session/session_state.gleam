@@ -370,7 +370,7 @@ fn publish_output(state: State(message), event: view.Event) -> State(message) {
 /// Text in pieces of at most 32768 scalars; one piece when it has no more
 /// bytes than that.
 fn chunks(text: String) -> List(String) {
-  case string.byte_size(text) <= 32_768 {
+  case string.code_unit_size(text) <= 32_768 {
     True -> [text]
     False -> scalar_chunks(string.to_utf_codepoints(text), []) |> list.reverse
   }

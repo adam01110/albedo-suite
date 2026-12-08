@@ -1,12 +1,14 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/tui/chrome"
 )
@@ -84,11 +86,16 @@ func TestVimMotions(t *testing.T) {
 		text, key        string
 		pos, count, want int
 	}{
-		{"one two!", "w", 0, 1, 4}, {"one two!", "e", 0, 1, 2},
-		{"one two!", "b", 4, 1, 0}, {"   word", "b", 3, 1, 0},
-		{"αβ γδ", "w", 0, 1, 3}, {"one two three", "w", 0, 2, 8},
-		{"abc\ndef", "j", 1, 1, 5}, {"abc\ndef", "k", 5, 1, 1},
-		{"abc\ndef", "$", 4, 1, 6}, {"   x", "^", 0, 1, 3},
+		{"one two!", "w", 0, 1, 4},
+		{"one two!", "e", 0, 1, 2},
+		{"one two!", "b", 4, 1, 0},
+		{"   word", "b", 3, 1, 0},
+		{"αβ γδ", "w", 0, 1, 3},
+		{"one two three", "w", 0, 2, 8},
+		{"abc\ndef", "j", 1, 1, 5},
+		{"abc\ndef", "k", 5, 1, 1},
+		{"abc\ndef", "$", 4, 1, 6},
+		{"   x", "^", 0, 1, 3},
 	} {
 		got, ok := vimMotion([]rune(tc.text), tc.pos, tc.key, tc.count)
 		if !ok || got != tc.want {
@@ -108,7 +115,7 @@ func TestVimOperators(t *testing.T) {
 		{[]string{"c", "w", "z"}, "z two three", false},
 		{[]string{"d", "d"}, "", true},
 		{[]string{"2", "x"}, "e two three", true},
-		{[]string{"y", "w", "P"}, "one one two three", true},
+		{[]string{"y", "w", "P"}, strings.Repeat("one ", 2) + "two three", true},
 	} {
 		m := newTestChatModel(t, &daemon.Session{ID: "s"})
 		m.SetSize(80, 24)
@@ -148,7 +155,7 @@ func TestVimFooter(t *testing.T) {
 	for _, themed := range []bool{false, true} {
 		chrome.DefaultStyles = original
 		if themed {
-			_, palette := base16Fixture(t)
+			palette := base16Fixture()
 			chrome.UseBase16Theme(palette)
 		}
 		for _, width := range []int{8, 40, 80, 120} {
@@ -200,7 +207,7 @@ func TestVimFooter(t *testing.T) {
 	usage.windowModel = &usage.Model
 	footer := ansi.Strip(usage.footerLine(chrome.FooterLine))
 	a, b, c := strings.Index(footer, "NORMAL"), strings.Index(footer, "type"), strings.Index(footer, "392k/396k")
-	if !(a >= 0 && a < b && b < c) {
+	if a < 0 || a >= b || b >= c {
 		t.Fatalf("expanded usage footer: %q", footer)
 	}
 }
@@ -257,7 +264,7 @@ func TestVimMarkersAndLineRegister(t *testing.T) {
 	m.TextArea.SetValue("one\ntwo")
 	m.vimPosition(0)
 	vimKeys(&m, "y", "y", "p")
-	if m.TextArea.Value() != "one\none\ntwo" {
+	if m.TextArea.Value() != strings.Repeat("one\n", 2)+"two" {
 		t.Fatal(m.TextArea.Value())
 	}
 	m.TextArea.SetValue(strings.Repeat("abcdef", 20) + "\nnext")

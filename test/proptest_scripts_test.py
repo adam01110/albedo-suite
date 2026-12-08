@@ -19,10 +19,7 @@ import importlib.util
 import io
 import json
 import math
-import re
 import tempfile
-import traceback
-import time
 import unittest
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -45,7 +42,6 @@ def load(name, relative):
 
 updater = load("suite_updater", "scripts/update-upstream.py")
 monitor = load("suite_monitor", "scripts/albedo-monitor.py")
-runner = load("suite_e2e_runner", "scripts/test-e2e.py")
 
 QUICK = settings(
     max_examples=200,
@@ -871,52 +867,6 @@ class UpdateTransactionTests(unittest.TestCase):
                 sum(1 for name in overlay_files(tree.overlay) if not (tree.overlay / name).exists()),
                 len(details["setAside"]),
             )
-
-
-class RetryTests(unittest.TestCase):
-    MODULES = ["python_test", "mcp_test", "zed_e2e_test", "a_b", "x9"]
-    NAMES = ["Tests.test_one", "Tests.test_two", "C.m", "Suite.test_x"]
-
-    @QUICK
-    @given(
-        lines=st.lists(
-            st.one_of(
-                st.tuples(st.sampled_from(MODULES), st.sampled_from(NAMES)),
-                st.just(("fixture", "setUpClass")),
-                st.tuples(st.just("text"), st.text(max_size=20)),
-            ),
-            max_size=6,
-        )
-    )
-    def test_failed_lines_map_to_targets(self, lines):
-        log = ""
-        expected = []
-        targetable = True
-        for module, name in lines:
-            if module == "fixture":
-                log += f"FAILED setUpClass (mcp_test.McpTests) (0.1s)\n"
-                targetable = False
-            elif module == "text":
-                log += name + "\n"
-            elif "." in name and module.isidentifier():
-                log += f"FAILED {module}.{name} (1.0s)\n"
-                expected.append(f"{module}.py:{name}")
-            else:
-                log += f"{module} {name}\n"
-        self.assertEqual(runner.retry_targets(log), expected if targetable else [])
-        for target in runner.retry_targets(log):
-            module, _, rest = target.partition(".py:")
-            self.assertIn(module, self.MODULES)
-            self.assertIn(rest, self.NAMES)
-
-    def test_regression_shapes(self):
-        self.assertEqual(runner.retry_targets(""), [])
-        self.assertEqual(
-            runner.retry_targets("FAILED x9.C.m (0s)\n"), ["x9.py:C.m"]
-        )
-        self.assertEqual(
-            runner.retry_targets("FAILED x9.C.m (1.0s) - boom\n"), []
-        )
 
 
 if __name__ == "__main__":

@@ -1,8 +1,6 @@
 package app
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/testwire"
 	"context"
 	"encoding/json"
 	"net"
@@ -10,6 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/testwire"
 )
 
 // PrepareOpen with Latest must select the newest session in the requested

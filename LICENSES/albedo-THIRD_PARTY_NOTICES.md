@@ -177,3 +177,12 @@ links, attribution and adaptation notes are in
 `apps/albedo/priv/skills/imagegen/SOURCES.md`; the licence is included as
 `apps/albedo/priv/skills/imagegen/LICENSE.txt`. These files retain their
 Apache-2.0 licence.
+
+## Photon
+
+The test fixture vendors Photon AI's Advanced iMessage 2.5.0 protocol
+definitions under the [MIT license](e2e/fixtures/photon/proto/LICENSE.photon).
+Its Google API annotation files carry Apache-2.0 notices. The Python helper uses
+h2, hpack, hyperframe, Pillow and pillow-heif. The Tapback lookup table contains
+fully qualified emoji and components from Unicode Emoji 17.0's `emoji-test.txt`,
+distributed under the [Unicode license](python/photon/LICENSE.unicode).

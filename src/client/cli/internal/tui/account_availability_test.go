@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -33,9 +34,11 @@ func accountToggleDaemon(t *testing.T) (LoginModel, func() []map[string]any, fun
 		if rotated == nil {
 			rotated = []string{}
 		}
-		return map[string]any{"id": a.ID, "provider": a.Provider, "label": a.Label, "detail": "", "kind": a.Kind, "source": a.Source,
+		return map[string]any{
+			"id": a.ID, "provider": a.Provider, "label": a.Label, "detail": "", "kind": a.Kind, "source": a.Source,
 			"endpoint": nil, "limited_until": nil, "email": nil, "plan": nil, "needs_sign_in": false, "enabled": !disabled[a.ID],
-			"selected_by_profiles": []string{}, "rotated_by_profiles": rotated}
+			"selected_by_profiles": []string{}, "rotated_by_profiles": rotated,
+		}
 	}
 	conn := commandTestConnection(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -110,7 +113,7 @@ func TestAccountAvailabilityTogglesOneAccountOnly(t *testing.T) {
 	}
 	m = settleLogin(m, cmd)
 	got := patches()
-	if len(got) != 1 || got[0]["id"] != "me" || len(got[0]["body"].(map[string]any)) != 1 || got[0]["body"].(map[string]any)["enabled"] != false {
+	if len(got) != 1 || got[0]["id"] != "me" || !reflect.DeepEqual(got[0]["body"], map[string]any{"enabled": false}) {
 		t.Fatalf("ctrl+t sent %v", got)
 	}
 	if writes := settings(); len(writes) != 0 {
@@ -146,7 +149,7 @@ func TestAccountAvailabilityTogglesOneAccountOnly(t *testing.T) {
 	m, cmd = pressCtrl(m, 't')
 	m = settleLogin(m, cmd)
 	got = patches()
-	if len(got) != 2 || got[1]["body"].(map[string]any)["enabled"] != true || accountByID(t, m, "me").Disabled {
+	if len(got) != 2 || !reflect.DeepEqual(got[1]["body"], map[string]any{"enabled": true}) || accountByID(t, m, "me").Disabled {
 		t.Fatalf("second ctrl+t sent %v; disabled %v", got, accountByID(t, m, "me").Disabled)
 	}
 }

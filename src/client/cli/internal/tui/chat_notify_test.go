@@ -1,10 +1,11 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"strings"
 	"testing"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -168,7 +169,7 @@ func TestTurnNotifyBriefAndTitle(t *testing.T) {
 		t.Fatalf("leaked: %q", m.notifyPending)
 	}
 	title := strings.TrimPrefix(m.notifyPending, "\x1b]777;notify;")
-	title = title[:strings.Index(title, ";")]
+	title, _, _ = strings.Cut(title, ";")
 	if !strings.HasPrefix(title, "albedo · a,b ") || !strings.HasSuffix(title, "…") || len([]rune(title)) > 90 {
 		t.Fatalf("title %q", title)
 	}
@@ -186,10 +187,13 @@ func TestTurnNotifyTmuxPassthrough(t *testing.T) {
 }
 
 func TestTurnNotifyMode(t *testing.T) {
-	for value, want := range map[string]notifyMode{"": notifyOn, "on": notifyOn, " Brief ": notifyBrief, "off": notifyOff, "0": notifyOff} {
-		t.Setenv("ALBEDO_NOTIFY", value)
-		if got := turnNotifyMode(); got != want {
-			t.Fatalf("%q: %v", value, got)
+	for _, c := range []struct {
+		value string
+		want  notifyMode
+	}{{"", notifyOn}, {"on", notifyOn}, {" Brief ", notifyBrief}, {"off", notifyOff}, {"0", notifyOff}} {
+		t.Setenv("ALBEDO_NOTIFY", c.value)
+		if got := turnNotifyMode(); got != c.want {
+			t.Fatalf("%q: %v", c.value, got)
 		}
 	}
 }
@@ -209,8 +213,7 @@ func TestTurnNotifyMarkupKeepsOneField(t *testing.T) {
 	if strings.ContainsAny(payload, "&<") {
 		t.Fatalf("payload holds markup: %q", m.notifyPending)
 	}
-	title := payload[:strings.Index(payload, ";")]
-	body := payload[strings.Index(payload, ";")+1:]
+	title, body, _ := strings.Cut(payload, ";")
 	if title != "albedo · a ＆ b ‹c›" {
 		t.Fatalf("title %q", title)
 	}

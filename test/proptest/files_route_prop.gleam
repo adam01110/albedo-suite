@@ -128,7 +128,7 @@ fn image_text() -> qcheck.Generator(String) {
 
 fn upload_image(raw: String) -> types.Image {
   let assert Ok(image) =
-    types.image("image/png", encode(raw), 1, 1, string.byte_size(raw))
+    types.image("image/png", encode(raw), 1, 1, string.code_unit_size(raw))
   image
 }
 

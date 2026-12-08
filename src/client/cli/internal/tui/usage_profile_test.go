@@ -1,10 +1,11 @@
 package tui
 
 import (
-	"albedo/cli/internal/testutil/tuishots"
 	"strings"
 	"testing"
 	"time"
+
+	"albedo/cli/internal/testutil/tuishots"
 
 	"albedo/cli/internal/daemon"
 
@@ -56,7 +57,7 @@ func usageYear() daemon.UsageSummary {
 	}
 }
 
-func usageProfileModel(width, height int, year daemon.UsageSummary, keys ...string) UsageModel {
+func usageProfileModel(width, height int, year daemon.UsageSummary, keys ...string) *UsageModel {
 	m := NewUsageModel(nil)
 	m.SetSize(width, height)
 	m, _ = m.Update(usageLoadedMsg{Gen: m.Generation, Today: usageToday(), Week: usageWeek()})
@@ -68,7 +69,7 @@ func usageProfileModel(width, height int, year daemon.UsageSummary, keys ...stri
 	for _, key := range keys {
 		m, _ = m.Update(tea.KeyPressMsg{Code: []rune(key)[0], Text: key})
 	}
-	return m
+	return &m
 }
 
 func init() {
@@ -177,7 +178,7 @@ func TestUsageProfileModes(t *testing.T) {
 		t.Fatalf("weekly view:\n%s", weekly)
 	}
 	// Tab goes back to the days list.
-	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	*m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if m.tab != usageDaysTab || !strings.Contains(ansi.Strip(m.View()), "by day") {
 		t.Fatalf("tab did not return to the days")
 	}
@@ -229,8 +230,8 @@ func TestUsageProfileBarOnACountThatIsNotOne(t *testing.T) {
 		GeneratedAt: monday.AddDate(0, 0, 6),
 		Days:        days,
 		Lines: []daemon.UsageLine{
-			{Model: "spent", Profile: "work", UsageTotals: daemon.UsageTotals{Calls: 1, InputTokens: 10}},
-			{Model: "refunded", Profile: "work", UsageTotals: daemon.UsageTotals{Calls: 1, InputTokens: -100}},
+			{Model: "spent", Profile: "work", Calls: 1, InputTokens: 10},
+			{Model: "refunded", Profile: "work", Calls: 1, InputTokens: -100},
 		},
 	}
 	p := usageProfile{year: year}

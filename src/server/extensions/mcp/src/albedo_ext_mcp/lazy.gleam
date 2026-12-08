@@ -100,7 +100,7 @@ pub fn description(config: Dynamic) -> Result(String, Nil) {
     )
   {
     Ok(text) ->
-      case string.byte_size(text) <= max_description_bytes {
+      case string.code_unit_size(text) <= max_description_bytes {
         True -> Ok(text)
         False -> Error(Nil)
       }

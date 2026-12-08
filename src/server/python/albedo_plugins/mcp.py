@@ -36,15 +36,28 @@ continues from the saved cursor.
 import builtins
 import keyword
 import re
-from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any, cast
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Protocol
 
 import albedo_hook as hook
 import albedo_trace
 from albedo_api import Host, HostError, PythonApi, Record, scoped_host
 from albedo_api import nested_record as _record
+lazy from albedo_plugins import mcp_filters
 
 Operation = dict[str, object]
+
+
+class _Bounded(Protocol):
+    def __call__[T](
+        self, call: Callable[[], Awaitable[T]], seconds: float
+    ) -> Awaitable[T]: ...
+
+
+class _McpMethod(Protocol):
+    async def __call__(self, **arguments: object) -> Record: ...
+
 
 # A search result's description, in characters.
 SUMMARY_CHARS = 300
@@ -55,15 +68,82 @@ SOURCES = ("mcp", "editor_mcp")
 # One deadline for a batch's filter calls: a filter may await tools, and it
 # never holds a batch forever.
 FILTER_TIMEOUT_S = 300.0
-# The host callable, for the event handler, which is a module function.
-_HOST: Host | None = None
+
+
+@dataclass
+class _State:
+    # The host callable, for the event handler, which is a module function.
+    host: Host | None = None
+    bounded: _Bounded | None = None
+    namespace: dict[str, object] | None = None  # noqa: AL026 -- live Python REPL namespace.
+
+
+_STATE = _State()
 # Installed filters by subscription id. The live callable is the kernel's
 # alone: the daemon keeps only its source, so a restart loses the callable.
 _FILTERS: dict[str, Callable[[object], object]] = {}
-_BOUNDED: Callable[[Callable[[], Awaitable[Any]], float], Awaitable[Any]] | None = None
-_NAMESPACE: dict[str, object] | None = None
 # Batch nonces being decided now, so a resent batch decides nothing twice.
 _INFLIGHT: set[str] = set()
+
+
+def _as_record(value: object, method: str) -> Record:
+    wrapped = _record(value)
+    if not isinstance(wrapped, Record):
+        raise TypeError(f"expected Record from {method}, got {type(wrapped).__name__}")
+    return wrapped
+
+
+def _as_record_list(value: object, method: str) -> builtins.list[Record]:
+    wrapped = _record(value)
+    if not isinstance(wrapped, list):
+        raise TypeError(f"expected list from {method}, got {type(wrapped).__name__}")
+    records: builtins.list[Record] = []
+    for item in wrapped:
+        if not isinstance(item, Record):
+            raise TypeError(f"malformed {method} entry")
+        records.append(item)
+    return records
+
+
+def filter_registry() -> dict[str, Callable[[object], object]]:
+    """Live subscription filters owned by this kernel."""
+    return _FILTERS
+
+
+def inflight_nonces() -> set[str]:
+    """Batch nonces currently being decided by this kernel."""
+    return _INFLIGHT
+
+
+def filter_namespace() -> dict[str, object] | None:
+    """Session namespace used when rebuilding saved filters."""
+    return _STATE.namespace
+
+
+def filter_bounded() -> _Bounded | None:
+    """Kernel-provided execution bound for filter evaluation, if available."""
+    return _STATE.bounded
+
+
+async def _list_operations(host: Host, error_type: type[Exception]) -> list[Operation]:
+    operations: list[Operation] = []
+    for source in SOURCES:
+        try:
+            raw = await host(f"{source}.list", {})
+        except error_type as error:
+            if getattr(error, "code", None) != "unavailable":
+                raise
+            continue
+        if isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    raise TypeError(f"malformed {source}.list entry")
+                operations.append(item)
+        elif raw != {}:
+            raise TypeError(
+                f"expected list from {source}.list, got {type(raw).__name__}"
+            )
+    return operations
 
 
 def _words(text: str) -> set[str]:
@@ -112,16 +192,14 @@ async def _handle_batch(message: dict[str, object]) -> None:
     """Decide one `mcp_event_batch` frame with its subscription's filter. The
     code that does it loads with the first batch or `set_filter`, so a kernel
     that never filters keeps none of it."""
-    host = _HOST
+    host = _STATE.host
     if host is None:
         return  # nothing to report to; the subscription's next poll asks again
-    from albedo_plugins import mcp_filters
-
     await mcp_filters.decide(host, message)
 
 
 class Mcp:
-    """This session's MCP servers. Results are records of the server's
+    """Session MCP servers. Results are records of the server's
     CallToolResult: untrusted data, with a tool-reported failure in `isError`
     rather than raised; McpError is raised when the call itself fails."""
 
@@ -145,37 +223,34 @@ class Mcp:
                     raise
                 if failure is None or code in ("not_found", "unknown"):
                     failure = error
-        raise cast("Exception", failure)
+        if failure is None:
+            raise RuntimeError("no MCP sources configured")
+        raise failure
 
     async def _operations(self) -> list[Operation]:
-        operations: list[Operation] = []
-        for source in SOURCES:
-            try:
-                operations += cast(
-                    "list[Operation]", await self._host(f"{source}.list", {})
-                )
-            except self._error as error:
-                if getattr(error, "code", None) != "unavailable":
-                    raise
-        return operations
+        return await _list_operations(self._host, self._error)
 
-    async def servers(self) -> list[Record]:
+    async def servers(self) -> builtins.list[Record]:
         """Configured names and loaded state, without contacting any server."""
-        return cast(list[Record], _record(await self._host("mcp.servers", {})))
+        return _as_record_list(await self._host("mcp.servers", {}), "mcp.servers")
 
-    async def load(self, server: str) -> list[Record]:
+    async def load(self, server: str) -> builtins.list[Record]:
         """Explicitly start and discover one server; return its schemas as data."""
         try:
-            operations = cast(list[Operation], await self._host("editor_mcp.list", {}))
+            raw = await self._host("editor_mcp.list", {})
         except self._error as error:
             if getattr(error, "code", None) != "unavailable":
                 raise
-            operations = []
-        editor = [item for item in operations if item.get("server") == server]
+            raw = []
+        editor = [
+            item
+            for item in (raw if isinstance(raw, builtins.list) else [])
+            if isinstance(item, dict) and item.get("server") == server
+        ]
         if editor:
-            return cast(list[Record], _record(editor))
-        return cast(
-            list[Record], _record(await self._host("mcp.load", {"server": server}))
+            return _as_record_list(editor, "editor_mcp.list")
+        return _as_record_list(
+            await self._host("mcp.load", {"server": server}), "mcp.load"
         )
 
     async def tools(self, server: str | None = None) -> list[Record]:
@@ -257,7 +332,7 @@ class Mcp:
 
         async def call(given: dict[str, object]) -> Record:
             result = await self._call(given)
-            return cast("Record", _record(result))
+            return _as_record(result, "mcp.call")
 
         return await albedo_trace.noted(
             "mcp",
@@ -269,7 +344,7 @@ class Mcp:
 
 
 class Events:
-    """This session's MCP event subscriptions, polled by the daemon.
+    """Session MCP event subscriptions, polled by the daemon.
 
     `list()` discovers a configured server's event types; `subscribe()` saves a
     subscription and returns it with the daemon's current cursor and status;
@@ -296,9 +371,9 @@ class Events:
         """A configured server's event types: each `name`, `description`,
         `delivery`, `inputSchema`, and `payloadSchema`. Discovery opens a
         connection, so this can raise McpError."""
-        return cast(
-            "list[Record]",
-            _record(await self._host("mcp_events.list", {"server": server})),
+        return _as_record_list(
+            await self._host("mcp_events.list", {"server": server}),
+            "mcp_events.list",
         )
 
     async def subscribe(
@@ -320,7 +395,9 @@ class Events:
             "arguments": {} if arguments is None else arguments,
             "max_age_ms": max_age_ms,
         }
-        return cast("Record", _record(await self._host("mcp_events.subscribe", given)))
+        return _as_record(
+            await self._host("mcp_events.subscribe", given), "mcp_events.subscribe"
+        )
 
     async def unsubscribe(self, id: str) -> bool:
         """Remove one subscription by the `id` `subscribe()` or
@@ -340,14 +417,13 @@ class Events:
         host call raises McpError and installs nothing."""
         if not callable(fn):
             raise TypeError("a filter is a callable: filter(event) -> bool")
-        from albedo_plugins import mcp_filters
 
         record = await self._host(
             "mcp_events.set_filter", {"id": id, "source": mcp_filters.source(fn)}
         )
         # Only a daemon that saved the filter may have this kernel run it.
         _FILTERS[id] = fn
-        return cast("Record", _record(record))
+        return _as_record(record, "mcp_events.set_filter")
 
     async def clear_filter(self, id: str) -> Record:
         """Stop filtering a subscription: the agent is notified about every
@@ -355,22 +431,23 @@ class Events:
         the daemon refuses."""
         record = await self._host("mcp_events.clear_filter", {"id": id})
         _FILTERS.pop(id, None)
-        return cast("Record", _record(record))
+        return _as_record(record, "mcp_events.clear_filter")
 
     async def resume(self, id: str) -> Record:
         """Poll a paused subscription again from its saved cursor, once what
         its `detail` names is fixed. Raises McpError when the server's
         configuration changed since it was saved: unsubscribe and subscribe
         again for that."""
-        return cast(
-            "Record", _record(await self._host("mcp_events.resume", {"id": id}))
+        return _as_record(
+            await self._host("mcp_events.resume", {"id": id}), "mcp_events.resume"
         )
 
     async def subscriptions(self) -> builtins.list[Record]:
         """Every subscription this session keeps, with its server, event name,
         arguments, cursor, `next_at`, `status`, `detail`, and `truncated`."""
-        return cast(
-            "list[Record]", _record(await self._host("mcp_events.subscriptions", {}))
+        return _as_record_list(
+            await self._host("mcp_events.subscriptions", {}),
+            "mcp_events.subscriptions",
         )
 
 
@@ -396,20 +473,23 @@ def _shared_servers(operations: list[Operation]) -> set[str]:
     return {name for name, names in owners.items() if len(names) > 1}
 
 
-def _method(mcp: Mcp, item: Operation) -> Callable[..., Coroutine[Any, Any, Record]]:
-    name = cast("str", item["name"])
-    schema = cast("dict[str, object]", item.get("parameters") or {})
-    properties = cast("dict[str, object]", schema.get("properties") or {})
-    required = cast("list[str]", schema.get("required") or [])
-    names = required + [key for key in properties if key not in required]
+def _method(mcp: Mcp, item: Operation) -> _McpMethod:
+    name = str(item["name"])
+    raw_schema = item.get("parameters")
+    schema = raw_schema if isinstance(raw_schema, dict) else {}
+    raw_properties = schema.get("properties")
+    properties = raw_properties if isinstance(raw_properties, dict) else {}
+    raw_required = schema.get("required")
+    required = (
+        [str(key) for key in raw_required] if isinstance(raw_required, list) else []
+    )
+    names = required + [str(key) for key in properties if str(key) not in required]
 
     async def call(**arguments: object) -> Record:
         return await mcp.call(name, arguments)
 
-    call.__name__ = _identifier(cast("str", item["tool"]))
-    call.__qualname__ = (
-        f"mcp.{_identifier(cast('str', item['server']))}.{call.__name__}"
-    )
+    call.__name__ = _identifier(str(item["tool"]))
+    call.__qualname__ = f"mcp.{_identifier(str(item['server']))}.{call.__name__}"
     call.__doc__ = str(item.get("description", "")) + (
         "\n\nArguments: " + ", ".join(names) if names else ""
     )
@@ -434,8 +514,9 @@ class Channels:
         and `detail`. Subscribing again returns the one already saved. Raises
         McpError when the server is not a configured channel."""
         given = {"server": server}
-        return cast(
-            "Record", _record(await self._host("mcp_channels.subscribe", given))
+        return _as_record(
+            await self._host("mcp_channels.subscribe", given),
+            "mcp_channels.subscribe",
         )
 
     async def unsubscribe(self, server: str) -> bool:
@@ -444,11 +525,11 @@ class Channels:
         return bool(await self._host("mcp_channels.unsubscribe", given))
 
     async def subscriptions(self) -> builtins.list[Record]:
-        """This session's subscriptions, each with the `status` its listener
+        """Session subscriptions, each with the `status` its listener
         last reported and a `detail` saying why it is not listening."""
-        return cast(
-            "list[Record]",
-            _record(await self._host("mcp_channels.subscriptions", {})),
+        return _as_record_list(
+            await self._host("mcp_channels.subscriptions", {}),
+            "mcp_channels.subscriptions",
         )
 
 
@@ -471,18 +552,18 @@ async def setup(api: PythonApi) -> dict[str, object]:
     identifiers clash with another server's, or are not mintable, stays
     reachable through mcp.call. Event batches arrive as a daemon event, which
     the kernel runs here."""
-    global _HOST, _BOUNDED, _NAMESPACE
-    _HOST = api.host
-    _BOUNDED = getattr(api, "bounded", None)
-    _NAMESPACE = getattr(api, "namespace", None)
+    _STATE.host = api.host
+    _STATE.bounded = getattr(api, "bounded", None)
+    _STATE.namespace = getattr(api, "namespace", None)
     if api.on_event is not None:
         api.on_event("mcp_event_batch", _handle_batch)
     if api.owns_resources is not None:
         # An installed filter lives only in this kernel, so releasing an idle
         # kernel would lose it and pause its subscription.
         api.owns_resources(lambda: bool(_FILTERS))
-    mcp = Mcp(scoped_host(api.host, McpError), McpError)
-    operations = await mcp._operations()
+    host = scoped_host(api.host, McpError)
+    mcp = Mcp(host, McpError)
+    operations = await _list_operations(host, McpError)
     shared = _shared_servers(operations)
     servers: dict[str, Server] = {}
     for item in operations:

@@ -4552,8 +4552,16 @@ paths:
                 contentMediaType: video/webm
         '206':
           description:
-            The one byte range a `Range` header asked for, with its
-            `Content-Range`. Any other range gets the whole body.
+            The one byte range a `Range` header asked for. A header that asks
+            for more than one range, names another unit, is not valid RFC 9110
+            syntax, or comes with an `If-Range`, gets the whole body with 200,
+            as does a fitted picture.
+          headers:
+            Content-Range:
+              description: '`bytes <first>-<last>/<length>`, both inclusive.'
+              required: true
+              schema:
+                type: string
           content:
             image/png:
               schema:
@@ -4599,6 +4607,16 @@ paths:
               schema:
                 type: string
                 contentMediaType: video/webm
+        '416':
+          description:
+            The one range a `Range` header asked for starts at or past the end,
+            or is a zero-length suffix. The body is empty.
+          headers:
+            Content-Range:
+              description: '`bytes */<length>`'
+              required: true
+              schema:
+                type: string
         '400':
           $ref: '#/components/responses/Problem400'
         '401':
@@ -4617,6 +4635,9 @@ paths:
         either dimension exceeds it, the response is scaled down so its longer
         edge equals `edge` and encoded as lossy WebP; smaller images are
         returned untouched. An audio or video clip is always returned untouched.
+        Ranges follow RFC 9110 section 14 for one range at a time. The response
+        carries no validator, so any `If-Range` fails to match and the whole
+        body is returned.
       parameters:
         - name: session_id
           in: path
@@ -4644,6 +4665,20 @@ paths:
           schema:
             type: integer
             enum: [256, 512, 1024]
+        - name: Range
+          in: header
+          required: false
+          description:
+            One byte range, such as `bytes=0-499`, `bytes=500-`, or
+            `bytes=-500`. Ignored for a picture fitted to `edge`.
+          schema:
+            type: string
+        - name: If-Range
+          in: header
+          required: false
+          description: Never matches, so the `Range` is ignored.
+          schema:
+            type: string
       x-albedo-audience: client
       x-albedo-recovery: safe-read
   /sessions/{session_id}/context:
@@ -5373,6 +5408,8 @@ paths:
           $ref: '#/components/responses/Problem405'
         '406':
           $ref: '#/components/responses/Problem406'
+        '409':
+          $ref: '#/components/responses/Problem409'
         '503':
           $ref: '#/components/responses/Problem503'
       description:

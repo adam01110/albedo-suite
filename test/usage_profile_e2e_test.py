@@ -9,7 +9,7 @@ import json
 import unittest
 import urllib.parse
 
-from harness import Albedo, Provider, Reply, exclusive, latest_user, text
+from harness import Albedo, Provider, Reply, latest_user, text
 
 USAGE = {"input_tokens": 100, "output_tokens": 20}
 
@@ -20,12 +20,10 @@ def reply(request):
     return text("done", usage=USAGE)
 
 
-# exclusive: it reads totals across the whole daemon
-@exclusive
 class UsageProfileTests(unittest.TestCase):
     def setUp(self):
         self.provider = Provider(reply)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
         self.app.__enter__()
         self.addCleanup(self.app.__exit__, None, None, None)

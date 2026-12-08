@@ -4,8 +4,9 @@ import (
 	"reflect"
 	"testing"
 
-	"albedo/cli/internal/daemon"
 	tea "charm.land/bubbletea/v2"
+
+	"albedo/cli/internal/daemon"
 )
 
 // Inspect only the terminal copy command: tests must not overwrite the user's

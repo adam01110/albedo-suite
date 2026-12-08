@@ -10,13 +10,12 @@ import sys
 import time
 import unittest
 
-from harness import Albedo, Provider, alive, exclusive, python, system_prompt, text
+from harness import Albedo, Provider, alive, python, system_prompt, text
 
 SERVER = Path(__file__).with_name("fake_mcp_server.py")
 REMOTE = "REMOTE_SCHEMA_SENTINEL"
 
 
-@exclusive
 class LazyMcpTests(unittest.TestCase):
     markers: Path
     def setUp(self):
@@ -30,7 +29,7 @@ class LazyMcpTests(unittest.TestCase):
             return text("done")
 
         self.provider = Provider(script)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
 
         def prepare(app):
             self.markers = app.root / "mcp-markers"

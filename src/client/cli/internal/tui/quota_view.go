@@ -1,11 +1,12 @@
 package tui
 
 import (
-	"albedo/cli/internal/terminalui"
 	"fmt"
 	"math"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/daemon"
 
@@ -175,7 +176,7 @@ func quotaTag(r daemon.QuotaObservation, at time.Time) string {
 		return chrome.DefaultStyles.Error.Render("no reading")
 	case quotaUnknown:
 		return chrome.DefaultStyles.Faint.Render("no percentage")
-	default:
+	case quotaFresh, quotaOld:
 		percent := max(0, min(100, 100-*r.UsedPercent))
 		seen, _ := parseStamp(r.ObservedAt)
 		note := ""
@@ -191,18 +192,19 @@ func quotaTag(r daemon.QuotaObservation, at time.Time) string {
 		}
 		return quotaBar(percent, standing == quotaFresh) + " " + percentText + "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(note, 9, true))
 	}
+	return ""
 }
 
 // summary is the highlighted limit on one line, for a terminal with no room
 // for the pane.
-func (m QuotaModel) summary(r daemon.QuotaObservation) string {
+func (m *QuotaModel) summary(r daemon.QuotaObservation) string {
 	var parts []string
 	switch standingOf(r, m.at) {
 	case quotaFailed:
 		parts = append(parts, "last check failed")
 	case quotaUnknown:
 		parts = append(parts, "no percentage reported")
-	default:
+	case quotaFresh, quotaOld:
 		parts = append(parts, fmt.Sprintf("%.0f%% left", max(0, min(100, 100-*r.UsedPercent))))
 		if resets, ok := resetOf(r); ok && resets.After(m.at) {
 			parts = append(parts, "resets in "+quotaSpan(resets.Sub(m.at)))
@@ -212,7 +214,7 @@ func (m QuotaModel) summary(r daemon.QuotaObservation) string {
 }
 
 // details is the pane: what the reading says, then the limit's recent past.
-func (m QuotaModel) details(r daemon.QuotaObservation, width int) []string {
+func (m *QuotaModel) details(r daemon.QuotaObservation, width int) []string {
 	subtitle := r.Provider + " · " + r.AccountID
 	if r.Plan != nil {
 		subtitle += " · " + *r.Plan
@@ -379,7 +381,7 @@ func quotaPace(points []quotaPoint, r daemon.QuotaObservation, at time.Time) str
 	return fmt.Sprintf("ends near %.0f%% left", max(0, 100-last.Percent-rate*left.Hours()))
 }
 
-func (m QuotaModel) footer(render chrome.FooterRenderer, width int) string {
+func (m *QuotaModel) footer(render chrome.FooterRenderer, width int) string {
 	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
 	if m.Error != "" {
 		hints = []chrome.Hint{{Key: "ctrl+r", Does: "retry"}, {Key: "esc", Does: "back"}}
@@ -398,7 +400,7 @@ func (m QuotaModel) footer(render chrome.FooterRenderer, width int) string {
 }
 
 // polled is how long before the fetch the daemon last polled any account.
-func (m QuotaModel) polled() string {
+func (m *QuotaModel) polled() string {
 	var newest time.Time
 	for _, r := range m.readings {
 		if seen, ok := parseStamp(r.ObservedAt); ok && seen.After(newest) {
@@ -415,11 +417,11 @@ func (m QuotaModel) polled() string {
 	}
 }
 
-func (m QuotaModel) Page() terminalui.Page {
+func (m *QuotaModel) Page() terminalui.Page {
 	return m.PageWithFooter(chrome.FooterLine)
 }
 
-func (m QuotaModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
+func (m *QuotaModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	lv := m.listView
 	switch {
 	case m.Loading:
@@ -437,6 +439,6 @@ func (m QuotaModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page
 	return f
 }
 
-func (m QuotaModel) Keys(width int, render chrome.FooterRenderer) string {
+func (m *QuotaModel) Keys(width int, render chrome.FooterRenderer) string {
 	return m.footer(render, width)
 }

@@ -363,7 +363,7 @@ fn whole_references(size: Int) -> Nil {
             "a "
             <> int.to_string(size)
             <> "-byte reference came back as "
-            <> int.to_string(string.byte_size(served))
+            <> int.to_string(string.code_unit_size(served))
             <> " bytes"
           }
       }

@@ -385,7 +385,7 @@ fn tool(
 ) -> json.Json {
   // A large completed argument document is fetched from its durable entry;
   // live publication never parses it merely to discard the value.
-  let arguments = case string.byte_size(call.arguments) <= 65_536 {
+  let arguments = case string.code_unit_size(call.arguments) <= 65_536 {
     True -> transcript.argument_json(call.arguments)
     False -> json.null()
   }
@@ -399,7 +399,7 @@ fn tool(
   // not force clients to fetch the same result again from history.
   let snapshot_bytes = option.map(trace, snapshot_size) |> option.unwrap(0)
   let complete =
-    string.byte_size(call.arguments) <= 65_536
+    string.code_unit_size(call.arguments) <= 65_536
     && size <= 65_536 + int.min(snapshot_bytes, 262_144)
   json.object([
     #("entry_id", json.string(int.to_string(position))),

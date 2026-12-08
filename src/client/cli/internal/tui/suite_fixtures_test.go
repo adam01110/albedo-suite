@@ -2,10 +2,11 @@ package tui
 
 import (
 	"encoding/json"
-	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func navigationKey(r rune) tea.KeyPressMsg {

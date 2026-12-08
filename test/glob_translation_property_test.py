@@ -291,11 +291,6 @@ def prop_matches_reference(path, pattern):
     if not ref_accepts(pattern):
         return
     counted("equivalence")
-    pattern_segments = (
-        ["**", *pattern.split("/")]
-        if "/" not in pattern
-        else pattern.removeprefix("./").removeprefix("/").split("/")
-    )
     # A leading '^' in a class is ambiguous (shells negate, fnmatch does not).
     if "[^" in pattern or "[!^" in pattern:
         return

@@ -4,9 +4,10 @@ import (
 	"reflect"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"albedo/cli/internal/config"
 	"albedo/cli/internal/daemon"
-	tea "charm.land/bubbletea/v2"
 )
 
 func newGoLogin(t *testing.T, hint string) LoginModel {

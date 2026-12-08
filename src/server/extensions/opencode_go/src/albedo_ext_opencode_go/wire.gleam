@@ -6,7 +6,6 @@
 
 import albedo_anthropic/request as messages_request
 import albedo_anthropic/stream as messages_stream
-import albedo_ext_opencode_go/routing
 import albedo_gemini/request as gemini_request
 import albedo_gemini/stream as gemini_stream
 import albedo_model.{type Error, type Request} as types
@@ -15,14 +14,21 @@ import albedo_openai
 import albedo_openai/stream as reducer
 import albedo_opencode as gateway
 import albedo_sdk/network_context
-import albedo_sdk/settings
+import gleam/dict.{type Dict}
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
 pub type Client {
-  Client(connection: albedo_openai.Client, session_id: String, org_id: String)
+  Client(
+    connection: albedo_openai.Client,
+    session_id: String,
+    org_id: String,
+    /// What the gateway's own list last said each model is served on, for
+    /// this connection's endpoint; empty until a fetch lands.
+    served: Dict(String, String),
+  )
 }
 
 pub fn client(
@@ -30,11 +36,13 @@ pub fn client(
   key: String,
   session: String,
   org: String,
+  served: Dict(String, String),
 ) -> Client {
   Client(
     albedo_openai.client(types.ChatCompletions, base_url, key),
     session,
     org,
+    served,
   )
 }
 
@@ -72,16 +80,6 @@ pub type Route {
 
 /// Which upstream route OpenCode Go uses for `model`.
 pub fn route(model: String) -> Route {
-  case routing.metadata_route(settings.home(), model) {
-    "messages" -> MessagesRoute
-    "responses" -> ResponsesRoute
-    "chat_completions" -> ChatRoute
-    "gemini" -> GeminiRoute
-    _ -> documented_route(model)
-  }
-}
-
-fn documented_route(model: String) -> Route {
   let id = string.lowercase(string.trim(model))
   case
     string.starts_with(id, "gemini-"),
@@ -103,9 +101,36 @@ fn documented_route(model: String) -> Route {
   }
 }
 
+/// The route a published api names, falling back to the model's name for a
+/// gateway that names no api albedo knows. The gateway publishes the api each
+/// model is served on (`recommended_api`, or its only `api` key), so a new
+/// model family needs no change here.
+pub fn route_for(model: String, api: Option(String)) -> Route {
+  case api {
+    Some(name) ->
+      case string.lowercase(string.trim(name)) {
+        "responses" -> ResponsesRoute
+        "messages" | "anthropic" -> MessagesRoute
+        // The gateway's docs spell the Gemini api "generate-content".
+        "gemini" | "google" | "generate-content" -> GeminiRoute
+        "chat-completions" | "chat_completions" | "chat" | "openai" -> ChatRoute
+        _ -> route(model)
+      }
+    None -> route(model)
+  }
+}
+
+/// The route the gateway's saved list names for `model` on this
+/// connection's endpoint, falling back to its name when the list has not
+/// named it: before the first fetch, offline, or on a gateway that names no
+/// api.
+pub fn route_on(client: Client, model: String) -> Route {
+  route_for(model, option.from_result(dict.get(client.served, model)))
+}
+
 /// what the route takes; the model's catalog still has to say it reads them
-pub fn media(model: String) -> List(String) {
-  case route(model) {
+pub fn media(route: Route) -> List(String) {
+  case route {
     GeminiRoute -> types.gemini_clips
     ChatRoute -> types.chat_audio
     ResponsesRoute | MessagesRoute -> []
@@ -119,8 +144,8 @@ pub fn media(model: String) -> List(String) {
 pub const clip_budget = 12_582_912
 
 /// only the gemini route's parts carry a video's frame rate
-pub fn frame_rate(model: String) -> Bool {
-  route(model) == GeminiRoute
+pub fn frame_rate(route: Route) -> Bool {
+  route == GeminiRoute
 }
 
 /// Send a request using the route and reducer selected for its model.
@@ -129,8 +154,18 @@ pub fn stream(
   request: types.Request,
   on_event: fn(types.Event) -> types.Control,
 ) -> Result(types.Turn, types.Error) {
+  stream_on(route(request.model), client, request, on_event)
+}
+
+/// Send a request on `route`, whatever the model's name suggests.
+pub fn stream_on(
+  route: Route,
+  client: Client,
+  request: types.Request,
+  on_event: fn(types.Event) -> types.Control,
+) -> Result(types.Turn, types.Error) {
   use _ <- result.try(validate(client))
-  case route(request.model) {
+  case route {
     ChatRoute -> stream_chat(client, request, on_event)
     ResponsesRoute -> {
       use exchange <- result.try(gateway.encode_responses(
@@ -214,8 +249,8 @@ pub fn refusal(status: Int, body: String) -> Error {
 pub const cache_ttl_seconds = 300
 
 /// Explicit breakpoints sent by the selected route, as recorded in the ledger.
-pub fn cache_marks(request: Request) -> List(types.CacheMark) {
-  case route(request.model) {
+pub fn cache_marks(route: Route, request: Request) -> List(types.CacheMark) {
+  case route {
     MessagesRoute -> messages_request.cache_marks(request, cache_ttl_seconds)
     _ -> []
   }

@@ -696,7 +696,7 @@ fn create(
       process.monitor(pid)
       let started = case process.receive(ready, start_ms) {
         Ok(Ready(url, instructions)) ->
-          case string.byte_size(url) <= 4096 {
+          case string.code_unit_size(url) <= 4096 {
             True ->
               Record(..record, url: Some(url), instructions: case instructions {
                 Some(text) -> bounded(text, 4096)

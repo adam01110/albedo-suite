@@ -27,7 +27,7 @@
           beam.erlang
           upstreamPkgs.gleam
           upstreamPkgs.go_1_27
-          upstreamPkgs.python314
+          upstreamPkgs.python315
           # keep-sorted end
         ];
       };

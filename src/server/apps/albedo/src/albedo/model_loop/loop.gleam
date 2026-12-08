@@ -2099,7 +2099,7 @@ fn prompt_of(
     |> list.flatten
   Prompt(
     instructions <> context_text(blocks),
-    string.byte_size(instructions),
+    string.code_unit_size(instructions),
     opening,
   )
 }

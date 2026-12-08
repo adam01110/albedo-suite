@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -12,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
@@ -44,6 +45,7 @@ var terminalGraphics = sync.OnceValue(func() graphics {
 	return detectGraphics(os.Getenv, func(args ...string) string {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
+		//nolint:gosec // G204: invokes tmux with fixed query flags from detectGraphics.
 		out, _ := exec.CommandContext(ctx, "tmux", args...).Output()
 		return strings.TrimSpace(string(out))
 	})
@@ -146,11 +148,11 @@ func shrink(img image.Image, edge int) image.Image {
 // character with its row and column as diacritics. Their foreground names
 // the image rather than a colour, so it comes from the id, not the theme.
 func placeholderRows(thumb thumbnail) []string {
-	image := ansi.Style{}.ForegroundColor(ansi.IndexedColor(thumb.id)).String()
+	image := ansi.Style{}.ForegroundColor(ansi.IndexedColor(uint8(thumb.id & 0xff))).String()
 	if thumb.id >= 256 {
-		image = ansi.Style{}.ForegroundColor(ansi.RGBColor{R: uint8(thumb.id >> 16), G: uint8(thumb.id >> 8), B: uint8(thumb.id)}).String()
+		image = ansi.Style{}.ForegroundColor(ansi.RGBColor{R: uint8(thumb.id >> 16 & 0xff), G: uint8(thumb.id >> 8 & 0xff), B: uint8(thumb.id & 0xff)}).String()
 	}
-	reset := ansi.Style{}.DefaultForegroundColor().String()
+	reset := ansi.Style{}.ForegroundColor(nil).String()
 	rows := make([]string, thumb.rows)
 	for r := range rows {
 		var row strings.Builder

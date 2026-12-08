@@ -389,7 +389,7 @@ fn invalid_arguments() -> qcheck.Generator(String) {
 
 fn is_multibyte(value: Value) -> Bool {
   case value {
-    VString(text) -> string.byte_size(text) > string.length(text)
+    VString(text) -> string.code_unit_size(text) > string.length(text)
     VList(items) -> list.any(items, is_multibyte)
     VObject(pairs) -> list.any(pairs, fn(pair) { is_multibyte(pair.1) })
     _ -> False

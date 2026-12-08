@@ -7,7 +7,7 @@ import unittest
 import urllib.error
 from urllib.parse import quote
 
-from harness import Albedo, Provider, exclusive, wait_until
+from harness import Albedo, Provider, wait_until
 
 # Browser sign-in is Zed's only credential, so the fixtures seed the daemon's
 # credential store and no profile carries a key. A seeded inference JWT is
@@ -116,11 +116,10 @@ class ZedProvider(Provider):
             self.wfile.flush()
 
 
-@exclusive
 class ZedE2ETests(unittest.TestCase):
     def start(self, script=None, extra=False, api_key=None, effort="high", google=False, providers=None):
         self.provider = ZedProvider(script or (lambda _: messages() + [{"status": "stream_ended"}]))
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
 
         def prepare(app):
             app.env.pop("ZED_TOKEN", None)

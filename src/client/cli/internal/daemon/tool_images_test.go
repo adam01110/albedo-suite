@@ -15,7 +15,7 @@ func TestToolImagesReadAuthenticatedBoundedResource(t *testing.T) {
 	for _, failure := range []string{"", "missing", "size", "oversized"} {
 		t.Run(failure, func(t *testing.T) {
 			conn := controlledConnection(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/sessions/s/history/42/image-0" || r.Header.Get("Authorization") != "Bearer token" || r.Method != "GET" {
+				if r.URL.Path != "/sessions/s/history/42/image-0" || r.Header.Get("Authorization") != "Bearer token" || r.Method != http.MethodGet {
 					t.Errorf("wrong image request: %s %s auth %q", r.Method, r.URL, r.Header.Get("Authorization"))
 				}
 				if failure == "missing" {
@@ -64,7 +64,7 @@ func TestToolImagesRejectForeignAndMalformedReferencesBeforeRequest(t *testing.T
 func TestToolImagesSurviveLiveAndReplayMetadata(t *testing.T) {
 	meta := `{"mime_type":"image/png","width":120,"height":80,"original_bytes":3,"reference":{"url":"/sessions/s/history/42/image-0","field":"image-0","bytes":3}}`
 	live := `{"type":"tool","sequence":1,"data":{"status":"failed","entry_id":"42","images":[` + meta + `],"tool_call_id":"call","progress_call_id":"progress","name":"python","arguments":{"code":"show_image(data)"},"result":"attached image","trace":null,"content_complete":true,"reference":null}}`
-	event, err := decodeChatEvent(json.RawMessage(live))
+	event, _, err := decodeChatEvent(json.RawMessage(live))
 	if err != nil || event.ToolStatus != "failed" || event.EntryID != "42" || len(event.Images) != 1 || event.Images[0].Reference != "/sessions/s/history/42/image-0" {
 		t.Fatalf("live metadata lost: %+v %v", event, err)
 	}
@@ -78,7 +78,7 @@ func TestToolImagesSurviveLiveAndReplayMetadata(t *testing.T) {
 	if err != nil || len(replay) != 1 || len(replay[0].Images) != 1 || replay[0].Images[0] != event.Images[0] {
 		t.Fatalf("replay metadata lost: %+v %v", replay, err)
 	}
-	legacy, err := decodeChatEvent(json.RawMessage(strings.ReplaceAll(strings.ReplaceAll(live, `"entry_id":"42",`, ""), `"images":[`+meta+`],`, "")))
+	legacy, _, err := decodeChatEvent(json.RawMessage(strings.ReplaceAll(strings.ReplaceAll(live, `"entry_id":"42",`, ""), `"images":[`+meta+`],`, "")))
 	if err != nil || len(legacy.Images) != 0 {
 		t.Fatalf("legacy daemon rejected: %v", err)
 	}

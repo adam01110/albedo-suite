@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/terminalui"
 	"cmp"
 	"fmt"
 	"math"
@@ -10,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -23,7 +24,7 @@ const folderChrome = 6
 
 // hostSplit is the index of the first host row when folder rows precede it,
 // or -1 when all rows share one section rule.
-func (m FolderPicker) hostSplit() int {
+func (m *FolderPicker) hostSplit() int {
 	if i := slices.IndexFunc(m.rows, func(r folderRow) bool { return r.hostRow }); i > 0 {
 		return i
 	}
@@ -32,7 +33,7 @@ func (m FolderPicker) hostSplit() int {
 
 // rowLine is the list line a row sits on under its section rule(s), and n is
 // the total lines in the list.
-func (m FolderPicker) rowLine(r, split int) (line, n int) {
+func (m *FolderPicker) rowLine(r, split int) (line, n int) {
 	if split > 0 && r >= split {
 		return r + 2, len(m.rows) + 2
 	}
@@ -44,7 +45,7 @@ func (m FolderPicker) rowLine(r, split int) (line, n int) {
 
 // visibleRows is the range of rows the list window shows, the way
 // scrollWindow cuts it under the section rules.
-func (m FolderPicker) visibleRows() (first, last int) {
+func (m *FolderPicker) visibleRows() (first, last int) {
 	if len(m.rows) == 0 {
 		return 0, 0
 	}
@@ -88,7 +89,8 @@ func (m *FolderPicker) PageWithFooter(render chrome.FooterRenderer) terminalui.P
 	} else {
 		clear(m.sessionHits)
 	}
-	frame := terminalui.Page{ListBounds: &m.listBounds, DetailBounds: &m.detailBounds,
+	frame := terminalui.Page{
+		ListBounds: &m.listBounds, DetailBounds: &m.detailBounds,
 		Title:       chrome.Brand("albedo") + " " + chrome.DefaultStyles.Muted.Render(heading),
 		Meta:        title,
 		Filter:      chrome.PromptLead() + m.input.View(),
@@ -116,7 +118,7 @@ const narrowKeys = 28
 // footer is the keys on the left and the most pressing thing to say on the
 // right: an urgent one whole, for footerLine to place, a quiet one in what
 // the keys leave.
-func (m FolderPicker) footer(render chrome.FooterRenderer, width int) string {
+func (m *FolderPicker) footer(render chrome.FooterRenderer, width int) string {
 	hints := m.hints()
 	keys := " " + chrome.KeyHints(hints...)
 	if m.sessionsError != "" && width-ansi.StringWidth(keys) < narrowKeys {
@@ -133,7 +135,7 @@ func (m FolderPicker) footer(render chrome.FooterRenderer, width int) string {
 // status is the most pressing thing to say in room columns: a move in
 // flight, a refusal, a failed listing, a folder that went missing, or else
 // where the session is.
-func (m FolderPicker) status(room int) (string, bool) {
+func (m *FolderPicker) status(room int) (string, bool) {
 	switch {
 	case m.moving:
 		return chrome.DefaultStyles.Faint.Render("moving…"), true
@@ -157,7 +159,7 @@ func (m FolderPicker) status(room int) (string, bool) {
 
 // hints are the footer's keys for where the cursor is; → shows only when
 // the highlighted folder has sessions to step into.
-func (m FolderPicker) hints() []chrome.Hint {
+func (m *FolderPicker) hints() []chrome.Hint {
 	var hints []chrome.Hint
 	if m.sessionsError != "" {
 		hints = append(hints, m.retryHint())
@@ -187,7 +189,7 @@ func (m FolderPicker) hints() []chrome.Hint {
 }
 
 // retryHint is the way back into a session list that failed to load.
-func (m FolderPicker) retryHint() chrome.Hint {
+func (m *FolderPicker) retryHint() chrome.Hint {
 	if m.sessionsLoading {
 		return chrome.Hint{Key: "ctrl+r", Does: "retrying…"}
 	}
@@ -206,7 +208,7 @@ func tailFit(s string, w int) string {
 }
 
 // list is the section rule over the rows, at exactly width × height.
-func (m FolderPicker) list(width, height int) []string {
+func (m *FolderPicker) list(width, height int) []string {
 	if len(m.rows) == 0 {
 		rule := chrome.SectionRule(m.section, 0, width)
 		if m.waitingForFolders() {
@@ -247,7 +249,7 @@ func (m FolderPicker) list(width, height int) []string {
 	}, selectedAt, width, height)
 }
 
-func (m FolderPicker) waitingForFolders() bool {
+func (m *FolderPicker) waitingForFolders() bool {
 	if len(m.rows) != 0 || m.listed == "" || m.listings[m.listed] != nil {
 		return false
 	}
@@ -256,14 +258,14 @@ func (m FolderPicker) waitingForFolders() bool {
 }
 
 // typedHost is the host a remote listing is typed for, as a row.
-func (m FolderPicker) typedHost() folderRow {
+func (m *FolderPicker) typedHost() folderRow {
 	if host, _, remote := splitHost(m.listed); remote {
 		return folderRow{hostKey: m.canonical(host), hostRow: true}
 	}
 	return folderRow{}
 }
 
-func (m FolderPicker) emptyNote() string {
+func (m *FolderPicker) emptyNote() string {
 	l := m.listings[m.listed]
 	host, _, remote := splitHost(m.listed)
 	switch {
@@ -285,7 +287,7 @@ func (m FolderPicker) emptyNote() string {
 }
 
 // where is the folder a row is in, led by its host when it is remote.
-func (m FolderPicker) where(row folderRow) string {
+func (m *FolderPicker) where(row folderRow) string {
 	if row.hostRow {
 		return ""
 	}
@@ -302,7 +304,7 @@ func (m FolderPicker) where(row folderRow) string {
 // reach is a remote row's host state where its head and age would go:
 // nothing once ready or while warming (the row is faint then), what is
 // wrong otherwise, and the way in when a person must sign in.
-func (m FolderPicker) reach(row folderRow) (note string, style lipgloss.Style, dim bool) {
+func (m *FolderPicker) reach(row folderRow) (note string, style lipgloss.Style, dim bool) {
 	p := m.probe(row.hostKey)
 	switch p.State {
 	case "warming":
@@ -319,7 +321,7 @@ func (m FolderPicker) reach(row folderRow) (note string, style lipgloss.Style, d
 // the matched letters lit, then quiet columns for where, head and age. The
 // head column is tagW wide, none when no row has a head, and where takes
 // what the others leave.
-func (m FolderPicker) row(row folderRow, selected, here bool, width, tagW int, now time.Time) string {
+func (m *FolderPicker) row(row folderRow, selected, here bool, width, tagW int, now time.Time) string {
 	glyph, glyphStyle := chrome.Icon.Item+" ", chrome.DefaultStyles.Faint
 	switch {
 	case selected:
@@ -437,7 +439,7 @@ func repoTag(r *daemon.Repo) string {
 // preview is the highlighted folder in exactly height rows: its path
 // over its languages, the repository as the root of a two-level tree, then
 // the sessions working there.
-func (m FolderPicker) preview(width, height int) []string {
+func (m *FolderPicker) preview(width, height int) []string {
 	row, ok := m.highlighted()
 	if !ok {
 		if row = m.typedHost(); row.hostKey == "" {
@@ -489,13 +491,13 @@ func (m FolderPicker) preview(width, height int) []string {
 
 // stacked is whether the frame draws the pane under the list, below its own
 // divider, so the pane's heading needs no rule of its own.
-func (m FolderPicker) stacked() bool {
+func (m *FolderPicker) stacked() bool {
 	return cmp.Or(m.Width, 80) < paneMinWidth || cmp.Or(m.Height, 24) < paneMinHeight
 }
 
 // hostPane is a host, or a folder on a host not reached yet: how the host
 // answers, then what it runs and where ~ is once it is ready.
-func (m FolderPicker) hostPane(row folderRow, width, height int) []string {
+func (m *FolderPicker) hostPane(row folderRow, width, height int) []string {
 	p := m.probe(row.hostKey)
 	label := m.labelOf(row.hostKey)
 	var body []string
@@ -531,7 +533,7 @@ const sessionHead = 3
 
 // sessionBlock is the sessions working in the previewed folder under their
 // rule, in at most room rows. Stepped into, it follows the cursor.
-func (m FolderPicker) sessionBlock(sessions []daemon.Session, width, room, top int) []string {
+func (m *FolderPicker) sessionBlock(sessions []daemon.Session, width, room, top int) []string {
 	if len(sessions) == 0 || room <= 0 {
 		return nil
 	}
@@ -539,7 +541,7 @@ func (m FolderPicker) sessionBlock(sessions []daemon.Session, width, room, top i
 }
 
 // sessionRows are the sessions in at most room rows, without their rule.
-func (m FolderPicker) sessionRows(sessions []daemon.Session, width, room, top int) []string {
+func (m *FolderPicker) sessionRows(sessions []daemon.Session, width, room, top int) []string {
 	now := time.Now()
 	rows := make([]string, len(sessions))
 	for i, s := range sessions {
@@ -580,11 +582,11 @@ func (m FolderPicker) sessionRows(sessions []daemon.Session, width, room, top in
 	}, start, width, height)
 }
 
-func (m FolderPicker) sessionsIn(p string) []daemon.Session {
+func (m *FolderPicker) sessionsIn(p string) []daemon.Session {
 	return slices.DeleteFunc(slices.Clone(m.sessions), func(s daemon.Session) bool { return s.Workspace != p })
 }
 
-func (m FolderPicker) sessionsFor(row folderRow) []daemon.Session {
+func (m *FolderPicker) sessionsFor(row folderRow) []daemon.Session {
 	if !row.hostRow {
 		return m.sessionsIn(row.path)
 	}
@@ -598,7 +600,7 @@ func (m FolderPicker) sessionsFor(row folderRow) []daemon.Session {
 // paneRule heads the preview like sectionRule heads the list: the folder's
 // breadcrumbs, then a rule split by language share, then the language that
 // leads.
-func (m FolderPicker) paneRule(p string, languages []daemon.LanguageShare, w int) string {
+func (m *FolderPicker) paneRule(p string, languages []daemon.LanguageShare, w int) string {
 	parts := crumbParts(m.homed(p))
 	lead := func() string { return chrome.DefaultStyles.Decor.Render("─ ") + crumbs(parts) + " " }
 	tail := ""
@@ -645,9 +647,8 @@ func repoLine(r *daemon.Repo, now time.Time) string {
 	var parts []string
 	switch {
 	case r.Kind == "jj":
-		head := ""
 		if r.Bookmark != nil {
-			head = chrome.DefaultStyles.Agent.Render(chrome.Icon.Bookmark + " " + r.Bookmark.Name)
+			head := chrome.DefaultStyles.Agent.Render(chrome.Icon.Bookmark + " " + r.Bookmark.Name)
 			if r.Bookmark.Ahead > 0 {
 				head += chrome.DefaultStyles.Faint.Render(fmt.Sprintf("+%d", r.Bookmark.Ahead))
 			}
@@ -747,6 +748,6 @@ func knownLanguageColor(color *string) string {
 	return ""
 }
 
-func (m FolderPicker) Keys(width int, render chrome.FooterRenderer) string {
+func (m *FolderPicker) Keys(width int, render chrome.FooterRenderer) string {
 	return m.footer(render, width)
 }

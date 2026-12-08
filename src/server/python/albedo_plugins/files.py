@@ -15,50 +15,53 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Generator, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
+from dataclasses import dataclass, field
 from io import BufferedReader
 from pathlib import Path
-from typing import NoReturn, cast, override
+from types import ModuleType
+from typing import Any, NoReturn, override
+lazy import difflib  # only a failed edit or missing path asks
 
 import albedo_hook as hook
 import albedo_trace
 from albedo_api import Host, HostError, PythonApi, Text, scoped_host
 from albedo_file_values import Rows, refuse_listing
+from albedo_plugins import run as jobs
 
 
 def _record_edit(path: Path) -> None:
-    # Disabled and remote kernels do not configure local checks.
-    if "albedo_plugins.formatter" in sys.modules:
-        import albedo_formatter
-
-        albedo_formatter.record(path)
-    if "albedo_plugins.linter" in sys.modules:
-        import albedo_linter
-
-        albedo_linter.record(path)
-    plugin = sys.modules.get("albedo_plugins.lsp")
-    if plugin is not None:
-        plugin.record(path)
+    # Disabled and remote kernels do not configure local checks; each plugin
+    # imports its tracker, so a loaded plugin's module is in sys.modules.
+    for plugin, tracker in (
+        ("albedo_plugins.formatter", "albedo_formatter"),
+        ("albedo_plugins.linter", "albedo_linter"),
+        ("albedo_plugins.lsp", "albedo_plugins.lsp"),
+    ):
+        module = sys.modules.get(tracker) if plugin in sys.modules else None
+        if module is not None:
+            module.record(path)
 
 
-async def _none() -> None:
-    return None
+@dataclass
+class _State:
+    host: Host | None = None
 
 
-host: Host
+_STATE = _State()
 
 READ_LIMIT = 16_000
 READ_CHUNK_BYTES = 64 * 1024
 CAT_LIMIT = 4 * 1024 * 1024
 LINE_SEPARATORS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 LINE_BOUNDARIES = re.compile(rf"\r\n|[{re.escape(LINE_SEPARATORS)}]")
+# The view plugin's own supervised searches (`_run`).
+SEARCH_TIMEOUT = 30
 LINE_WIDTH = 160
 CANDIDATES = 4
 LISTED = 10
 CONTEXT = 2
 PREVIEW_LINES = 2
-WITHHELD = 3
 
 
 @dataclass(frozen=True)
@@ -140,16 +143,18 @@ class Search[Result]:
 class _FFF:
     """Daemon-owned RPC worker; no per-kernel transport or search fallback."""
 
-    def __init__(self, host=None):
+    def __init__(self, host: Host | None = None) -> None:
         self.host = host
         self.target = os.environ.get("ALBEDO_REMOTE_TARGET")
-        self.worker_pid = None
+        # Which shared worker answered last, for the backend tests.
+        self.worker_pid: object = None
 
-    async def close(self):
+    async def close(self) -> None:
         # Session cleanup must not stop another session's host worker.
         pass
 
-    async def request(self, payload):
+    # The worker's JSON reply, read field by field by the searches.
+    async def request(self, payload: dict[str, object]) -> dict[str, Any]:  # noqa: AL021
         if self.host is None:
             raise RuntimeError(
                 "FFF daemon RPC unavailable: files plugin is not initialized"
@@ -157,6 +162,10 @@ class _FFF:
         if self.target:
             payload = {**payload, "_fff_target": self.target}
         result = await self.host("files.fff", payload)
+        if not isinstance(result, dict):
+            raise TypeError(
+                f"expected dict from files.fff, got {type(result).__name__}"
+            )
         self.worker_pid = result.pop("workerPid", None)
         return result
 
@@ -168,7 +177,7 @@ GLOB_ERROR = (
 )
 
 
-def _class_regex(part, start):
+def _class_regex(part: str, start: int) -> tuple[int, str]:
     """Translate one [...] class; a leading ']' is a member, as in a shell."""
     j = start + 1
     negate = part[j : j + 1] in ("!", "^")
@@ -207,7 +216,7 @@ def _query_hex(char: str) -> str:
 
 
 def _fff_query(pattern: str) -> str:
-    """Rewrite a pattern so FFF's query parser cannot reinterpret it.
+    r"""Rewrite a pattern so FFF's query parser cannot reinterpret it.
 
     FFF splits terms on whitespace and strips a token-initial backslash
     before `*`, `/` or `!`, so separators and those escaped characters are
@@ -231,12 +240,11 @@ def _fff_query(pattern: str) -> str:
     return "".join(query)
 
 
-def _path_regex(pattern):
+def _path_regex(pattern: str) -> str:
     """Segment-aware root-relative globs; ** crosses directory boundaries."""
     rooted = "/" in pattern
     pattern = pattern.removeprefix("./")
-    if pattern.startswith("/"):
-        pattern = pattern[1:]
+    pattern = pattern.removeprefix("/")
     prefix = "" if rooted else "(?:.*/)?"
     parts = pattern.split("/")
     body = ""
@@ -266,7 +274,9 @@ def _path_regex(pattern):
     return "^" + prefix + body + "$"
 
 
-def _fff_scope(target, glob, hidden, limit):
+def _fff_scope(
+    target: Path, glob: str | Sequence[str] | None, *, hidden: bool, limit: int
+) -> dict[str, object]:
     if hidden:
         raise ValueError(
             "hidden=True is unsupported by FFF 0.11: its index excludes hidden files"
@@ -292,12 +302,33 @@ def _fff_scope(target, glob, hidden, limit):
         "fileGlob": file_glob,
         "filters": [
             {
-                "regex": _path_regex(g[1:] if g.startswith("!") else g),
+                "regex": _path_regex(g.removeprefix("!")),
                 "include": not g.startswith("!"),
             }
             for g in globs
         ],
     }
+
+
+async def _run(command: str | list[str]) -> tuple[int | None, str, bool]:
+    """One supervised search job, awaited to completion, with its bounded output.
+    The plugin's own work, so neither traced as the cell's command nor refused."""
+    argv = ["/bin/sh", "-c", command] if isinstance(command, str) else command
+    job = jobs.start(argv, SEARCH_TIMEOUT, traced=False)
+    try:
+        await job
+        limit = min(jobs.preview_limit, job.capture.retained)
+        return (
+            job.exit_code,
+            str(job.read(offset=0, limit=limit)),
+            job.capture.seen > limit,
+        )
+    except asyncio.CancelledError:
+        await job.stop()
+        raise
+    finally:
+        if job.exit_code is not None or job.timed_out or job.termination is not None:
+            jobs.forget(job)
 
 
 def _readable(path: str | os.PathLike[str]) -> Path:
@@ -365,6 +396,56 @@ class _ReadWindow:
         self.fragments.clear()
 
 
+def _count_line_separators(text: str) -> int:
+    if not any(separator in text for separator in LINE_SEPARATORS):
+        return 0
+    return sum(text.count(separator) for separator in LINE_SEPARATORS) - text.count(
+        "\r\n"
+    )
+
+
+def _scan_chunk(text: str, window: _ReadWindow, end_line: int | None) -> int | None:
+    separator_count = _count_line_separators(text)
+    window_complete = window.stopped_line is not None or (
+        window.last_line is not None and window.number > window.last_line
+    )
+    if not separator_count:
+        window.extend(text, 0, len(text))
+        return None
+    if window_complete or window.number + separator_count < window.start_line:
+        window.number += separator_count
+        if end_line is not None and window.number > end_line:
+            return end_line
+        # Skipped lines need only an unfinished-line flag for EOF.
+        # A requested line begins after a separator resets this state.
+        window.line_chars = int(text[-1] not in LINE_SEPARATORS)
+        return None
+    position = 0
+    for boundary in LINE_BOUNDARIES.finditer(text):
+        window.extend(text, position, boundary.start())
+        window.finish_line()
+        if end_line is not None and window.number > end_line:
+            return end_line
+        position = boundary.end()
+    window.extend(text, position, len(text))
+    return None
+
+
+def _validate_read_args(
+    start_line: int,
+    end_line: int | None,
+    limit: int | None,
+    max_chars: int,
+) -> None:
+    invalid_range = start_line < 1 or (end_line is not None and end_line < start_line)
+    invalid_limit = (limit is not None and limit < 1) or not 0 < max_chars <= 200_000
+    if invalid_range or invalid_limit:
+        raise ValueError(
+            "start_line >= 1, end_line >= start_line, limit >= 1 line, "
+            "0 < max_chars <= 200000"
+        )
+
+
 def _scan_read(
     source: BufferedReader, window: _ReadWindow, end_line: int | None
 ) -> int:
@@ -387,33 +468,9 @@ def _scan_read(
     while True:
         if skip_lf and text.startswith("\n"):
             text = text[1:]
-        separator_count = 0
-        if any(separator in text for separator in LINE_SEPARATORS):
-            separator_count = sum(
-                text.count(separator) for separator in LINE_SEPARATORS
-            )
-            separator_count -= text.count("\r\n")
-        window_complete = window.stopped_line is not None or (
-            window.last_line is not None and window.number > window.last_line
-        )
-        if not separator_count:
-            window.extend(text, 0, len(text))
-        elif window_complete or window.number + separator_count < window.start_line:
-            window.number += separator_count
-            if end_line is not None and window.number > end_line:
-                return end_line
-            # Skipped lines need only an unfinished-line flag for EOF.
-            # A requested line begins after a separator resets this state.
-            window.line_chars = int(text[-1] not in LINE_SEPARATORS)
-        else:
-            position = 0
-            for boundary in LINE_BOUNDARIES.finditer(text):
-                window.extend(text, position, boundary.start())
-                window.finish_line()
-                if end_line is not None and window.number > end_line:
-                    return end_line
-                position = boundary.end()
-            window.extend(text, position, len(text))
+        reached = _scan_chunk(text, window, end_line)
+        if reached is not None:
+            return reached
         skip_lf = text.endswith("\r")
         if at_eof:
             if window.line_chars:
@@ -435,7 +492,7 @@ def _ascii_folded(text: str) -> str:
 
 
 def _python_boundaries(pattern: str) -> str:
-    """FFF's start and end of word escapes, `\\<` and `\\>`, as Python lookarounds."""
+    r"""FFF's start and end of word escapes, `\<` and `\>`, as Python lookarounds."""
     out = []
     index = 0
     while index < len(pattern):
@@ -455,7 +512,7 @@ def _python_boundaries(pattern: str) -> str:
 
 
 def _part_test(
-    pattern: str, literal: bool, case_sensitive: bool | None
+    pattern: str, *, literal: bool, case_sensitive: bool | None
 ) -> Callable[[str], bool] | None:
     """Which read lines of a widened FFF line hold the match.
 
@@ -475,115 +532,136 @@ def _part_test(
     return lambda text: compiled.search(text) is not None
 
 
-def _hits_in_read_numbering(
-    name: str,
-    hits: set[int],
-    context: int,
-    holds: Callable[[str], bool] | None,
-    room: int,
-) -> tuple[list[Match], bool]:
-    """Matches and context for FFF's hit lines, numbered and cut as `read` does.
+@dataclass
+class _Provisional:
+    """The first read line of a widened hit, its context, and the lines after
+    it, kept until the FFF line ends without a read line `holds` accepts."""
 
-    FFF splits on "\n" alone, while `read` splits on every separator, so one
-    FFF line can hold several read lines. A single pass stops after the last
-    hit's context and counts past FFF lines far from any hit without
-    splitting them. A one-line FFF hit is a match as is; a widened one reports
-    the read lines `holds` accepts, or its first read line. Returns the rows
-    and whether `room` cut matches off; OSError propagates."""
-    order = sorted(hits)
-    rows: dict[int, Match] = {}
-    width = LINE_WIDTH * 4
-    before: collections.deque[tuple[int, str]] = collections.deque(maxlen=context)
-    state = {
-        "fff": 1,
-        "read": 1,
-        "first": True,
-        "picked_here": False,
-        "after": 0,
-        "count": 0,
-        "dropped": False,
-    }
-    # First read line of a widened hit, its context, and following lines,
-    # kept until the FFF line ends without a read line `holds` accepts.
-    provisional: list = []
+    number: int
+    text: str
+    preceding: list[tuple[int, str]]
+    following: list[tuple[int, str]] = field(default_factory=list)
 
-    def context_row(number: int, text: str) -> None:
-        rows.setdefault(number, Match(name, number, text[:width], True))
 
-    def report(number: int, text: str, preceding, following=()) -> bool:
-        if state["count"] >= room:
-            state["dropped"] = True
+class _HitScan:
+    """One pass of `_hits_in_read_numbering` over a file; see its docstring."""
+
+    def __init__(
+        self,
+        name: str,
+        hits: set[int],
+        context: int,
+        holds: Callable[[str], bool] | None,
+        room: int,
+    ) -> None:
+        self.name, self.hits, self.context, self.holds, self.room = (
+            name,
+            hits,
+            context,
+            holds,
+            room,
+        )
+        self.order = sorted(hits)
+        self.rows: dict[int, Match] = {}
+        self.width = LINE_WIDTH * 4
+        self.before: collections.deque[tuple[int, str]] = collections.deque(
+            maxlen=context
+        )
+        self.fff = 1
+        self.read = 1
+        self.first = True
+        self.picked_here = False
+        self.after = 0
+        self.count = 0
+        self.dropped = False
+        self.provisional: _Provisional | None = None
+        self.fragment: list[str] = []
+        self.held = 0
+
+    def context_row(self, number: int, text: str) -> None:
+        row = Match(self.name, number, text[: self.width], context=True)
+        self.rows.setdefault(number, row)
+
+    def report(
+        self,
+        number: int,
+        text: str,
+        preceding: Iterable[tuple[int, str]],
+        following: Sequence[tuple[int, str]] = (),
+    ) -> bool:
+        if self.count >= self.room:
+            self.dropped = True
             return False
         for row in preceding:
-            context_row(*row)
-        rows[number] = Match(name, number, text[:width])
+            self.context_row(*row)
+        self.rows[number] = Match(self.name, number, text[: self.width])
         for row in following:
-            context_row(*row)
-        state["count"] += 1
-        state["after"] = max(state["after"], context - len(following))
+            self.context_row(*row)
+        self.count += 1
+        self.after = max(self.after, self.context - len(following))
         return True
 
-    def settle() -> None:
-        if provisional and not state["picked_here"]:
-            number, text, preceding, following = provisional
-            report(number, text, preceding, following)
-        provisional.clear()
+    def settle(self) -> None:
+        held = self.provisional
+        if held is not None and not self.picked_here:
+            self.report(held.number, held.text, held.preceding, held.following)
+        self.provisional = None
 
-    def line(text: str, ends_fff: bool) -> None:
-        number, in_hit = state["read"], state["fff"] in hits
+    def line(self, text: str, *, ends_fff: bool) -> None:
+        number, in_hit = self.read, self.fff in self.hits
         picked = False
         if in_hit and (
-            (state["first"] and ends_fff) or (holds is not None and holds(text))
+            (self.first and ends_fff) or (self.holds is not None and self.holds(text))
         ):
-            picked = report(number, text, before)
-            state["picked_here"] = state["picked_here"] or picked
+            picked = self.report(number, text, self.before)
+            self.picked_here = self.picked_here or picked
             if picked:
-                provisional.clear()
-        elif in_hit and state["first"]:
-            provisional[:] = [number, text, list(before), []]
+                self.provisional = None
+        elif in_hit and self.first:
+            self.provisional = _Provisional(number, text, list(self.before))
         if not picked:
-            if state["after"]:
-                context_row(number, text)
-                state["after"] -= 1
-            if (
-                provisional
-                and provisional[0] != number
-                and len(provisional[3]) < context
-            ):
-                provisional[3].append((number, text))
-        before.append((number, text))
-        state["read"] += 1
-        state["first"] = ends_fff
+            self.trail(number, text)
+        self.before.append((number, text))
+        self.read += 1
+        self.first = ends_fff
         if ends_fff:
             if in_hit:
-                settle()
-            state["picked_here"] = False
-            state["fff"] += 1
+                self.settle()
+            self.picked_here = False
+            self.fff += 1
 
-    def finished() -> bool:
-        return bool(state["dropped"]) or (
-            state["fff"] > order[-1] and not state["after"] and not provisional
+    def trail(self, number: int, text: str) -> None:
+        """A line that is not a match: context after a match, or after a
+        provisional one."""
+        if self.after:
+            self.context_row(number, text)
+            self.after -= 1
+        held = self.provisional
+        if (
+            held is not None
+            and held.number != number
+            and len(held.following) < self.context
+        ):
+            held.following.append((number, text))
+
+    def finished(self) -> bool:
+        return self.dropped or (
+            self.fff > self.order[-1] and not self.after and self.provisional is None
         )
 
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    fragment: list[str] = []
-    held = 0
+    def hold(self, piece: str) -> None:
+        self.fragment.append(piece[: max(0, HELD_CHARS - self.held)])
+        self.held += len(piece)
 
-    def hold(piece: str) -> None:
-        nonlocal held
-        fragment.append(piece[: max(0, HELD_CHARS - held)])
-        held += len(piece)
-
-    def skip(text: str, position: int) -> int:
+    def skip(self, text: str, position: int) -> int:
         """Count past FFF lines that hold no hit context, without splitting them.
 
         Every FFF line holds a read line, so the context of the next hit lies in
         FFF lines from `upcoming - context` on."""
-        nonlocal fragment, held
-        index = bisect.bisect_left(order, state["fff"])
-        if state["after"] or provisional or index == len(order):
+        index = bisect.bisect_left(self.order, self.fff)
+        if self.after or self.provisional is not None or index == len(self.order):
             return position
-        lines = order[index] - context - state["fff"]
+        lines = self.order[index] - self.context - self.fff
         if lines <= 0:
             return position
         end = len(text)
@@ -597,46 +675,71 @@ def _hits_in_read_numbering(
         boundaries -= segment.count("\r\n")
         if boundaries:
             last = max(segment.rfind(sep) for sep in LINE_SEPARATORS)
-            fragment, held = [], 0
-            hold(segment[last + 1 :])
-            state["read"] += boundaries
-            state["fff"] += segment.count("\n")
-            state["first"] = segment[last] == "\n"
-            state["picked_here"] = False
-            before.clear()
+            self.fragment, self.held = [], 0
+            self.hold(segment[last + 1 :])
+            self.read += boundaries
+            self.fff += segment.count("\n")
+            self.first = segment[last] == "\n"
+            self.picked_here = False
+            self.before.clear()
         else:
-            hold(segment)
+            self.hold(segment)
         return end
 
-    carry = ""
-    with open(name, "rb") as source:
-        while not finished():
-            chunk = source.read(READ_CHUNK_BYTES)
-            at_eof = not chunk
-            text = carry + decoder.decode(chunk, final=at_eof)
-            carry = ""
-            if not at_eof and text.endswith("\r"):
-                # A CRLF split across chunks stays one boundary.
-                text, carry = text[:-1], "\r"
-            position = skip(text, 0)
-            while not finished():
-                boundary = LINE_BOUNDARIES.search(text, position)
-                if boundary is None:
-                    hold(text[position:])
+    def lines(self, text: str) -> None:
+        """Feed one decoded chunk's complete lines; the rest is held."""
+        position = self.skip(text, 0)
+        while not self.finished():
+            boundary = LINE_BOUNDARIES.search(text, position)
+            if boundary is None:
+                self.hold(text[position:])
+                return
+            self.hold(text[position : boundary.start()])
+            self.line("".join(self.fragment), ends_fff="\n" in boundary.group())
+            self.fragment, self.held = [], 0
+            position = self.skip(text, boundary.end())
+
+    def scan(self) -> tuple[list[Match], bool]:
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        carry = ""
+        with Path(self.name).open("rb") as source:
+            while not self.finished():
+                chunk = source.read(READ_CHUNK_BYTES)
+                at_eof = not chunk
+                text = carry + decoder.decode(chunk, final=at_eof)
+                carry = ""
+                if not at_eof and text.endswith("\r"):
+                    # A CRLF split across chunks stays one boundary.
+                    text, carry = text[:-1], "\r"
+                self.lines(text)
+                if at_eof:
+                    if self.held:
+                        self.line("".join(self.fragment), ends_fff=True)
+                    self.settle()
                     break
-                hold(text[position : boundary.start()])
-                line("".join(fragment), "\n" in boundary.group())
-                fragment, held = [], 0
-                position = skip(text, boundary.end())
-            if at_eof:
-                if held:
-                    line("".join(fragment), True)
-                settle()
-                break
-    return sorted(rows.values(), key=lambda m: m.line), state["dropped"]
+        return sorted(self.rows.values(), key=lambda m: m.line), self.dropped
 
 
-def _fff_rows(name: str, items: list[dict]) -> list[Match]:
+def _hits_in_read_numbering(
+    name: str,
+    hits: set[int],
+    context: int,
+    holds: Callable[[str], bool] | None,
+    room: int,
+) -> tuple[list[Match], bool]:
+    r"""Matches and context for FFF's hit lines, numbered and cut as `read` does.
+
+    FFF splits on "\n" alone, while `read` splits on every separator, so one
+    FFF line can hold several read lines. A single pass stops after the last
+    hit's context and counts past FFF lines far from any hit without
+    splitting them. A one-line FFF hit is a match as is; a widened one reports
+    the read lines `holds` accepts, or its first read line. Returns the rows
+    and whether `room` cut matches off; OSError propagates."""
+    return _HitScan(name, hits, context, holds, room).scan()
+
+
+# FFF's JSON items, read field by field.
+def _fff_rows(name: str, items: list[dict[str, Any]]) -> list[Match]:  # noqa: AL021
     """FFF's own rows and numbers, for a file that can no longer be read."""
     rows: dict[int, Match] = {}
     width = LINE_WIDTH * 4
@@ -644,18 +747,14 @@ def _fff_rows(name: str, items: list[dict]) -> list[Match]:
         number = item["lineNumber"]
         before = item.get("contextBefore", [])
         for n, text in enumerate(before, number - len(before)):
-            rows.setdefault(n, Match(name, n, text[:width], True))
+            rows.setdefault(n, Match(name, n, text[:width], context=True))
         rows[number] = Match(name, number, item["lineContent"][:width])
         for n, text in enumerate(item.get("contextAfter", []), number + 1):
-            rows.setdefault(n, Match(name, n, text[:width], True))
+            rows.setdefault(n, Match(name, n, text[:width], context=True))
     return list(rows.values())
 
 
-_check_lock = None
-_check_loop = None
-
-
-def _check_image(path: Path):
+def _check_image(path: Path) -> tuple[bytes, tuple[int, ...]]:
     if path.resolve(strict=True) != path:
         raise ValueError(f"check refuses a symlink: {path}")
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -666,7 +765,7 @@ def _check_image(path: Path):
         data = stream.read(16 * 1024 * 1024 + 1)
         after = os.fstat(stream.fileno())
 
-    def identity(info):
+    def identity(info: os.stat_result) -> tuple[int, ...]:
         return (
             info.st_dev,
             info.st_ino,
@@ -683,6 +782,261 @@ def _check_image(path: Path):
     ):
         raise ValueError(f"check file changed while reading: {path}")
     return hashlib.sha256(data).digest(), identity(after)
+
+
+CHECK_LIMIT = 1024
+CHECK_BYTES = 16 * 1024 * 1024
+
+
+@dataclass
+class _CheckGate:
+    """One files.check at a time per event loop."""
+
+    loop: asyncio.AbstractEventLoop | None = None
+    gate: asyncio.Lock | None = None
+
+    def lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self.loop is not loop or self.gate is None:
+            self.loop, self.gate = loop, asyncio.Lock()
+        return self.gate
+
+
+_CHECK_GATE = _CheckGate()
+
+
+def _inactive(status: str, reason: str) -> dict[str, object]:
+    return {"status": status, "reason": reason, "checked": []}
+
+
+def _local_checkers() -> tuple[ModuleType | None, ModuleType | None, ModuleType | None]:
+    """The configured local formatter, LSP and linter modules."""
+    formatter = sys.modules.get("albedo_formatter")
+    if (
+        "albedo_plugins.formatter" not in sys.modules
+        or formatter is None
+        or formatter.workspace() is None
+    ):
+        formatter = None
+    lsp = sys.modules.get("albedo_plugins.lsp")
+    if lsp is not None and lsp.workspace() is None:
+        lsp = None
+    linter = sys.modules.get("albedo_linter")
+    if (
+        "albedo_plugins.linter" not in sys.modules
+        or linter is None
+        or linter.workspace() is None
+    ):
+        linter = None
+    return formatter, lsp, linter
+
+
+def _check_paths(paths: object, root: Path, checkers: list[ModuleType]) -> set[Path]:
+    """The pending paths, or the explicit ones, each an in-workspace regular
+    file without symlinks."""
+    if paths is None:
+        selected = set().union(*(stage.pending_paths() for stage in checkers))
+    else:
+        raw = [paths] if isinstance(paths, (str, Path)) else paths
+        if not isinstance(raw, Sequence) or len(raw) > CHECK_LIMIT:
+            raise ValueError("paths must be a path or sequence of at most 1024 paths")
+        selected = set()
+        for value in raw:
+            if not isinstance(value, (str, Path)):
+                raise TypeError("each check path must be a string or Path")
+            target = Path(value).expanduser()
+            selected.add(Path(os.path.normpath(root / target)))
+    if len(selected) > CHECK_LIMIT:
+        raise ValueError("files.check is limited to 1024 paths")
+    for path in selected:
+        resolved = path.resolve(strict=True)
+        if (
+            resolved != path
+            or not resolved.is_relative_to(root)
+            or not path.is_file()
+            or path.stat().st_size > CHECK_BYTES
+        ):
+            raise ValueError(
+                "check requires an in-workspace regular file <=16MiB "
+                f"without symlinks: {path}"
+            )
+    return selected
+
+
+def _stage_status(stage: dict[str, object], findings: str | None = None) -> str:
+    if not stage["ok"]:
+        return "failed"
+    if findings is not None and stage[findings]:
+        return "findings"
+    return "ok" if stage["checked"] else "unmatched"
+
+
+class _CheckBatch:
+    """One files.check over the configured checkers; `result` is its report."""
+
+    def __init__(
+        self,
+        result: dict[str, Any],  # noqa: AL021 -- the JSON report files.check returns.
+        formatter: ModuleType | None,
+        lsp: ModuleType | None,
+        linter: ModuleType | None,
+    ) -> None:
+        self.result = result
+        self.formatter, self.lsp, self.linter = formatter, lsp, linter
+        self.stages = (
+            ("formatting", formatter),
+            ("diagnostics", lsp),
+            ("linting", linter),
+        )
+        self.checkers = [stage for _, stage in self.stages if stage is not None]
+        self.images: dict[Path, tuple[bytes, tuple[int, ...]]] = {}
+        self.format_versions: dict[Path, int | None] = {}
+        self.diagnostic_versions: dict[Path, int] = {}
+        self.lint_versions: dict[Path, int] = {}
+        self.completed = False
+
+    async def run(self, paths: object) -> None:
+        roots = {stage.workspace() for stage in self.checkers}
+        if len(roots) != 1:
+            raise ValueError("configured checkers use different workspaces")
+        selected = _check_paths(paths, roots.pop(), self.checkers)
+        for name, stage in (
+            ("formatter", self.formatter),
+            ("LSP", self.lsp),
+            ("linter", self.linter),
+        ):
+            if stage is not None and len(set(stage.pending_paths()) | selected) > 1024:
+                raise ValueError(
+                    f"{name} tracking capacity exceeded; "
+                    "check existing pending paths before enrolling more"
+                )
+        self.images = {path: _check_image(path) for path in selected}
+        self.result["paths"] = sorted(map(str, selected))
+        if not selected:
+            self.result.update(ok=True, status="idle")
+            return
+        # Enroll LSP before formatting so failed/unprocessed paths remain pending.
+        if self.lsp is not None:
+            for path in selected:
+                self.lsp.record(path)
+            self.diagnostic_versions = self.lsp.pending_versions()
+        if self.linter is not None:
+            for path in selected:
+                self.linter.record(path)
+            self.lint_versions = self.linter.pending_versions()
+        await self.format(selected)
+        await self.inspect(selected)
+        self.reconcile()
+        self.summarize()
+        self.completed = True
+
+    async def format(self, selected: set[Path]) -> None:
+        if self.formatter is None:
+            return
+        stage = await self.formatter.finish(selected, adopt=True, details=True)
+        for path, (image, generation) in stage.pop("_snapshots", {}).items():
+            self.images[path] = (image.digest, image.identity)
+            self.format_versions[path] = generation
+        stage["status"] = _stage_status(stage)
+        self.result["formatting"] = stage
+
+    async def inspect(self, selected: set[Path]) -> None:
+        """Diagnostics and linting, which both only read the published snapshot."""
+        result = self.result
+        if not result["formatting"].get("ok", True):
+            skipped = "formatting failed; {} were not run"
+            if self.lsp is not None:
+                result["diagnostics"] = _inactive(
+                    "skipped", skipped.format("diagnostics")
+                )
+            if self.linter is not None:
+                result["linting"] = _inactive("skipped", skipped.format("linters"))
+            return
+        readers = [
+            (name, stage, enrolled, findings)
+            for name, stage, enrolled, findings in (
+                ("diagnostics", self.lsp, self.diagnostic_versions, "feedback"),
+                ("linting", self.linter, self.lint_versions, "findings"),
+            )
+            if stage is not None
+        ]
+        finished = await asyncio.gather(
+            *(stage.finish(selected, details=True) for _, stage, _, _ in readers)
+        )
+        for (name, _, enrolled, findings), stage in zip(readers, finished, strict=True):
+            for path, generation in stage.pop("_versions", {}).items():
+                if enrolled.get(path) != generation:
+                    result["conflicts"].append(str(path))
+            stage["status"] = _stage_status(stage, findings)
+            result[name] = stage
+
+    def stable(self, path: Path, expected: tuple[bytes, tuple[int, ...]]) -> bool:
+        """Whether `path` is still the snapshot every checker saw."""
+        try:
+            if _check_image(path) != expected:
+                return False
+        except OSError, ValueError:
+            return False
+        if path in self.format_versions:
+            assert self.formatter is not None
+            if self.formatter.version(path) != self.format_versions[path]:
+                return False
+        for stage, versions in (
+            (self.lsp, self.diagnostic_versions),
+            (self.linter, self.lint_versions),
+        ):
+            pending = {} if stage is None else stage.pending_versions()
+            if path in pending and pending[path] != versions.get(path):
+                return False
+        return True
+
+    def reconcile(self) -> None:
+        conflicts = self.result["conflicts"]
+        for path, expected in self.images.items():
+            if not self.stable(path, expected) or str(path) in conflicts:
+                if str(path) not in conflicts:
+                    conflicts.append(str(path))
+                _record_edit(path)
+
+    def summarize(self) -> None:
+        result = self.result
+        ok = (
+            result["formatting"].get("ok", True)
+            and result["diagnostics"].get("ok", True)
+            and result["linting"].get("ok", True)
+            and not result["conflicts"]
+        )
+        findings = bool(result["diagnostics"].get("feedback")) or bool(
+            result["linting"].get("findings")
+        )
+        checked = any(
+            result[key].get("checked")
+            for key in ("formatting", "diagnostics", "linting")
+        )
+        if not ok:
+            status = "failed"
+        elif findings:
+            status = "findings"
+        else:
+            status = "ok" if checked else "unmatched"
+        result.update(
+            ok=ok if checked or not ok else None,
+            clean=ok and not findings if checked else None,
+            status=status,
+        )
+
+    def close(self) -> None:
+        if not self.completed:
+            for path in self.images:
+                _record_edit(path)
+        if self.formatter is not None:
+            for path in self.images:
+                self.formatter.settle(path)
+        self.result["pending"] = {
+            name: list(map(str, stage.pending_paths()))
+            for name, stage in self.stages
+            if stage is not None
+        }
 
 
 class Files:
@@ -708,20 +1062,29 @@ class Files:
             raise ValueError("index must be a nonnegative integer")
         if entry is not None and (type(entry) is not int or entry < 1):
             raise ValueError("entry must be a positive transcript position")
+        host_call = _STATE.host
+        if host_call is None:
+            raise RuntimeError("files plugin not initialized")
         before = 0
         while True:
-            result = cast(
-                "dict[str, str | int]",
-                await host(
-                    "files.image", {"entry": entry, "index": index, "before": before}
-                ),
+            result = await host_call(
+                "files.image", {"entry": entry, "index": index, "before": before}
             )
+            if not isinstance(result, dict):
+                raise TypeError(
+                    f"expected dict from files.image, got {type(result).__name__}"
+                )
             data = result.get("data")
             if isinstance(data, str):
                 return base64.b64decode(data, validate=True)
-            before = cast("int", result["before"])
+            next_before = result["before"]
+            if not isinstance(next_before, int):
+                raise TypeError("files.image before must be int")
+            before = next_before
 
-    async def check(self, paths=None) -> dict:
+    async def check(
+        self, paths: str | Path | Sequence[str | Path] | None = None
+    ) -> dict[str, object]:
         """Check current pending files, or enroll/select explicit local paths.
 
         Formatting precedes LSP diagnostics and linting in one call. Current
@@ -729,256 +1092,36 @@ class Files:
         conflicts, not silently overwritten.
         This is explicit verification, never a final-response veto.
         """
-
-        def inactive(status, reason):
-            return {"status": status, "reason": reason, "checked": []}
-
-        result: dict = {
+        # The JSON report files.check returns.
+        result: dict[str, Any] = {  # noqa: AL021
             "ok": None,
             "clean": None,
             "status": "disabled",
             "paths": [],
-            "formatting": inactive("disabled", "formatter is not configured"),
-            "diagnostics": inactive("disabled", "LSP is not configured"),
-            "linting": inactive("disabled", "linter is not configured"),
+            "formatting": _inactive("disabled", "formatter is not configured"),
+            "diagnostics": _inactive("disabled", "LSP is not configured"),
+            "linting": _inactive("disabled", "linter is not configured"),
             "pending": {},
             "conflicts": [],
         }
         if os.environ.get("ALBEDO_REMOTE_TARGET"):
             result.update(status="unsupported", error="files.check is local-only")
             return result
-        global _check_lock, _check_loop
-        loop = asyncio.get_running_loop()
-        if _check_loop is not loop:
-            _check_loop, _check_lock = loop, asyncio.Lock()
-        assert _check_lock is not None
-        async with _check_lock:
-            formatter = sys.modules.get("albedo_formatter")
-            if (
-                "albedo_plugins.formatter" not in sys.modules
-                or formatter is None
-                or formatter.workspace() is None
-            ):
-                formatter = None
-            lsp = sys.modules.get("albedo_plugins.lsp")
-            if lsp is not None and lsp.workspace() is None:
-                lsp = None
-            linter = sys.modules.get("albedo_linter")
-            if (
-                "albedo_plugins.linter" not in sys.modules
-                or linter is None
-                or linter.workspace() is None
-            ):
-                linter = None
-            stages = (
-                ("formatting", formatter),
-                ("diagnostics", lsp),
-                ("linting", linter),
-            )
-            checkers = [stage for _, stage in stages if stage is not None]
-            if not checkers:
+        async with _CHECK_GATE.lock():
+            batch = _CheckBatch(result, *_local_checkers())
+            if not batch.checkers:
                 return result
-            roots = {stage.workspace() for stage in checkers}
-            batch_images = {}
-            format_versions = {}
-            diagnostic_versions = {}
-            lint_versions = {}
-            completed = False
-            for name, stage in stages:
+            for name, stage in batch.stages:
                 if stage is not None:
-                    result[name] = inactive("idle", "no selected pending files")
+                    result[name] = _inactive("idle", "no selected pending files")
             try:
-                if len(roots) != 1:
-                    raise ValueError("configured checkers use different workspaces")
-                root = roots.pop()
-                if paths is None:
-                    selected = set().union(
-                        *(stage.pending_paths() for stage in checkers)
-                    )
-                else:
-                    raw = [paths] if isinstance(paths, (str, Path)) else paths
-                    if not isinstance(raw, Sequence) or len(raw) > 1024:
-                        raise ValueError(
-                            "paths must be a path or sequence of at most 1024 paths"
-                        )
-                    selected = set()
-                    for value in raw:
-                        if not isinstance(value, (str, Path)):
-                            raise ValueError("each check path must be a string or Path")
-                        target = Path(value).expanduser()
-                        selected.add(
-                            Path(
-                                os.path.abspath(
-                                    target if target.is_absolute() else root / target
-                                )
-                            )
-                        )
-                if len(selected) > 1024:
-                    raise ValueError("files.check is limited to 1024 paths")
-                for path in selected:
-                    resolved = path.resolve(strict=True)
-                    if (
-                        resolved != path
-                        or not resolved.is_relative_to(root)
-                        or not path.is_file()
-                        or path.stat().st_size > 16 * 1024 * 1024
-                    ):
-                        raise ValueError(
-                            f"check requires an in-workspace regular file <=16MiB without symlinks: {path}"
-                        )
-                if (
-                    formatter is not None
-                    and len(set(formatter.pending_paths()) | selected) > 1024
-                ):
-                    raise ValueError(
-                        "formatter tracking capacity exceeded; check existing pending paths before enrolling more"
-                    )
-                if lsp is not None and len(set(lsp.pending_paths()) | selected) > 1024:
-                    raise ValueError(
-                        "LSP tracking capacity exceeded; check existing pending paths before enrolling more"
-                    )
-                if (
-                    linter is not None
-                    and len(set(linter.pending_paths()) | selected) > 1024
-                ):
-                    raise ValueError(
-                        "linter tracking capacity exceeded; check existing pending paths before enrolling more"
-                    )
-                batch_images = {path: _check_image(path) for path in selected}
-                result["paths"] = sorted(map(str, selected))
-                if not selected:
-                    result.update(ok=True, status="idle")
-                    return result
-                # Enroll LSP before formatting so failed/unprocessed paths remain pending.
-                if lsp is not None:
-                    for path in selected:
-                        lsp.record(path)
-                    diagnostic_versions = lsp.pending_versions()
-                if linter is not None:
-                    for path in selected:
-                        linter.record(path)
-                    lint_versions = linter.pending_versions()
-                if formatter is not None:
-                    stage = await formatter.finish(selected, adopt=True, details=True)
-                    snapshots = stage.pop("_snapshots", {})
-                    for path, (image, generation) in snapshots.items():
-                        batch_images[path] = (image.digest, image.identity)
-                        format_versions[path] = generation
-                    stage["status"] = (
-                        "failed"
-                        if not stage["ok"]
-                        else "ok"
-                        if stage["checked"]
-                        else "unmatched"
-                    )
-                    result["formatting"] = stage
-                format_ok = result["formatting"].get("ok", True)
-                skipped = "formatting failed; {} were not run"
-                # Diagnostics and linting both only read the published snapshot.
-                if not format_ok:
-                    if lsp is not None:
-                        result["diagnostics"] = inactive(
-                            "skipped", skipped.format("diagnostics")
-                        )
-                    if linter is not None:
-                        result["linting"] = inactive(
-                            "skipped", skipped.format("linters")
-                        )
-                else:
-                    finished = await asyncio.gather(
-                        lsp.finish(selected, details=True)
-                        if lsp is not None
-                        else _none(),
-                        linter.finish(selected, details=True)
-                        if linter is not None
-                        else _none(),
-                    )
-                    for name, stage, enrolled, has_findings in (
-                        ("diagnostics", finished[0], diagnostic_versions, "feedback"),
-                        ("linting", finished[1], lint_versions, "findings"),
-                    ):
-                        if stage is None:
-                            continue
-                        for path, generation in stage.pop("_versions", {}).items():
-                            if enrolled.get(path) != generation:
-                                result["conflicts"].append(str(path))
-                        stage["status"] = (
-                            "failed"
-                            if not stage["ok"]
-                            else "findings"
-                            if stage[has_findings]
-                            else "ok"
-                            if stage["checked"]
-                            else "unmatched"
-                        )
-                        result[name] = stage
-                for path, expected in batch_images.items():
-                    try:
-                        stable = _check_image(path) == expected
-                    except OSError, ValueError:
-                        stable = False
-                    if path in format_versions:
-                        assert formatter is not None
-                        stable = (
-                            stable
-                            and formatter._versions.get(path) == format_versions[path]
-                        )
-                    if lsp is not None and path in lsp.pending_versions():
-                        stable = stable and lsp.pending_versions()[
-                            path
-                        ] == diagnostic_versions.get(path)
-                    if linter is not None and path in linter.pending_versions():
-                        stable = stable and linter.pending_versions()[
-                            path
-                        ] == lint_versions.get(path)
-                    if not stable or str(path) in result["conflicts"]:
-                        if str(path) not in result["conflicts"]:
-                            result["conflicts"].append(str(path))
-                        _record_edit(path)
-                diagnostics_ok = result["diagnostics"].get("ok", True)
-                linting_ok = result["linting"].get("ok", True)
-                ok = (
-                    format_ok
-                    and diagnostics_ok
-                    and linting_ok
-                    and not result["conflicts"]
-                )
-                findings = bool(result["diagnostics"].get("feedback")) or bool(
-                    result["linting"].get("findings")
-                )
-                checked = any(
-                    result[key].get("checked")
-                    for key in ("formatting", "diagnostics", "linting")
-                )
-                result.update(
-                    ok=ok if checked or not ok else None,
-                    clean=ok and not findings if checked else None,
-                    status="failed"
-                    if not ok
-                    else "findings"
-                    if findings
-                    else "ok"
-                    if checked
-                    else "unmatched",
-                )
-                completed = True
-            except (OSError, ValueError, RuntimeError) as error:
+                await batch.run(paths)
+            except (OSError, ValueError, RuntimeError, TypeError) as error:
                 result.update(
                     ok=False, clean=False, status="failed", error=str(error)[:16384]
                 )
             finally:
-                if not completed:
-                    for path in batch_images:
-                        _record_edit(path)
-                if formatter is not None:
-                    for path in batch_images:
-                        if path not in formatter._pending:
-                            formatter._versions.pop(path, None)
-                result["pending"] = {
-                    name: list(map(str, stage.pending_paths()))
-                    for name, stage in stages
-                    if stage is not None
-                }
+                batch.close()
             return result
 
     def read(
@@ -1001,16 +1144,7 @@ class Files:
         takes. `$ALBEDO_HOME/creds.json` is refused: `commands.accounts()`
         lists its accounts without secrets.
         """
-        if (
-            start_line < 1
-            or (end_line is not None and end_line < start_line)
-            or (limit is not None and limit < 1)
-            or not 0 < max_chars <= 200_000
-        ):
-            raise ValueError(
-                "start_line >= 1, end_line >= start_line, limit >= 1 line, "
-                "0 < max_chars <= 200000"
-            )
+        _validate_read_args(start_line, end_line, limit, max_chars)
         target = _readable(path)
         last = end_line
         if limit is not None:
@@ -1023,17 +1157,17 @@ class Files:
             return Text(f"[{path} has {total} lines; nothing at line {start_line}]")
         requested = total if end_line is None else min(end_line, total)
         last = requested if last is None else min(last, requested)
-        body, used = window.lines, 0
+        body: list[str] = []
+        used = 0
         number = window.stopped_line
         row_chars = window.stopped_row_chars
-        for current, text in enumerate(body, start_line):
+        for current, text in enumerate(window.lines, start_line):
             row = f"{current:>6} | {text}"
             if used + len(row) + 1 > max_chars:
                 number, row_chars = current, len(row)
-                del body[current - start_line :]
                 break
             used += len(row) + 1
-            body[current - start_line] = row
+            body.append(row)
         if number is not None:
             if not body:
                 retry = (
@@ -1156,7 +1290,8 @@ class Files:
     ) -> Rows:
         if ignored:
             raise ValueError(
-                "ignored=True is unsupported by FFF 0.11: its index excludes ignored files"
+                "ignored=True is unsupported by FFF 0.11: "
+                "its index excludes ignored files"
             )
         if "\n" in pattern or "\r" in pattern:
             raise ValueError("FFF line search does not support multiline patterns")
@@ -1184,7 +1319,7 @@ class Files:
         for target in targets:
             result = await _fff.request(
                 {
-                    **_fff_scope(target, glob, hidden, max_results),
+                    **_fff_scope(target, glob, hidden=hidden, limit=max_results),
                     "op": "find",
                     "query": query,
                     "context": context,
@@ -1195,7 +1330,7 @@ class Files:
             for item in result["items"]:
                 if len(found) < max_results:
                     found.append((target, item))
-        found_by_file: dict[str, list[dict]] = {}
+        found_by_file: dict[str, list[dict[str, Any]]] = {}  # noqa: AL021
         for target, item in found:
             name = str(
                 target if target.is_file() else target / item["relativePath"]
@@ -1205,7 +1340,7 @@ class Files:
         lines: list[Match] = []
         matched = 0
         dropped = False
-        holds = _part_test(pattern, literal, case_sensitive)
+        holds = _part_test(pattern, literal=literal, case_sensitive=case_sensitive)
         for name, items in found_by_file.items():
             try:
                 rows, cut = _hits_in_read_numbering(
@@ -1265,9 +1400,20 @@ class Files:
         hidden: bool,
     ) -> Rows:
         mode = "fuzzy" if pattern and not any(c in pattern for c in "*?[") else "paths"
-        return await self._names(mode, pattern, path, glob, max_results, hidden)
+        return await self._names(
+            mode, pattern, path, glob=glob, max_results=max_results, hidden=hidden
+        )
 
-    async def _names(self, op, pattern, path, glob, max_results, hidden):
+    async def _names(
+        self,
+        op: str,
+        pattern: str | None,
+        path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+        *,
+        glob: str | Sequence[str] | None,
+        max_results: int,
+        hidden: bool,
+    ) -> Rows:
         targets = _targets(path)
         _require_roots(targets)
         rows = []
@@ -1284,7 +1430,7 @@ class Files:
                 )
             result = await _fff.request(
                 {
-                    **_fff_scope(target, glob, hidden, max_results),
+                    **_fff_scope(target, glob, hidden=hidden, limit=max_results),
                     "op": op,
                     "query": pattern or "",
                     "name": name,
@@ -1300,7 +1446,7 @@ class Files:
             )
         return Rows(rows[:max_results], truncated=total > max_results)
 
-    async def close(self):
+    async def close(self) -> None:
         """Release session access without stopping the daemon-owned shared worker."""
         await _fff.close()
 
@@ -1412,14 +1558,14 @@ def _replace_one(
             )
             + (f"\n{closest}" if closest else "")
         )
-    chosen = _choose(content, old_str, found, line_hint, path)
+    chosen = _choose(content, found, line_hint, path)
     return content[: chosen.index] + new_str + content[chosen.index + len(old_str) :]
 
 
 def _secret(path: str | Path) -> bool:
     """Whether a path is the daemon's secret store, however it is spelled."""
-    home = os.environ.get("ALBEDO_HOME") or os.path.expanduser("~/.albedo")
-    return Path(path).expanduser().resolve() == (Path(home) / "creds.json").resolve()
+    home = Path(os.environ.get("ALBEDO_HOME") or "~/.albedo").expanduser()
+    return Path(path).expanduser().resolve() == (home / "creds.json").resolve()
 
 
 def _refuse_secrets(targets: list[Path]) -> None:
@@ -1529,7 +1675,7 @@ def _replace(
                 f"file changed while editing {target}; "
                 "refusing to overwrite concurrent changes"
             )
-        os.replace(temporary, target)
+        Path(temporary).replace(target)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1565,7 +1711,6 @@ def _occurrences(content: str, needle: str) -> list[_Occurrence]:
 
 def _choose(
     content: str,
-    old_str: str,
     found: list[_Occurrence],
     line_hint: int | None,
     path: str | os.PathLike[str],
@@ -1625,13 +1770,12 @@ def _candidates(content: str, found: list[_Occurrence]) -> str:
 
 
 def _words(text: str) -> str:
-    """text with every run of whitespace as one space, to see a whitespace-only miss."""
+    """Return `text` with whitespace runs collapsed to one space, to detect a
+    whitespace-only miss."""
     return " ".join(text.split())
 
 
 def _closest(content: str, needle: str) -> str:
-    import difflib  # only a failed edit asks
-
     lines, needle_lines = content.splitlines(), needle.splitlines()
     head = next((line.strip() for line in needle_lines if line.strip()), "")
     if not lines or not head:
@@ -1682,8 +1826,6 @@ def _missing(target: Path, original: str | os.PathLike[str]) -> str:
     parent = target.parent
     if not parent.is_dir():
         return message
-    import difflib  # only a missing path asks
-
     close = difflib.get_close_matches(
         target.name, [entry.name for entry in parent.iterdir()], n=3, cutoff=0.35
     )
@@ -1699,8 +1841,8 @@ class FilesError(HostError):
 
 
 def setup(api: PythonApi) -> dict[str, object]:
-    global host, _fff
-    host = scoped_host(api.host, FilesError)
-    _fff = _FFF(api.host)
+    _STATE.host = scoped_host(api.host, FilesError)
+    _fff.host = api.host
+    _fff.target = os.environ.get("ALBEDO_REMOTE_TARGET")
     api.on_shutdown(_fff.close)
     return {"files": Files(), "FilesError": FilesError}

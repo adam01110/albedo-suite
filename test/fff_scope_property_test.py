@@ -533,7 +533,7 @@ class ScopeRequestTests(unittest.TestCase):
         self.temp.cleanup()
 
     def scope(self, glob):
-        return module._fff_scope(self.root, glob, False, 10)
+        return module._fff_scope(self.root, glob, hidden=False, limit=10)
 
     def test_only_a_wildcard_free_single_glob_becomes_native(self):
         self.assertEqual(self.scope("src/main.txt")["nativeGlob"], "src/main.txt")
@@ -568,11 +568,11 @@ class ScopeRequestTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "braces and escapes"):
                     self.scope(glob)["filters"]
         with self.assertRaisesRegex(ValueError, "hidden=True"):
-            module._fff_scope(self.root, None, True, 10)
+            module._fff_scope(self.root, None, hidden=True, limit=10)
         for limit in (0, 10001):
             with self.subTest(limit=limit):
                 with self.assertRaisesRegex(ValueError, "max_results"):
-                    module._fff_scope(self.root, None, False, limit)
+                    module._fff_scope(self.root, None, hidden=False, limit=limit)
 
 
 def tearDownModule():

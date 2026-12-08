@@ -1,14 +1,15 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/terminalui"
 	"cmp"
 	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -58,11 +59,11 @@ func formatTokens(val int) string {
 	}
 }
 
-func (m ChatModel) chatWidth() int { return max(1, m.Width) }
+func (m *ChatModel) chatWidth() int { return max(1, m.Width) }
 
 // sidebarWidth is 0 without glances or room for them. The transcript keeps at
 // least 72 columns beside a sidebar of 28 to 32.
-func (m ChatModel) sidebarWidth() int {
+func (m *ChatModel) sidebarWidth() int {
 	room := m.chatWidth() - 72 - 2
 	if room < 28 || len(m.activeGlances()) == 0 {
 		return 0
@@ -73,7 +74,7 @@ func (m ChatModel) sidebarWidth() int {
 // drawnSidebar is the sidebar the frame draws: only one the last layout made
 // room for, so glances that appear between layouts (the suite's activity
 // glance follows history) never widen a row past the terminal.
-func (m ChatModel) drawnSidebar() int {
+func (m *ChatModel) drawnSidebar() int {
 	if m.layoutSidebar <= 0 {
 		return 0
 	}
@@ -110,7 +111,7 @@ func pythonSourceLine(preview *daemon.ToolCodePreview) string {
 
 // renderProgress holds the last tool action in one row; a call still being
 // generated also shows the newest end of its code.
-func (m ChatModel) renderProgress() string {
+func (m *ChatModel) renderProgress() string {
 	width := max(1, m.Renderer.BodyWidth-m.Renderer.railWidth())
 	row := oneLine(m.toolLabel())
 	if progress := m.latestProgress(); progress != nil && progress.Phase == "generating" {
@@ -130,13 +131,13 @@ func (m ChatModel) renderProgress() string {
 }
 
 // renderThought follows the newest line while the thought streams.
-func (m ChatModel) renderThought() string {
+func (m *ChatModel) renderThought() string {
 	header := cmp.Or(thinkingLine(m.transcript.activeText), "thinking")
 	width := max(1, m.Renderer.BodyWidth-m.Renderer.railWidth())
 	return markChrome + chrome.DefaultStyles.Faint.Render(ansi.Truncate(header+"…", width, "…"))
 }
 
-func (m ChatModel) statusLine() string {
+func (m *ChatModel) statusLine() string {
 	if m.moveStatus != "" {
 		return m.moveStatus
 	}
@@ -175,32 +176,12 @@ func (m ChatModel) statusLine() string {
 		return "running"
 	}
 	if m.Status.Running && !m.Status.Idle {
-		if m.transcript.activeKind == StreamKindText {
-			return "responding"
-		}
-		if m.Status.Phase != nil {
-			switch *m.Status.Phase {
-			case daemon.PhaseTool:
-				return "running tool"
-			case daemon.PhaseCompacting:
-				return "compacting context"
-			case daemon.PhasePreparing:
-				return "preparing"
-			}
-		}
-		return "thinking"
+		return m.runningStatusLine()
 	}
 	if m.connecting() {
 		return "connecting…"
 	}
-	if count := m.backgroundJobCount(); count > 0 {
-		label := "1 background job running"
-		if count > 1 {
-			label = fmt.Sprintf("%d background jobs running", count)
-		}
-		if commands := m.agedJobCommands(); len(commands) > 0 {
-			label += ": " + strings.Join(commands, ", ")
-		}
+	if label := m.backgroundJobsStatusLine(); label != "" {
 		return label
 	}
 	if m.Flags.Tools {
@@ -209,12 +190,45 @@ func (m ChatModel) statusLine() string {
 	return ""
 }
 
+func (m *ChatModel) runningStatusLine() string {
+	if m.transcript.activeKind == StreamKindText {
+		return "responding"
+	}
+	if m.Status.Phase != nil {
+		switch *m.Status.Phase {
+		case daemon.PhaseTool:
+			return "running tool"
+		case daemon.PhaseCompacting:
+			return "compacting context"
+		case daemon.PhasePreparing:
+			return "preparing"
+		case daemon.PhaseResting, daemon.PhaseInterrupted, daemon.PhaseReasoning, daemon.PhaseModel, daemon.PhaseIdle:
+		}
+	}
+	return "thinking"
+}
+
+func (m *ChatModel) backgroundJobsStatusLine() string {
+	count := m.backgroundJobCount()
+	if count <= 0 {
+		return ""
+	}
+	label := "1 background job running"
+	if count > 1 {
+		label = fmt.Sprintf("%d background jobs running", count)
+	}
+	if commands := m.agedJobCommands(); len(commands) > 0 {
+		label += ": " + strings.Join(commands, ", ")
+	}
+	return label
+}
+
 // Phase is optional display metadata, not evidence of an unanswered status.
-func (m ChatModel) connecting() bool {
+func (m *ChatModel) connecting() bool {
 	return m.Status.Phase == nil && !m.Status.Running && !m.Status.Idle
 }
 
-func (m ChatModel) compactionStatusLine() string {
+func (m *ChatModel) compactionStatusLine() string {
 	progress := m.Status.Compaction
 	if progress == nil {
 		return "compacting context"
@@ -260,7 +274,7 @@ func (m ChatModel) compactionStatusLine() string {
 }
 
 // phaseMood is the face class for the phase statusLine names.
-func (m ChatModel) phaseMood() mood {
+func (m *ChatModel) phaseMood() mood {
 	switch {
 	case m.Stopping:
 		return moodStopping
@@ -280,6 +294,7 @@ func (m ChatModel) phaseMood() mood {
 			return moodCompacting
 		case daemon.PhasePreparing:
 			return moodPreparing
+		case daemon.PhaseResting, daemon.PhaseInterrupted, daemon.PhaseReasoning, daemon.PhaseModel, daemon.PhaseIdle:
 		}
 	}
 	return moodThinking
@@ -289,7 +304,7 @@ func (m ChatModel) phaseMood() mood {
 // short, shedding the least useful parts first: the middle of the path, the
 // brand, the glance counts from the last, then the path down to its name,
 // which alone may squeeze the rule to one cell.
-func (m ChatModel) header(width int) string {
+func (m *ChatModel) header(width int) string {
 	host, workspace := daemon.SplitLocation(cmp.Or(m.Workspace, "chat"))
 	// a remote workspace's host stays whole in every layout
 	lead := ""
@@ -354,7 +369,7 @@ func (m ChatModel) header(width int) string {
 // hostSegment is the header's host in its own color once the kernel there is
 // attached: faint while it boots, reattaches or is busy since a restart, the
 // error color once lost.
-func (m ChatModel) hostSegment(host string) string {
+func (m *ChatModel) hostSegment(host string) string {
 	switch m.Status.KernelLink {
 	case "booting", "reattaching", "busy":
 		return chrome.DefaultStyles.Faint.Render(chrome.Icon.HostConnecting + " " + host)
@@ -365,7 +380,7 @@ func (m ChatModel) hostSegment(host string) string {
 }
 
 // reaching is the remote host a booting or reattaching kernel is on.
-func (m ChatModel) reaching() string {
+func (m *ChatModel) reaching() string {
 	host, _ := daemon.SplitLocation(m.Workspace)
 	if link := m.Status.KernelLink; host == "" || link != "booting" && link != "reattaching" {
 		return ""
@@ -378,6 +393,7 @@ func (m ChatModel) reaching() string {
 // reused, and a frame nothing changed in returns the string the last one
 // returned, so Bubble Tea's own comparison can skip parsing and painting it.
 func (m *ChatModel) View() string { return m.ViewWithFooter(chrome.FooterLine) }
+
 func (m *ChatModel) ViewWithFooter(render chrome.FooterRenderer) string {
 	if m.frame == nil {
 		m.frame = &frameCache{}
@@ -418,11 +434,12 @@ func (m *ChatModel) ViewWithFooter(render chrome.FooterRenderer) string {
 		statusStyle = chrome.DefaultStyles.Error
 	}
 	page.Status = statusStyle.Render(status)
-	if len(m.effortOptions) > 0 {
+	switch {
+	case len(m.effortOptions) > 0:
 		page.Input = []string{"", chrome.DefaultStyles.Bold.Render(ansi.Truncate("reasoning · "+reasoningValue(m.selectedEffort(), m.effortDefault, m.effortProfile), width, "")), chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorDescription(), width, "…")), m.effortSelectorView(), chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorHint(), width, ""))}
-	} else if m.questions.focused() {
+	case m.questions.focused():
 		page.Input = m.questions.dockRows(width, m.Height)
-	} else {
+	default:
 		page.Accessories = append(page.Accessories, m.chipStrip(width)...)
 		page.Accessories = append(page.Accessories, m.questions.stowedRows(width)...)
 		page.Accessories = append(page.Accessories, m.direnvRows(width)...)
@@ -447,7 +464,7 @@ func (m *ChatModel) ViewWithFooter(render chrome.FooterRenderer) string {
 // noticeRows are the notices wrapped to the width, never cut: a notice may
 // hold a command to paste, such as /link add with a path. A blank row follows
 // them. The layout counts these rows (noticeChromeRows).
-func (m ChatModel) noticeRows(width int) []string {
+func (m *ChatModel) noticeRows(width int) []string {
 	width = max(1, width)
 	var rows []string
 	wrap := func(text string) []string {
@@ -471,7 +488,7 @@ func (m ChatModel) noticeRows(width int) []string {
 	return append(rows, "")
 }
 
-func (m ChatModel) noticeChromeRows() int {
+func (m *ChatModel) noticeChromeRows() int {
 	return len(m.noticeRows(m.chatWidth()))
 }
 
@@ -532,7 +549,7 @@ func (k sidebarKey) same(glances []sidebarGlance, width, height int) bool {
 func glanceKey(glances []sidebarGlance) []sidebarGlance {
 	key := make([]sidebarGlance, len(glances))
 	for i, g := range glances {
-		key[i] = sidebarGlance{PageGlance: PageGlance{Title: g.Title, Rows: make([]PageRow, len(g.Rows))}, total: g.total}
+		key[i] = sidebarGlance{Title: g.Title, Rows: make([]PageRow, len(g.Rows)), total: g.total}
 		for j, row := range g.Rows {
 			key[i].Rows[j] = PageRow{ID: row.ID, Text: row.Text, Tone: row.Tone}
 		}
@@ -609,7 +626,7 @@ func samePageRows(a, b []PageRow) bool {
 // sidebar is the glance column, rendered again only when what it draws from
 // changed: a status poll replaces the glances wholesale, and a frame that only
 // moved a row must not re-render the column.
-func (c *frameCache) glances(m ChatModel) sidebarBlock {
+func (c *frameCache) glances(m *ChatModel) sidebarBlock {
 	width, height := m.sidebarWidth(), m.Viewport.Height()
 	glances := m.activeGlances()
 	if c.sidebarReady && c.sidebarKey.same(glances, width, height) {
@@ -627,7 +644,7 @@ func (c *frameCache) glances(m ChatModel) sidebarBlock {
 
 // sidebarColumn is the glance column as the frame draws it: each row padded to
 // the sidebar's width, or nothing without one.
-func (m ChatModel) sidebarColumn() []string {
+func (m *ChatModel) sidebarColumn() []string {
 	if m.drawnSidebar() <= 0 {
 		return nil
 	}
@@ -695,7 +712,7 @@ func joinBody(rows, column []string, width, sidebar int) []string {
 	return out
 }
 
-func (m ChatModel) composeRule(width int) string {
+func (m *ChatModel) composeRule(width int) string {
 	return chrome.DefaultStyles.Decor.Render(strings.Repeat("─", width))
 }
 
@@ -726,6 +743,6 @@ func (m *ChatModel) composer() []string {
 
 // waitingForInput reports an opened session with no turn in flight, so an
 // empty composer reads as the agent's cue rather than a stalled turn.
-func (m ChatModel) waitingForInput() bool {
+func (m *ChatModel) waitingForInput() bool {
 	return !m.connecting() && !m.animating()
 }

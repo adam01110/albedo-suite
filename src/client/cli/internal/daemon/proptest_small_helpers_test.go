@@ -17,8 +17,12 @@ import (
 	"albedo/cli/internal/daemon/protocol"
 )
 
-func propDaemonConfig(seed int64, max int) *quick.Config {
-	return &quick.Config{MaxCount: max, Rand: rand.New(rand.NewSource(seed))}
+func propSeed(n int64) *rand.Rand {
+	return rand.New(rand.NewSource(n)) //nolint:gosec // G404: deterministic PRNG for reproducible property tests
+}
+
+func propDaemonConfig(seed int64, count int) *quick.Config {
+	return &quick.Config{MaxCount: count, Rand: propSeed(seed)}
 }
 
 func propStamp(day int) string {
@@ -35,12 +39,12 @@ func propUsageWire(seed uint64, days, lines, scopes int) protocol.UsageSummary {
 		into.CacheCreationTokens, into.OutputTokens, into.ReasoningTokens = next(), next(), next()
 	}
 	wire := protocol.UsageSummary{GeneratedAt: propStamp(int(seed % 28))}
-	for i := 0; i < days; i++ {
+	for i := range days {
 		day := protocol.UsageDay{Start: propStamp(i)}
 		totals(&day)
 		wire.Days = append(wire.Days, day)
 	}
-	for i := 0; i < lines; i++ {
+	for i := range lines {
 		line := protocol.UsageLine{Profile: fmt.Sprint("profile", i), Provider: fmt.Sprint("provider", i), Model: fmt.Sprint("model", i)}
 		line.Calls, line.Errors = next(), next()
 		line.InputTokens, line.CachedInputTokens = next(), next()
@@ -55,7 +59,7 @@ func propUsageWire(seed uint64, days, lines, scopes int) protocol.UsageSummary {
 		}
 		wire.Lines = append(wire.Lines, line)
 	}
-	for i := 0; i < scopes; i++ {
+	for i := range scopes {
 		scope := protocol.UsageScope{Provider: fmt.Sprint("provider", i)}
 		if i%2 == 1 {
 			account := fmt.Sprint("account", i)
@@ -66,8 +70,10 @@ func propUsageWire(seed uint64, days, lines, scopes int) protocol.UsageSummary {
 	wire.LinesTruncated, wire.ScopesTruncated = seed%2 == 1, seed%3 == 0
 	wire.UtcOffsetMinutes = int64(seed%29) - 14
 	if seed%4 != 0 {
-		profile := &protocol.UsageProfile{LifetimeTokens: next(), LifetimeCalls: next(), ActiveDays: next(), PeakDayTokens: next(),
-			LongestStreakDays: next(), CurrentStreakDays: next()}
+		profile := &protocol.UsageProfile{
+			LifetimeTokens: next(), LifetimeCalls: next(), ActiveDays: next(), PeakDayTokens: next(),
+			LongestStreakDays: next(), CurrentStreakDays: next(),
+		}
 		if seed%2 == 0 {
 			first, peak := propStamp(3), propStamp(9)
 			profile.FirstDay, profile.PeakDay = &first, &peak
@@ -90,23 +96,30 @@ func TestPropUsageSummaryDecoding(t *testing.T) {
 			return false
 		}
 		generated, _ := time.Parse(time.RFC3339, wire.GeneratedAt)
-		want := UsageSummary{GeneratedAt: generated, UTCOffsetMinutes: int(wire.UtcOffsetMinutes),
+		want := UsageSummary{
+			GeneratedAt: generated, UTCOffsetMinutes: int(wire.UtcOffsetMinutes),
 			LinesTruncated: wire.LinesTruncated, ScopesTruncated: wire.ScopesTruncated,
-			Days: make([]UsageDay, 0, len(wire.Days)), Lines: make([]UsageLine, 0, len(wire.Lines)), Scopes: make([]UsageScope, 0, len(wire.Scopes))}
+			Days: make([]UsageDay, 0, len(wire.Days)), Lines: make([]UsageLine, 0, len(wire.Lines)), Scopes: make([]UsageScope, 0, len(wire.Scopes)),
+		}
 		for _, day := range wire.Days {
 			start, _ := time.Parse(time.RFC3339, day.Start)
-			want.Days = append(want.Days, UsageDay{Start: start, UsageTotals: UsageTotals{Calls: day.Calls, Errors: day.Errors,
+			want.Days = append(want.Days, UsageDay{
+				Start: start,
+				Calls: day.Calls, Errors: day.Errors,
 				InputTokens: day.InputTokens, CachedInputTokens: day.CachedInputTokens, CacheCreationTokens: day.CacheCreationTokens,
-				OutputTokens: day.OutputTokens, ReasoningTokens: day.ReasoningTokens}})
+				OutputTokens: day.OutputTokens, ReasoningTokens: day.ReasoningTokens,
+			})
 		}
 		for _, line := range wire.Lines {
 			account := ""
 			if line.Account != nil {
 				account = *line.Account
 			}
-			want.Lines = append(want.Lines, UsageLine{Profile: line.Profile, Provider: line.Provider, Account: account, Model: line.Model,
-				UsageTotals: UsageTotals{Calls: line.Calls, Errors: line.Errors, InputTokens: line.InputTokens, CachedInputTokens: line.CachedInputTokens,
-					CacheCreationTokens: line.CacheCreationTokens, OutputTokens: line.OutputTokens, ReasoningTokens: line.ReasoningTokens}})
+			want.Lines = append(want.Lines, UsageLine{
+				Profile: line.Profile, Provider: line.Provider, Account: account, Model: line.Model,
+				Calls: line.Calls, Errors: line.Errors, InputTokens: line.InputTokens, CachedInputTokens: line.CachedInputTokens,
+				CacheCreationTokens: line.CacheCreationTokens, OutputTokens: line.OutputTokens, ReasoningTokens: line.ReasoningTokens,
+			})
 		}
 		for _, scope := range wire.Scopes {
 			account := ""
@@ -117,8 +130,10 @@ func TestPropUsageSummaryDecoding(t *testing.T) {
 		}
 		if wire.Profile != nil {
 			p := wire.Profile
-			profile := UsageProfile{LifetimeTokens: p.LifetimeTokens, LifetimeCalls: p.LifetimeCalls, ActiveDays: p.ActiveDays,
-				PeakDayTokens: p.PeakDayTokens, LongestStreakDays: p.LongestStreakDays, CurrentStreakDays: p.CurrentStreakDays}
+			profile := UsageProfile{
+				LifetimeTokens: p.LifetimeTokens, LifetimeCalls: p.LifetimeCalls, ActiveDays: p.ActiveDays,
+				PeakDayTokens: p.PeakDayTokens, LongestStreakDays: p.LongestStreakDays, CurrentStreakDays: p.CurrentStreakDays,
+			}
 			if p.FirstDay != nil {
 				profile.FirstDay, _ = time.Parse(time.RFC3339, *p.FirstDay)
 			}
@@ -148,10 +163,12 @@ func TestPropGlanceOrdering(t *testing.T) {
 	f := func(seed uint64) bool {
 		n := int(seed % 6)
 		var wire []protocol.Glance
-		for i := 0; i < n; i++ {
+		for i := range n {
 			title := titles[(seed>>uint(i*3))%uint64(len(titles))]
-			wire = append(wire, protocol.Glance{Title: title, URL: protocol.ResourceURL(fmt.Sprint("/pages/", title, i)),
-				Rows: []protocol.PageRow{{ID: protocol.ID(fmt.Sprint("row", i)), Text: fmt.Sprint("row ", i)}}})
+			wire = append(wire, protocol.Glance{
+				Title: title, URL: fmt.Sprint("/pages/", title, i),
+				Rows: []protocol.PageRow{{ID: fmt.Sprint("row", i), Text: fmt.Sprint("row ", i)}},
+			})
 		}
 		got := glancesValue(wire)
 		if len(got) != len(wire) {
@@ -171,7 +188,7 @@ func TestPropGlanceOrdering(t *testing.T) {
 		gotTitles := make([]string, len(got))
 		for i := range got {
 			gotTitles[i] = got[i].Title
-			if len(got[i].Rows) != 1 || got[i].Rows[0].Text != fmt.Sprint("row ", strings.TrimPrefix(string(got[i].Rows[0].ID), "row")) {
+			if len(got[i].Rows) != 1 || got[i].Rows[0].Text != fmt.Sprint("row ", strings.TrimPrefix(got[i].Rows[0].ID, "row")) {
 				t.Logf("glance %+v lost its row", got[i])
 				return false
 			}
@@ -225,7 +242,8 @@ func propHistoryJSON(seed uint64) ([]byte, struct {
 	EntryID  string
 	Position int
 	ToolArgs map[string]any
-}) {
+}, error,
+) {
 	type want struct {
 		Text     string
 		Result   string
@@ -259,13 +277,16 @@ func propHistoryJSON(seed uint64) ([]byte, struct {
 		expected.Result = fmt.Sprintf(`{"ok":%d}`, seed%10)
 		content = append(content, map[string]any{"kind": "json", "field": "result", "value": map[string]any{"ok": float64(seed % 10)}})
 	}
-	for i := 0; i < int(seed%3); i++ {
-		image := ImageMetadata{MimeType: ImageMimeType(fmt.Sprint("image/", seed%2)), Width: int(n(3 + uint(i)*4)), Height: int(n(4 + uint(i)*4)), Bytes: int(n(5 + uint(i)*4)),
-			Reference: fmt.Sprint("/sessions/agent/history/entry/image-", i+1)}
+	for i := range seed % 3 {
+		image := ImageMetadata{
+			MimeType: ImageMimeType(fmt.Sprint("image/", seed%2)), Width: int(n(3 + uint(i)*4)), Height: int(n(4 + uint(i)*4)), Bytes: int(n(5 + uint(i)*4)),
+			Reference: fmt.Sprint("/sessions/agent/history/entry/image-", i+1),
+		}
 		expected.Images = append(expected.Images, image)
 		content = append(content, map[string]any{"kind": "image", "image": map[string]any{
 			"mime_type": string(image.MimeType), "width": image.Width, "height": image.Height,
-			"original_bytes": image.Bytes, "reference": map[string]any{"url": image.Reference}}})
+			"original_bytes": image.Bytes, "reference": map[string]any{"url": image.Reference},
+		}})
 	}
 	tool := map[string]any{"name": expected.ToolName, "status": expected.Status, "title": expected.Title, "tool_call_id": fmt.Sprint("callid-", seed%3)}
 	if seed%2 == 0 {
@@ -274,15 +295,19 @@ func propHistoryJSON(seed uint64) ([]byte, struct {
 		// Without progress, the call ID stands in for it.
 		tool["tool_call_id"] = callID
 	}
-	raw, _ := json.Marshal(map[string]any{"id": expected.EntryID, "kind": "tool_result", "position": expected.Position, "content": content, "tool": tool})
-	return raw, expected
+	raw, err := json.Marshal(map[string]any{"id": expected.EntryID, "kind": "tool_result", "position": expected.Position, "content": content, "tool": tool})
+	return raw, expected, err
 }
 
 func TestPropHistoryEntryDecoding(t *testing.T) {
 	f := func(seed uint64) bool {
-		raw, want := propHistoryJSON(seed)
+		raw, want, err := propHistoryJSON(seed)
+		if err != nil {
+			t.Logf("seed=%d marshal: %v", seed, err)
+			return false
+		}
 		var wire protocol.HistoryEntry
-		if err := json.Unmarshal(raw, &wire); err != nil {
+		if err = json.Unmarshal(raw, &wire); err != nil {
 			t.Logf("seed=%d unmarshal: %v", seed, err)
 			return false
 		}
@@ -350,55 +375,58 @@ func fillRequiredWire(value reflect.Value) {
 	if !value.IsValid() {
 		return
 	}
-	switch value.Kind() {
-	case reflect.Pointer:
+	kind := value.Kind()
+	if kind == reflect.Pointer {
 		if value.IsNil() {
 			value.Set(reflect.New(value.Type().Elem()))
 		}
 		fillRequiredWire(value.Elem())
-	case reflect.Slice:
+	}
+	if kind == reflect.Slice {
 		if value.IsNil() {
 			value.Set(reflect.MakeSlice(value.Type(), 0, 0))
 		}
-		for i := 0; i < value.Len(); i++ {
+		for i := range value.Len() {
 			fillRequiredWire(value.Index(i))
 		}
-	case reflect.Map:
-		if value.IsNil() {
-			value.Set(reflect.MakeMap(value.Type()))
+	}
+	if kind == reflect.Map && value.IsNil() {
+		value.Set(reflect.MakeMap(value.Type()))
+	}
+	if kind != reflect.Struct {
+		return
+	}
+	for i := range value.NumField() {
+		field := value.Type().Field(i)
+		if !field.IsExported() {
+			continue
 		}
-	case reflect.Struct:
-		for i := 0; i < value.NumField(); i++ {
-			field := value.Type().Field(i)
-			if !field.IsExported() {
-				continue
-			}
-			jsonTag, options, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if jsonTag == "-" {
-				continue
-			}
-			target := value.Field(i)
-			if target.Kind() == reflect.Pointer && target.IsNil() &&
-				(strings.Contains(field.Tag.Get("nullable"), "true") || strings.Contains(options, "omitempty")) {
-				continue
-			}
-			fillRequiredWire(target)
+		jsonTag, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if jsonTag == "-" {
+			continue
 		}
+		target := value.Field(i)
+		if target.Kind() == reflect.Pointer && target.IsNil() &&
+			(strings.Contains(field.Tag.Get("nullable"), "true") || strings.Contains(options, "omitempty")) {
+			continue
+		}
+		fillRequiredWire(target)
 	}
 }
 
-func propDecodeSession(wire protocol.Session) (Session, error) {
+func propDecodeSession(wire protocol.Session) error {
 	data, err := json.Marshal(wire)
 	if err != nil {
-		return Session{}, err
+		return err
 	}
-	return decodeSession(data)
+	_, err = decodeSession(data)
+	return err
 }
 
 // TestPropSessionValidationAcceptsValid keeps the fixture valid, so a rejection
 // below is the mutation's doing.
 func TestPropSessionValidationAcceptsValid(t *testing.T) {
-	if _, err := propDecodeSession(validSessionWire()); err != nil {
+	if err := propDecodeSession(validSessionWire()); err != nil {
 		t.Fatalf("valid wire session rejected: %v", err)
 	}
 }
@@ -444,7 +472,7 @@ func TestPropSessionValidationRejectsNearValid(t *testing.T) {
 	for name, mutate := range cases {
 		wire := validSessionWire()
 		mutate(&wire)
-		if _, err := propDecodeSession(wire); err == nil {
+		if err := propDecodeSession(wire); err == nil {
 			t.Fatalf("%s was accepted", name)
 		}
 	}

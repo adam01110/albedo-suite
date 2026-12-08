@@ -402,8 +402,8 @@ pub fn validate_profile(
   }
   case
     valid_provider_name(name)
-    && string.byte_size(model) > 0
-    && string.byte_size(model) <= 512
+    && string.code_unit_size(model) > 0
+    && string.code_unit_size(model) <= 512
     && !has_control_characters(model, including_space: False)
     && profile.extension != ""
     && valid_api(profile.extension, profile.api)
@@ -592,7 +592,7 @@ fn valid_provider_name(name: String) -> Bool {
   case string.to_utf_codepoints(name) {
     [] -> False
     [first, ..rest] ->
-      string.byte_size(name) <= 64
+      string.code_unit_size(name) <= 64
       && ascii_alphanumeric(string.utf_codepoint_to_int(first))
       && list.all(rest, fn(codepoint) {
         let value = string.utf_codepoint_to_int(codepoint)

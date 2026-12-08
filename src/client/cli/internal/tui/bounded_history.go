@@ -1,10 +1,11 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"encoding/json"
 	"fmt"
 	"slices"
+
+	"albedo/cli/internal/daemon"
 )
 
 type EntryKind string
@@ -23,6 +24,7 @@ const (
 )
 
 type HistoryEntry struct {
+	//nolint:forbidigo // mirrors daemon.StreamEvent.ToolArgs JSON tool call arguments
 	ToolArgs map[string]any
 	Images   []daemon.ImageMetadata
 	// activity caches only the safe compact row, never another result body.
@@ -104,8 +106,9 @@ func (e *HistoryEntry) ComputeSize() int64 {
 		case string:
 			size += int64(len(val))
 		default:
-			data, _ := json.Marshal(val)
-			size += int64(len(data))
+			if data, err := json.Marshal(val); err == nil {
+				size += int64(len(data))
+			}
 		}
 	}
 	if e.Skill != nil {

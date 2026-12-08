@@ -1,12 +1,14 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	tea "charm.land/bubbletea/v2"
+	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
+	"albedo/cli/internal/daemon"
+
 	"github.com/charmbracelet/x/ansi"
-	"strings"
 )
 
 // Only the suite's own ctrl+s destination is topical here: ctrl+o is an

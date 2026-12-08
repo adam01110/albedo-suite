@@ -24,14 +24,14 @@ type vimState struct {
 	lastChar      rune
 }
 
-func (m ChatModel) vimMode() string {
+func (m *ChatModel) vimMode() string {
 	if m.vim.normal {
 		return "NORMAL"
 	}
 	return "INSERT"
 }
 
-func (m ChatModel) vimSnapshot() vimSnapshot {
+func (m *ChatModel) vimSnapshot() vimSnapshot {
 	text := m.TextArea.Value()
 	lines := strings.Split(text, "\n")
 	pos := m.TextArea.Column()

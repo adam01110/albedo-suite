@@ -1,11 +1,13 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
 )
 
 func TestQuotaRemainingDisplay(t *testing.T) {
@@ -23,7 +25,7 @@ func TestQuotaRemainingDisplay(t *testing.T) {
 	// The details fact clamps above 100% rather than going negative.
 	used := 120.0
 	clamped := daemon.QuotaObservation{UsedPercent: &used, ObservedAt: now.Format(time.RFC3339)}
-	if got := ansi.Strip(strings.Join((QuotaModel{at: now}).details(clamped, 80), " ")); !strings.Contains(got, "0%") || strings.Contains(got, "-") {
+	if got := ansi.Strip(strings.Join((&QuotaModel{at: now}).details(clamped, 80), " ")); !strings.Contains(got, "0%") || strings.Contains(got, "-") {
 		t.Fatalf("details: %q", got)
 	}
 }

@@ -793,7 +793,7 @@ pub fn catalog_revision_observation() -> Nil {
   proptest.putenv("ALBEDO_HOME", home)
   let path = home <> "/models.json"
   let same_size =
-    string.byte_size(probe_catalog_a) == string.byte_size(probe_catalog_b)
+    string.code_unit_size(probe_catalog_a) == string.code_unit_size(probe_catalog_b)
   proptest.write_file(path, <<probe_catalog_a:utf8>>, 1_700_000_000)
   let assert Ok(ledger) =
     store.start(home <> "/ledger.db", fn(_) { Ok(Nil) }, core_store.tables())

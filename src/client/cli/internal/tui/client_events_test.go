@@ -1,10 +1,11 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -28,9 +29,9 @@ func TestToolImagesSelectionInvalidation(t *testing.T) {
 	m := newTestChatModel(t, &daemon.Session{ID: "s"})
 	m.History = NewBoundedHistory(100, 1024*1024)
 	entry := func(id int) HistoryEntry {
-		return HistoryEntry{ID: fmt.Sprint(id), Kind: EntryTool, Timestamp: int64(id), Images: []daemon.ImageMetadata{{Reference: fmt.Sprint(id)}}}
+		return HistoryEntry{ID: strconv.Itoa(id), Kind: EntryTool, Timestamp: int64(id), Images: []daemon.ImageMetadata{{Reference: strconv.Itoa(id)}}}
 	}
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		m.History.Append(entry(i))
 	}
 	first := m.selectToolImages()
@@ -110,7 +111,7 @@ func TestToolImagesSelectionInvalidation(t *testing.T) {
 func TestToolImagesPendingCompletionAfterEvictionAndResize(t *testing.T) {
 	mockToolGraphics(t, true)
 	for _, resize := range []bool{false, true} {
-		t.Run(fmt.Sprint(resize), func(t *testing.T) {
+		t.Run(strconv.FormatBool(resize), func(t *testing.T) {
 			m := newTestChatModel(t, &daemon.Session{ID: "s"})
 			m.SetSize(80, 24)
 			m.History.Append(HistoryEntry{ID: "image", Kind: EntryTool, Images: []daemon.ImageMetadata{{Reference: "image"}}})

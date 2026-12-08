@@ -17,6 +17,7 @@ type ImageMetadata struct {
 }
 
 type ImageAttachment struct {
-	Data string `json:"data"`
 	ImageMetadata
+
+	Data string `json:"data"`
 }

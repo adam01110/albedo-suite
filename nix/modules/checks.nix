@@ -28,17 +28,17 @@
       fileset = fileset.unions ([
           ../../scripts/albedo-monitor.py
           ../../test/fixtures
+          ../../test/session_stream_support.py
         ]
         ++ map (case: ../../test + "/${case}") e2eCases);
     };
-    # The E2E checks build at once; letting each widen to every spare core
-    # triples daemon boots, so each runs two private daemons at a time.
-    e2eRunner = "python3 ${e2eScript} --source ${runtime.upstream} --suite ${e2eSuite} --package ${e2ePackage} --exclusive-jobs 2";
+    # The E2E checks build at once, so each runs two private daemons at a time.
+    e2eRunner = "UV_TEST_WHEELS=${runtime.uvTestWheels} python3 ${e2eScript} --source ${runtime.source} --suite ${e2eSuite} --package ${e2ePackage} --jobs 2";
 
     # Pinned upstream python with the suite overlay, as the server build
     # copies it to priv/python, without waiting for the package builds.
     # The property files need hypothesis, on the kernel runtime's Python.
-    propertyPython = pkgs.python314.withPackages (python: [python.hypothesis]);
+    propertyPython = pkgs.python315.withPackages (python: [python.hypothesis]);
     # The property files find the scripts and sources beside them.
     propertySuite = fileset.toSource {
       root = ../..;
@@ -56,7 +56,7 @@
         nativeBuildInputs = [
           # keep-sorted start
           pkgs.git
-          pkgs.python314
+          pkgs.python315
           # keep-sorted end
         ];
       } ''
@@ -72,7 +72,7 @@
         nativeBuildInputs = [
           # keep-sorted start
           pkgs.bash
-          pkgs.python314
+          pkgs.python315
           # keep-sorted end
         ];
       } ''
@@ -82,7 +82,7 @@
         touch $out
       '';
 
-    checks.helpers = runCommand "albedo-helper-tests" {nativeBuildInputs = [pkgs.python314];} ''
+    checks.helpers = runCommand "albedo-helper-tests" {nativeBuildInputs = [pkgs.python315];} ''
       export PYTHONDONTWRITEBYTECODE=1
       export ALBEDO_SETTINGS_GUARD=${suitePackages.albedo-settings-guard}/bin/albedo-settings-guard
       export ALBEDO_MCP_LAUNCHER=${suitePackages.albedo-mcp-launcher}/bin/albedo-mcp-launcher
@@ -90,7 +90,7 @@
       touch $out
     '';
 
-    checks.overlay-guard = runCommand "albedo-overlay-guard-tests" {nativeBuildInputs = [pkgs.python314];} ''
+    checks.overlay-guard = runCommand "albedo-overlay-guard-tests" {nativeBuildInputs = [pkgs.python315];} ''
       export PYTHONDONTWRITEBYTECODE=1
       export ALBEDO_OVERLAY_TREE=${../../scripts/overlay-tree.sh}
       python3 -m unittest discover -s ${../../test} -p overlay_tree_guard_test.py -v
@@ -105,31 +105,31 @@
           touch $out
         '';
 
-    checks.opencode-go = runCommand "albedo-opencode-go-tests" {nativeBuildInputs = [pkgs.python314];} ''
+    checks.opencode-go = runCommand "albedo-opencode-go-tests" {nativeBuildInputs = [runtime.testPython];} ''
       export ERL_AFLAGS="-public_key cacerts_path '\"${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt\"'"
       ${e2eRunner} --case opencode_go_e2e_test.py
       touch $out
     '';
 
-    checks.zed = runCommand "albedo-zed-tests" {nativeBuildInputs = [pkgs.python314];} ''
+    checks.zed = runCommand "albedo-zed-tests" {nativeBuildInputs = [runtime.testPython];} ''
       export ERL_AFLAGS="-public_key cacerts_path '\"${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt\"'"
       ${e2eRunner} --case zed_e2e_test.py
       touch $out
     '';
 
-    checks.kernel-workspace = runCommand "albedo-kernel-workspace-tests" {nativeBuildInputs = [pkgs.python314];} ''
+    checks.kernel-workspace = runCommand "albedo-kernel-workspace-tests" {nativeBuildInputs = [runtime.testPython];} ''
       export ERL_AFLAGS="-public_key cacerts_path '\"${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt\"'"
       ${e2eRunner} --case kernel_workspace_e2e_test.py
       touch $out
     '';
 
-    checks.tool-images = runCommand "albedo-tool-image-tests" {nativeBuildInputs = [pkgs.python314];} ''
+    checks.tool-images = runCommand "albedo-tool-image-tests" {nativeBuildInputs = [runtime.testPython];} ''
       export ERL_AFLAGS="-public_key cacerts_path '\"${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt\"'"
       ${e2eRunner} --case tool_images_e2e_test.py
       touch $out
     '';
 
-    checks.session-cost-e2e = runCommand "albedo-session-cost-e2e-tests" {nativeBuildInputs = [pkgs.python314];} ''
+    checks.session-cost-e2e = runCommand "albedo-session-cost-e2e-tests" {nativeBuildInputs = [runtime.testPython];} ''
       export ERL_AFLAGS="-public_key cacerts_path '\"${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt\"'"
       ${e2eRunner} --case session_cost_e2e_test.py
       touch $out
@@ -155,7 +155,7 @@
     ];
     assert pkgs.lib.licenses.toSPDX suitePackages.albedo-fff.meta.license == "(AGPL-3.0-only WITH Classpath-exception-2.0) AND MIT";
       runCommand "albedo-package-license-tests" {
-        nativeBuildInputs = [pkgs.python314];
+        nativeBuildInputs = [pkgs.python315];
         ALBEDO_LICENSE_PACKAGES = builtins.toJSON {
           # keep-sorted start
           client = "${runtime.client}";
@@ -219,7 +219,7 @@
           # keep-sorted start
           pkgs.beam29Packages.erlang
           pkgs.nodejs
-          pkgs.python314
+          pkgs.python315
           pkgs.treefmt
           # keep-sorted end
         ];
@@ -227,6 +227,7 @@
         export PYTHONDONTWRITEBYTECODE=1
         export PYTHONPATH=${pythonSources}
         export ALBEDO_E2E_RUNNER=${../../scripts/test-e2e.py}
+        export ALBEDO_UPSTREAM_SOURCE=${runtime.upstream}
         export ALBEDO_FORMATTER_SOURCE=$PYTHONPATH
         export ALBEDO_LINTER_SOURCE=$PYTHONPATH
         export ALBEDO_LSP_SOURCE=$PYTHONPATH
@@ -236,7 +237,7 @@
         export ALBEDO_FFF_COMMAND=${suitePackages.albedo-fff}/bin/albedo-fff
         export ALBEDO_FFF_ERLANG=${../../src/server/extensions/files/src/albedo_fff.erl}
         export ALBEDO_FFF_SCRIPT=$PYTHONPATH/albedo_fff.mjs
-        export PATH=${pkgs.rtk}/bin:${pkgs.ripgrep}/bin:${pkgs.python314Packages.pytest}/bin:$PATH
+        export PATH=${pkgs.rtk}/bin:${pkgs.ripgrep}/bin:${pkgs.python315Packages.pytest}/bin:$PATH
         export ALBEDO_PYTHON_SOURCE=$PYTHONPATH
         # Each file keeps its own temporary state, so they run at once; their
         # logs print in list order.
@@ -307,7 +308,6 @@
         # logs print in list order with the seeds hypothesis reports.
         tests=(
           "python3 -m unittest discover -s ${propertySuite}/test -p api_docs_property_test.py"
-          "python3 ${propertySuite}/test/e2e_runner_property_test.py"
           "python3 -m unittest discover -s ${propertySuite}/test -p escaping_sweep_test.py"
           "python3 ${propertySuite}/test/fff_property_test.py"
           "python3 ${propertySuite}/test/fff_query_property_test.py"

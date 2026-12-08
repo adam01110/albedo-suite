@@ -50,10 +50,10 @@ services.albedo.settings.config = {
 };
 ```
 
-The suite changes its protocol routing and Messages requests. Cached models.dev
-per-model SDK metadata chooses the wire format before upstream's model-family
-defaults, and Go's non-Claude Messages models do not receive Claude
-adaptive-effort settings. Authentication stays in runtime credentials, not Nix.
+The suite changes its Messages requests and endpoint ownership: Go's non-Claude
+Messages models do not receive Claude adaptive-effort settings, and endpoints an
+`opencode-go` profile names count as OpenCode Go. Upstream routes each model by
+the api the gateway's `/models` list names for it. Authentication stays in runtime credentials, not Nix.
 
 ## MCP servers
 

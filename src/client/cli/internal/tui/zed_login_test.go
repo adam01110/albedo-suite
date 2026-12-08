@@ -1,14 +1,16 @@
 package tui
 
 import (
-	"albedo/cli/internal/config"
-	"albedo/cli/internal/daemon"
-	tea "charm.land/bubbletea/v2"
 	"encoding/json"
-	"github.com/charmbracelet/x/ansi"
 	"net/http"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/config"
+	"albedo/cli/internal/daemon"
 )
 
 func TestZedBrowserLoginAndConfirmation(t *testing.T) {
@@ -54,7 +56,7 @@ func TestZedBrowserLoginAndConfirmation(t *testing.T) {
 // reported as unused and never saved again.
 func TestZedSavedProfileSignIn(t *testing.T) {
 	keyless := config.Settings{Extension: "zed", Model: "claude-sonnet-4-6"}
-	keyed := config.Settings{
+	keyed := config.Settings{ //nolint:gosec // G101: synthetic test credential
 		Extension: "zed", BaseURL: "https://cloud.zed.dev", Protocol: "chat_completions",
 		Model: "claude-sonnet-4-6", APIKey: "stale-zed-jwt", HasKey: true,
 	}
@@ -66,10 +68,14 @@ func TestZedSavedProfileSignIn(t *testing.T) {
 		detail   string
 	}{
 		{name: "keyless signed out", settings: keyless, want: StepOAuth, detail: "claude-sonnet-4-6 · zed · signed out"},
-		{name: "keyless signed in", settings: keyless, want: StepSaving, detail: "claude-sonnet-4-6 · zed",
-			accounts: []daemon.Account{{ID: "account-one", Provider: "zed", Kind: "oauth"}}},
-		{name: "stale key", settings: keyed, want: StepOAuth, detail: "claude-sonnet-4-6 · zed · stored key unused",
-			accounts: []daemon.Account{{ID: "account-one", Provider: "zed", Label: "github-user", Kind: "oauth"}}},
+		{
+			name: "keyless signed in", settings: keyless, want: StepSaving, detail: "claude-sonnet-4-6 · zed",
+			accounts: []daemon.Account{{ID: "account-one", Provider: "zed", Kind: "oauth"}},
+		},
+		{
+			name: "stale key", settings: keyed, want: StepOAuth, detail: "claude-sonnet-4-6 · zed · stored key unused",
+			accounts: []daemon.Account{{ID: "account-one", Provider: "zed", Label: "github-user", Kind: "oauth"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewLoginModel(&daemon.Connection{}, "", nil)
@@ -131,12 +137,12 @@ func TestZedBrowserSignInClearsAStoredKey(t *testing.T) {
 		})
 	})
 
-	keyed := config.Settings{
+	keyed := config.Settings{ //nolint:gosec // G101: synthetic test credential
 		Extension: "zed", BaseURL: "https://cloud.zed.dev", Protocol: "chat_completions",
 		Model: "claude-sonnet-4-6", APIKey: "stale-zed-jwt", HasKey: true,
 	}
 	m := NewLoginModel(conn, "", nil)
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 	m.SetSize(120, 30)
 	m.Profiles = config.Profiles{Providers: map[string]config.Settings{"zed": keyed}, ETag: `"providers-etag"`}
 	m.Name = "zed"

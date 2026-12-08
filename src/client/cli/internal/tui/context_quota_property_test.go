@@ -4,16 +4,16 @@ package tui
 // adaptation and quota display helpers, against direct recomputation.
 
 import (
-	"albedo/cli/internal/daemon"
 	"fmt"
 	"math"
-	"math/rand"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/quick"
 	"time"
 	"unicode"
+
+	"albedo/cli/internal/daemon"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -56,7 +56,7 @@ func TestPropApportion(t *testing.T) {
 }
 
 func TestPropContextCells(t *testing.T) {
-	r := rand.New(rand.NewSource(1))
+	r := propsSeed(1)
 	for range 20000 {
 		u := contextUsage{Window: []int{0, 1000, 200_000, 1_000_000}[r.Intn(4)]}
 		for i := range 1 + r.Intn(4) {
@@ -133,7 +133,7 @@ func TestPropContextCells(t *testing.T) {
 }
 
 func TestPropContextPercent(t *testing.T) {
-	r := rand.New(rand.NewSource(2))
+	r := propsSeed(2)
 	for range 20000 {
 		u := contextUsage{Window: r.Intn(3_000_000)}
 		tokens := r.Intn(3_500_000)
@@ -153,7 +153,7 @@ func TestPropContextPercent(t *testing.T) {
 }
 
 func TestPropContextMarkdownKeepsText(t *testing.T) {
-	r := rand.New(rand.NewSource(3))
+	r := propsSeed(3)
 	pieces := []string{"<tag>", "</tag>", "<a b=\"1\">", "{\"k\": [1, 2]}", "[1,", "```", "~~~", "text", "  indented", "- item", "# head", "", "`code`", "x > y", "<", ">", "{", "]", "\t"}
 	strip := func(s string) string {
 		return strings.Map(func(r rune) rune {
@@ -175,9 +175,9 @@ func TestPropContextMarkdownKeepsText(t *testing.T) {
 		in := strings.Join(lines, "\n")
 		out := contextMarkdown(in)
 		// Every non-space character of the input survives in order.
-		want, got := []rune(strip(in)), []rune(strip(out))
+		want := []rune(strip(in))
 		j := 0
-		for _, c := range got {
+		for _, c := range strip(out) {
 			if j < len(want) && c == want[j] {
 				j++
 			}
@@ -189,7 +189,7 @@ func TestPropContextMarkdownKeepsText(t *testing.T) {
 }
 
 func TestPropQuotaSpan(t *testing.T) {
-	r := rand.New(rand.NewSource(4))
+	r := propsSeed(4)
 	unit := map[string]time.Duration{"d": 24 * time.Hour, "h": time.Hour, "m": time.Minute}
 	parse := func(s string) (time.Duration, time.Duration, bool) {
 		var total, smallest time.Duration
@@ -239,7 +239,7 @@ func TestPropQuotaSpan(t *testing.T) {
 }
 
 func TestPropQuotaBarAndSpark(t *testing.T) {
-	r := rand.New(rand.NewSource(5))
+	r := propsSeed(5)
 	for range 5000 {
 		p := float64(r.Intn(10001)) / 100
 		bar := ansi.Strip(quotaBar(p, r.Intn(2) == 0))
@@ -302,7 +302,7 @@ func TestPropQuotaBarAndSpark(t *testing.T) {
 }
 
 func TestPropQuotaPace(t *testing.T) {
-	r := rand.New(rand.NewSource(6))
+	r := propsSeed(6)
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	for range 20000 {
 		// A steady climb at rate percent an hour over the last span.
@@ -319,7 +319,7 @@ func TestPropQuotaPace(t *testing.T) {
 			span = min(span, 70*time.Minute)
 			points = append(points, quotaPoint{At: now.Add(-span - 15*time.Minute), Percent: start + 5}, quotaPoint{At: now.Add(-span - 5*time.Minute), Percent: start + 9})
 		}
-		for k := 0; k <= 6; k++ {
+		for k := range 7 {
 			at := now.Add(-span + span*time.Duration(k)/6)
 			points = append(points, quotaPoint{At: at, Percent: start + rate*span.Hours()*float64(k)/6})
 		}

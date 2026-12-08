@@ -1,12 +1,13 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -59,7 +60,7 @@ func (m *ChatModel) resend(retry *WorkspaceRetry) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-func (m ChatModel) queryOperationCmd(handle *daemon.OperationHandle) tea.Cmd {
+func (m *ChatModel) queryOperationCmd(handle *daemon.OperationHandle) tea.Cmd {
 	client, id, gen, ctx := m.client, m.SessionID, m.Generation, m.streamCtx
 	return func() tea.Msg {
 		receipt, err := client.ResolveOperation(ctx, handle)
@@ -67,7 +68,7 @@ func (m ChatModel) queryOperationCmd(handle *daemon.OperationHandle) tea.Cmd {
 	}
 }
 
-func (m ChatModel) resolveOperationCmd(handle *daemon.OperationHandle) tea.Cmd {
+func (m *ChatModel) resolveOperationCmd(handle *daemon.OperationHandle) tea.Cmd {
 	id, gen := m.SessionID, m.Generation
 	return tea.Tick(15*time.Second, func(time.Time) tea.Msg { return ChatOperationPollMsg{SessionID: id, Generation: gen, Handle: handle} })
 }
@@ -107,7 +108,7 @@ func (m *ChatModel) interruptCmd() tea.Cmd {
 	}
 }
 
-func (m ChatModel) pendingSendCount() int {
+func (m *ChatModel) pendingSendCount() int {
 	count := 0
 	for _, pending := range m.pendingUsers {
 		if !pending.Expired {
@@ -117,7 +118,7 @@ func (m ChatModel) pendingSendCount() int {
 	return count
 }
 
-func (m ChatModel) operationRecoverable(id string) bool {
+func (m *ChatModel) operationRecoverable(id string) bool {
 	for _, pending := range m.pendingUsers {
 		if pending.OperationID == id {
 			return !pending.Expired
@@ -154,7 +155,6 @@ func (m *ChatModel) applyInputReceipt(receipt daemon.InputReceipt) {
 }
 
 func (m *ChatModel) handleOperationResults(msg tea.Msg) (tea.Cmd, bool) {
-	var cmds []tea.Cmd
 	switch msg := msg.(type) {
 	case ChatOperationPollMsg:
 		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || !m.operationRecoverable(msg.Handle.ID()) {
@@ -162,140 +162,155 @@ func (m *ChatModel) handleOperationResults(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		return m.queryOperationCmd(msg.Handle), true
 	case ChatOperationResolvedMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
-			return nil, true
-		}
-		index := slices.IndexFunc(m.pendingUsers, func(p PendingUserTurn) bool { return p.OperationID == msg.Handle.ID() })
-		if !m.operationRecoverable(msg.Handle.ID()) {
-			return nil, true
-		}
-		if daemon.IsOperationExpired(msg.Err) {
-			if index >= 0 {
-				m.pendingUsers[index].Expired = true
-			} else {
-				pending := m.pendingContinuations[msg.Handle.ID()]
-				pending.Expired = true
-				m.pendingContinuations[msg.Handle.ID()] = pending
-			}
-			m.refreshViewportContent()
-			return nil, true
-		}
-		if msg.Err == nil && (msg.Receipt.Admission == "rejected" || msg.Receipt.Settled()) {
-			delete(m.pendingContinuations, msg.Handle.ID())
-			m.dropSignIn()
-			if rejection := msg.Receipt.Rejection(); rejection != nil {
-				m.ClearNotices()
-				m.AddError(rejection.Error())
-			}
-			if index >= 0 {
-				m.pendingUsers = slices.Delete(m.pendingUsers, index, index+1)
-			}
-			m.refreshViewportContent()
-			m.reconcileStopped()
-			return nil, true
-		}
-		if msg.Err == nil {
-			m.Status.InputOrder = max(m.Status.InputOrder, msg.Receipt.InputOrder())
-		}
-		if index >= 0 && msg.Err == nil {
-			m.pendingUsers[index].Queued = true
-			m.pendingUsers[index].BlockingReason = msg.Receipt.BlockingDetail()
-			m.refreshViewportContent()
-		}
-		return tea.Batch(m.resolveOperationCmd(msg.Handle), m.hostAuthCmd(msg.Receipt.BlockingDetail())), true
+		return m.handleOperationResolvedMsg(msg), true
 	case ChatTurnSentMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
-			return nil, true
-		}
-		m.isSending = false
-		if msg.Err == nil {
-			m.Status.InputOrder = max(m.Status.InputOrder, msg.AcceptanceOrder)
-		}
-		if msg.Err != nil {
-			m.interruptDeferred = false
-			if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err); uncertain {
-				if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) && daemon.IsOperationExpired(msg.Err) {
-					updated, cmd := m.Update(ChatOperationResolvedMsg{SessionID: m.SessionID, Generation: m.Generation, Handle: msg.Handle, Err: msg.Err})
-					*m = updated
-					return cmd, true
-				}
-				message := "Not sure whether that message was accepted. Checking…"
-				if msg.Continue {
-					message = "Not sure whether the continuation was accepted. Checking…"
-				}
-				m.AddError(message)
-				m.refreshViewportContent()
-				if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) {
-					return m.resolveOperationCmd(msg.Handle), true
-				}
-				return nil, true
-			}
-			delete(m.pendingContinuations, msg.OperationID)
-			if !msg.Continue {
-				if i := slices.IndexFunc(m.pendingUsers, func(p PendingUserTurn) bool { return p.OperationID == msg.OperationID }); i >= 0 {
-					m.pendingUsers = slices.Delete(m.pendingUsers, i, i+1)
-				}
-				if m.TextArea.Value() == "" {
-					m.TextArea.SetValue(msg.Prompt)
-					m.Images.restore(unseen(msg.Images))
-					m.Pastes.restore(msg.Pastes)
-				}
-			}
-			if apiErr, ok := errors.AsType[*daemon.APIError](msg.Err); ok && (apiErr.Code == "workspace_invalid" || apiErr.Code == "workspace_unavailable") && m.Workspace != "" {
-				m.Status.Running, m.Status.Idle = false, true
-				retry := &WorkspaceRetry{Missing: m.Workspace, Prompt: msg.Prompt, Continue: msg.Continue, Images: msg.Images, Pastes: msg.Pastes}
-				cmds = append(cmds, func() tea.Msg { return ChatOpenFolderPickerMsg{Retry: retry} })
-			} else {
-				m.AddError(fmt.Sprintf("Could not send the message: %v", msg.Err))
-				errText := msg.Err.Error()
-				if msg.Queued {
-					errText = "Message was not queued: " + errText
-				}
-				m.appendSettledEntry(HistoryEntry{Kind: EntryError, Text: errText})
-			}
-			m.refreshViewportContent()
-			return tea.Batch(cmds...), true
-		}
-
-		if msg.Queued {
-			if i := slices.IndexFunc(m.pendingUsers, func(p PendingUserTurn) bool {
-				return p.OperationID == msg.OperationID && !p.Queued
-			}); i >= 0 {
-				m.pendingUsers[i].Queued = true
-			}
-		}
-		if msg.Handle != nil && (msg.Continue || slices.ContainsFunc(m.pendingUsers, func(p PendingUserTurn) bool { return p.OperationID == msg.OperationID })) {
-			cmds = append(cmds, m.resolveOperationCmd(msg.Handle))
-		}
-
-		// If user pressed Esc while this send was in flight, dispatch interrupt now that send is accepted
-		if m.interruptDeferred {
-			m.interruptDeferred = false
-			m.Stopping = true
-			cmds = append(cmds, m.interruptCmd())
-		} else {
-			m.reconcileStopped()
-		}
-		return tea.Batch(cmds...), true
+		return m.handleTurnSentMsg(msg), true
 	case ChatInterruptMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
-			return nil, true
-		}
-		if !m.interruptPending {
-			return nil, true
-		}
-		m.interruptPending = false
-		if msg.Err == nil {
-			m.restoreCancelledInputs(msg.Cancelled)
-		}
-		if msg.Err != nil || !msg.Interrupted {
-			m.Stopping = false
-			if msg.Err != nil {
-				m.appendSettledEntry(HistoryEntry{Kind: EntryError, Text: "Could not stop the current reply: " + msg.Err.Error()})
-			}
-		}
-		m.reconcileStopped()
+		m.handleInterruptMsg(msg)
 		return nil, true
 	}
 	return nil, false
+}
+
+func (m *ChatModel) handleOperationResolvedMsg(msg ChatOperationResolvedMsg) tea.Cmd {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
+		return nil
+	}
+	index := slices.IndexFunc(m.pendingUsers, func(p PendingUserTurn) bool { return p.OperationID == msg.Handle.ID() })
+	if !m.operationRecoverable(msg.Handle.ID()) {
+		return nil
+	}
+	if daemon.IsOperationExpired(msg.Err) {
+		if index >= 0 {
+			m.pendingUsers[index].Expired = true
+		} else {
+			pending := m.pendingContinuations[msg.Handle.ID()]
+			pending.Expired = true
+			m.pendingContinuations[msg.Handle.ID()] = pending
+		}
+		m.refreshViewportContent()
+		return nil
+	}
+	if msg.Err == nil && (msg.Receipt.Admission == "rejected" || msg.Receipt.Settled()) {
+		delete(m.pendingContinuations, msg.Handle.ID())
+		m.dropSignIn()
+		if rejection := msg.Receipt.Rejection(); rejection != nil {
+			m.ClearNotices()
+			m.AddError(rejection.Error())
+		}
+		if index >= 0 {
+			m.pendingUsers = slices.Delete(m.pendingUsers, index, index+1)
+		}
+		m.refreshViewportContent()
+		m.reconcileStopped()
+		return nil
+	}
+	if msg.Err == nil {
+		m.Status.InputOrder = max(m.Status.InputOrder, msg.Receipt.InputOrder())
+	}
+	if index >= 0 && msg.Err == nil {
+		m.pendingUsers[index].Queued = true
+		m.pendingUsers[index].BlockingReason = msg.Receipt.BlockingDetail()
+		m.refreshViewportContent()
+	}
+	return tea.Batch(m.resolveOperationCmd(msg.Handle), m.hostAuthCmd(msg.Receipt.BlockingDetail()))
+}
+
+func (m *ChatModel) handleTurnSentMsg(msg ChatTurnSentMsg) tea.Cmd {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
+		return nil
+	}
+	m.isSending = false
+	if msg.Err != nil {
+		return m.handleTurnSentError(msg)
+	}
+	m.Status.InputOrder = max(m.Status.InputOrder, msg.AcceptanceOrder)
+	var cmds []tea.Cmd
+	if msg.Queued {
+		if i := slices.IndexFunc(m.pendingUsers, func(p PendingUserTurn) bool {
+			return p.OperationID == msg.OperationID && !p.Queued
+		}); i >= 0 {
+			m.pendingUsers[i].Queued = true
+		}
+	}
+	if msg.Handle != nil && (msg.Continue || slices.ContainsFunc(m.pendingUsers, func(p PendingUserTurn) bool { return p.OperationID == msg.OperationID })) {
+		cmds = append(cmds, m.resolveOperationCmd(msg.Handle))
+	}
+
+	// If user pressed Esc while this send was in flight, dispatch interrupt now that send is accepted
+	if m.interruptDeferred {
+		m.interruptDeferred = false
+		m.Stopping = true
+		cmds = append(cmds, m.interruptCmd())
+	} else {
+		m.reconcileStopped()
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *ChatModel) handleTurnSentError(msg ChatTurnSentMsg) tea.Cmd {
+	m.interruptDeferred = false
+	if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err); uncertain {
+		if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) && daemon.IsOperationExpired(msg.Err) {
+			updated, cmd := m.Update(ChatOperationResolvedMsg{SessionID: m.SessionID, Generation: m.Generation, Handle: msg.Handle, Err: msg.Err})
+			*m = updated
+			return cmd
+		}
+		message := "Not sure whether that message was accepted. Checking…"
+		if msg.Continue {
+			message = "Not sure whether the continuation was accepted. Checking…"
+		}
+		m.AddError(message)
+		m.refreshViewportContent()
+		if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) {
+			return m.resolveOperationCmd(msg.Handle)
+		}
+		return nil
+	}
+	delete(m.pendingContinuations, msg.OperationID)
+	if !msg.Continue {
+		if i := slices.IndexFunc(m.pendingUsers, func(p PendingUserTurn) bool { return p.OperationID == msg.OperationID }); i >= 0 {
+			m.pendingUsers = slices.Delete(m.pendingUsers, i, i+1)
+		}
+		if m.TextArea.Value() == "" {
+			m.TextArea.SetValue(msg.Prompt)
+			m.Images.restore(unseen(msg.Images))
+			m.Pastes.restore(msg.Pastes)
+		}
+	}
+	var cmds []tea.Cmd
+	if apiErr, ok := errors.AsType[*daemon.APIError](msg.Err); ok && (apiErr.Code == "workspace_invalid" || apiErr.Code == "workspace_unavailable") && m.Workspace != "" {
+		m.Status.Running, m.Status.Idle = false, true
+		retry := &WorkspaceRetry{Missing: m.Workspace, Prompt: msg.Prompt, Continue: msg.Continue, Images: msg.Images, Pastes: msg.Pastes}
+		cmds = append(cmds, func() tea.Msg { return ChatOpenFolderPickerMsg{Retry: retry} })
+	} else {
+		m.AddError(fmt.Sprintf("Could not send the message: %v", msg.Err))
+		errText := msg.Err.Error()
+		if msg.Queued {
+			errText = "Message was not queued: " + errText
+		}
+		m.appendSettledEntry(HistoryEntry{Kind: EntryError, Text: errText})
+	}
+	m.refreshViewportContent()
+	return tea.Batch(cmds...)
+}
+
+func (m *ChatModel) handleInterruptMsg(msg ChatInterruptMsg) {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
+		return
+	}
+	if !m.interruptPending {
+		return
+	}
+	m.interruptPending = false
+	if msg.Err == nil {
+		m.restoreCancelledInputs(msg.Cancelled)
+	}
+	if msg.Err != nil || !msg.Interrupted {
+		m.Stopping = false
+		if msg.Err != nil {
+			m.appendSettledEntry(HistoryEntry{Kind: EntryError, Text: "Could not stop the current reply: " + msg.Err.Error()})
+		}
+	}
+	m.reconcileStopped()
 }

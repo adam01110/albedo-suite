@@ -4,11 +4,9 @@ import json
 import threading
 import unittest
 
-from harness import Albedo, Provider, exclusive, python, system_prompt, text, wait_until
+from harness import Albedo, Provider, python, system_prompt, text, wait_until
 
 
-# exclusive: holds a provider reply open longer than the kernel's rest timer
-@exclusive
 class ContextInspectionTests(unittest.TestCase):
     def setUp(self):
         self.release = threading.Event()
@@ -25,7 +23,7 @@ class ContextInspectionTests(unittest.TestCase):
             return text("done", usage={"input_tokens": 20, "output_tokens": 1})
 
         self.provider = Provider(reply)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
         self.app.__enter__()
         self.addCleanup(self.app.__exit__, None, None, None)

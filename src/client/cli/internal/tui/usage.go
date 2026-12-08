@@ -33,12 +33,13 @@ type usageLoadedMsg struct {
 // UsageModel shows what the provider calls used today by model, and each of
 // the last days in total, with the highlighted row's breakdown beside it.
 type UsageModel struct {
+	pageStatus
+	listView
+
 	Conn        *daemon.Connection
 	today, week daemon.UsageSummary
 	tab         usageTab
 	profile     usageProfile
-	pageStatus
-	listView
 }
 
 func NewUsageModel(conn *daemon.Connection) UsageModel {
@@ -54,17 +55,18 @@ func (m *UsageModel) SetSize(width, height int) {
 	m.setSize(width, height)
 }
 
-func (m UsageModel) Init() tea.Cmd { return m.loadCmd(m.Generation) }
+func (m *UsageModel) Init() tea.Cmd { return m.loadCmd(m.Generation) }
 
-func (m UsageModel) load() (UsageModel, tea.Cmd) {
+func (m *UsageModel) load() (UsageModel, tea.Cmd) {
 	m.Loading, m.Error = true, ""
 	m.Generation = nextPageGeneration()
-	return m, m.loadCmd(m.Generation)
+	return *m, m.loadCmd(m.Generation)
 }
 
-func (m UsageModel) loadCmd(gen int) tea.Cmd {
+func (m *UsageModel) loadCmd(gen int) tea.Cmd {
+	conn := m.Conn
 	return func() tea.Msg {
-		if m.Conn == nil {
+		if conn == nil {
 			return usageLoadedMsg{Err: errors.New(usageUnreachable), Gen: gen}
 		}
 		_, seconds := time.Now().Zone()
@@ -76,11 +78,11 @@ func (m UsageModel) loadCmd(gen int) tea.Cmd {
 		// the week: the later answer names today with its total and its lines,
 		// which is one snapshot, while the week has the closed days behind it
 		// even when midnight fell between the two reads.
-		week, err := daemon.GetUsage(context.Background(), m.Conn, daemon.UsageQuery{Days: usageDays, UTCOffsetMinutes: offset})
+		week, err := daemon.GetUsage(context.Background(), conn, daemon.UsageQuery{Days: usageDays, UTCOffsetMinutes: offset})
 		if err != nil {
 			return usageLoadedMsg{Err: usageError{err}, Gen: gen}
 		}
-		today, err := daemon.GetUsage(context.Background(), m.Conn, daemon.UsageQuery{Days: 1, UTCOffsetMinutes: offset})
+		today, err := daemon.GetUsage(context.Background(), conn, daemon.UsageQuery{Days: 1, UTCOffsetMinutes: offset})
 		if err != nil {
 			return usageLoadedMsg{Err: usageError{err}, Gen: gen}
 		}
@@ -112,41 +114,41 @@ func usageFailure(err error) string {
 	return err.Error()
 }
 
-func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
+func (m *UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case usageLoadedMsg:
 		// A failed read keeps the rows it last drew, so the screen says why and
 		// how old they are rather than going blank.
 		if !m.settle(msg.Gen, msg.Err, &m.Loading) {
-			return m, nil
+			return *m, nil
 		}
 		m.today, m.week = msg.Today, msg.Week
 		m.setRows(m.rows())
-		return m, nil
+		return *m, nil
 
 	case usageYearMsg:
-		m = m.settleYear(msg)
-		return m, nil
+		*m = m.settleYear(msg)
+		return *m, nil
 
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "esc", "ctrl+c":
-			return m, func() tea.Msg { return UsageCancelMsg{} }
+			return *m, func() tea.Msg { return UsageCancelMsg{} }
 		case "ctrl+r":
 			if !m.Loading {
-				m, cmd := m.load()
-				return m.withYear(cmd, true)
+				next, cmd := m.load()
+				return next.withYear(cmd, true)
 			}
-			return m, nil
+			return *m, nil
 		case "tab", "shift+tab":
 			m.tab = 1 - m.tab
 			return m.withYear(nil, false)
 		}
 		if m.tab == usageProfileTab {
 			m.profile = m.profile.key(msg.String(), m.Width)
-			return m, nil
+			return *m, nil
 		}
 	}
 	cmd := m.update(msg)
-	return m, cmd
+	return *m, cmd
 }

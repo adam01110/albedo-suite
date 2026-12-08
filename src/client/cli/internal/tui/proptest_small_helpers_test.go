@@ -5,10 +5,8 @@ package tui
 // notification text.
 
 import (
-	"albedo/cli/internal/pickersearch"
 	"fmt"
 	"math"
-	"math/rand"
 	"reflect"
 	"regexp"
 	"slices"
@@ -19,14 +17,21 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/pickersearch"
+
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
+
+	"albedo/cli/internal/daemon"
 )
 
-func propConfig(seed int64, max int) *quick.Config {
-	return &quick.Config{MaxCount: max, Rand: rand.New(rand.NewSource(seed))}
+// propIndex maps seed onto [0, n) for a positive n.
+func propIndex(seed uint64, n int) int {
+	return int(seed % uint64(n)) //nolint:gosec // G115: the remainder is below n, an int
+}
+
+func propConfig(seed int64, count int) *quick.Config {
+	return &quick.Config{MaxCount: count, Rand: propsSeed(seed)}
 }
 
 // --- activityLabel -------------------------------------------------------
@@ -35,8 +40,8 @@ func propConfig(seed int64, max int) *quick.Config {
 // escape sequences, whitespace and control runes.
 func propLabelText(seed uint64, parts int) string {
 	var b strings.Builder
-	for i := 0; i < parts; i++ {
-		switch int(seed>>uint(4*i)) % 8 {
+	for i := range parts {
+		switch (seed >> (4 * i)) % 8 {
 		case 0:
 			b.WriteString("cell title")
 		case 1:
@@ -59,8 +64,8 @@ func propLabelText(seed uint64, parts int) string {
 }
 
 func TestPropActivityLabel(t *testing.T) {
-	f := func(seed uint64, parts int) bool {
-		parts = int(seed%5 + 1)
+	f := func(seed uint64) bool {
+		parts := int(seed%5 + 1)
 		name, title := propLabelText(seed, parts), propLabelText(seed>>8, parts)
 		// A blank title currently yields a blank label; the deterministic
 		// regression test for that finding lives with the fix.
@@ -147,8 +152,8 @@ func TestPropActivityRowsBounded(t *testing.T) {
 	f := func(calls int) bool {
 		m := activityChat(t)
 		calls = abs(calls) % 40
-		for i := 0; i < calls; i++ {
-			activityFinish(&m, fmt.Sprint(i), "", `{"status":"ok"}`)
+		for i := range calls {
+			activityFinish(&m, strconv.Itoa(i), "", `{"status":"ok"}`)
 		}
 		rows := m.activityRows()
 		if len(rows) > activityLimit {
@@ -159,10 +164,7 @@ func TestPropActivityRowsBounded(t *testing.T) {
 				return false
 			}
 		}
-		if m.activityCount() < len(rows) {
-			return false
-		}
-		return true
+		return m.activityCount() >= len(rows)
 	}
 	if err := quick.Check(f, propConfig(5, 60)); err != nil {
 		t.Fatal(err)
@@ -175,14 +177,11 @@ func TestPropActivityRowsStayBoundedWhileLive(t *testing.T) {
 	f := func(finished, live int) bool {
 		m := activityChat(t)
 		finished, live = abs(finished)%40, abs(live)%8
-		for i := 0; i < finished; i++ {
+		for i := range finished {
 			activityFinish(&m, fmt.Sprint("old", i), "done work", `{"status":"ok"}`)
 		}
-		var started []string
-		for i := 0; i < live; i++ {
-			call := fmt.Sprint("live", i)
-			activityStart(&m, call, "live work")
-			started = append(started, "live work")
+		for i := range live {
+			activityStart(&m, fmt.Sprint("live", i), "live work")
 		}
 		rows := m.activityRows()
 		if len(rows) > activityLimit {
@@ -190,7 +189,7 @@ func TestPropActivityRowsStayBoundedWhileLive(t *testing.T) {
 		}
 		// The live calls own the top rows, and the counter never undercounts them.
 		shown := min(live, 3)
-		for i := 0; i < shown; i++ {
+		for i := range shown {
 			if rows[i].Text != "live work" || rows[i].Tone != ToneActive {
 				t.Logf("finished=%d live=%d rows=%#v", finished, live, rows)
 				return false
@@ -280,8 +279,8 @@ func TestPropEstimatedCost(t *testing.T) {
 // carries: prose, OSC field separators, markup, escapes and long runs.
 func propNotifyText(seed uint64, parts int) string {
 	var b strings.Builder
-	for i := 0; i < parts; i++ {
-		switch int(seed>>uint(3*i)) % 9 {
+	for i := range parts {
+		switch (seed >> (3 * i)) % 9 {
 		case 0:
 			b.WriteString("reply done")
 		case 1:
@@ -420,8 +419,10 @@ func TestPropAppendZoxideMergesWithoutDuplicates(t *testing.T) {
 
 // --- fuzzyNames ----------------------------------------------------------
 
-var propTokens = []string{"alpha", "Beta", "gamma", "delta", "report", "x", "file", "notes"}
-var propSeps = []string{"-", "_", ".", "/", " ", ":", ""}
+var (
+	propTokens = []string{"alpha", "Beta", "gamma", "delta", "report", "x", "file", "notes"}
+	propSeps   = []string{"-", "_", ".", "/", " ", ":", ""}
+)
 
 // propFold is the documented search normalisation: lower case, spaces and the
 // separators -_.:/ dropped.
@@ -437,7 +438,7 @@ func propFold(s string) string {
 func propName(seed uint64) string {
 	var b strings.Builder
 	n := int(seed%3) + 1
-	for i := 0; i < n; i++ {
+	for i := range n {
 		b.WriteString(propSeps[(seed>>uint(i*3+1))%uint64(len(propSeps))])
 		b.WriteString(propTokens[(seed>>uint(i*3+6))%uint64(len(propTokens))])
 	}
@@ -461,7 +462,7 @@ func TestPropFuzzyNamesCompleteness(t *testing.T) {
 		}
 		var queries []string
 		// A nonempty prefix of the folded name, the whole name included.
-		keep := int(seed%uint64(len(fold))) + 1
+		keep := propIndex(seed, len(fold)) + 1
 		queries = append(queries, fold[:keep])
 		token := tokens[(seed>>4)%uint64(len(tokens))]
 		var runes []rune
@@ -474,8 +475,8 @@ func TestPropFuzzyNamesCompleteness(t *testing.T) {
 			return true
 		}
 		// A contiguous stretch of one token of the name.
-		at := int((seed >> 8) % uint64(len(runes)))
-		length := int((seed>>12)%uint64(len(runes)-at)) + 1
+		at := propIndex(seed>>8, len(runes))
+		length := propIndex(seed>>12, len(runes)-at) + 1
 		queries = append(queries, string(runes[at:at+length]))
 		// A subsequence of one token, starting at its first rune.
 		if len(runes) > 2 {
@@ -506,7 +507,7 @@ func TestPropFuzzyNamesCompleteness(t *testing.T) {
 // TestPropFuzzyNamesInvariants keeps the result a subset of the input with
 // usable underline offsets, ordered by the documented rank.
 func TestPropFuzzyNamesInvariants(t *testing.T) {
-	f := func(seed uint64, querySeed uint64) bool {
+	f := func(seed, querySeed uint64) bool {
 		n := int(seed % 5)
 		names := make([]string, n)
 		for i := range names {
@@ -611,7 +612,7 @@ var propSGR = regexp.MustCompile(`^\x1b\[([0-9;]*)m`)
 // grid can be read back without the writer's own ordering.
 var propDiacriticIndex = func() map[rune]int {
 	out := map[rune]int{}
-	for i := 0; i < 512; i++ {
+	for i := range 512 {
 		if _, ok := out[kitty.Diacritic(i)]; !ok {
 			out[kitty.Diacritic(i)] = i
 		}
@@ -629,7 +630,7 @@ func propDecodeThumbnail(t *testing.T, row string) (id int, cells []int, ok bool
 		return 0, nil, false
 	}
 	var params []int
-	for _, field := range strings.Split(match[1], ";") {
+	for field := range strings.SplitSeq(match[1], ";") {
 		n, err := strconv.Atoi(field)
 		if err != nil {
 			return 0, nil, false
@@ -646,7 +647,7 @@ func propDecodeThumbnail(t *testing.T, row string) (id int, cells []int, ok bool
 		return 0, nil, false
 	}
 	runes := []rune(row[len(match[0]):])
-	runes = runes[:len(runes)-len([]rune(ansi.Style{}.DefaultForegroundColor().String()))]
+	runes = runes[:len(runes)-len([]rune(ansi.Style{}.ForegroundColor(nil).String()))]
 	for i := 0; i+2 < len(runes); i += 3 {
 		if runes[i] != kitty.Placeholder {
 			return 0, nil, false
@@ -704,7 +705,7 @@ func TestPropCompactKeepsImageTools(t *testing.T) {
 	kinds := []EntryKind{EntryTool, EntryUser, EntryAssistant, EntryNote, EntryShell, EntryThinking}
 	f := func(kindIndex, images int, tools, other bool) bool {
 		entry := HistoryEntry{Kind: kinds[abs(kindIndex)%len(kinds)]}
-		for i := 0; i < abs(images)%4; i++ {
+		for i := range abs(images) % 4 {
 			entry.Images = append(entry.Images, daemon.ImageMetadata{Reference: fmt.Sprint("/sessions/s/history/e/image-", i+1)})
 		}
 		flags := DisplayFlags{Tools: tools}
@@ -729,10 +730,12 @@ func TestPropCompactKeepsImageTools(t *testing.T) {
 
 func propImages(seed uint64) []daemon.ImageMetadata {
 	var images []daemon.ImageMetadata
-	for i := 0; i < int(seed%4); i++ {
-		images = append(images, daemon.ImageMetadata{MimeType: daemon.ImageMimeType(fmt.Sprint("image/", seed%2)),
-			Width: int(seed%97) + 1, Height: int((seed>>7)%89) + 1, Bytes: int((seed>>13)%1000) + 1,
-			Reference: fmt.Sprint("/sessions/s/history/entry", i, "/image-", i+1)})
+	for i := range seed % 4 {
+		images = append(images, daemon.ImageMetadata{
+			MimeType: daemon.ImageMimeType(fmt.Sprint("image/", seed%2)),
+			Width:    int(seed%97) + 1, Height: int((seed>>7)%89) + 1, Bytes: int((seed>>13)%1000) + 1,
+			Reference: fmt.Sprint("/sessions/s/history/entry", i, "/image-", i+1),
+		})
 	}
 	return images
 }
@@ -754,6 +757,7 @@ func TestPropStreamImagesReachEntries(t *testing.T) {
 				user = entry
 			case EntryTool:
 				tool = entry
+			case EntryAssistant, EntryThinking, EntryShell, EntryNote, EntryError, EntryCompacted, EntryTurnEnd:
 			}
 		}
 		if user == nil || tool == nil {
@@ -765,8 +769,10 @@ func TestPropStreamImagesReachEntries(t *testing.T) {
 		}
 		// A replayed event for the same entry replaces its images.
 		replayed := propImages(seed >> 6)
-		activityEvent(&m, daemon.StreamEvent{Type: daemon.EventTool, EntryID: tool.ID, ToolName: tool.ToolName,
-			ToolResult: tool.ToolResult, Images: replayed, Replayed: true})
+		activityEvent(&m, daemon.StreamEvent{
+			Type: daemon.EventTool, EntryID: tool.ID, ToolName: tool.ToolName,
+			ToolResult: tool.ToolResult, Images: replayed, Replayed: true,
+		})
 		if !reflect.DeepEqual(m.History.Entries()[m.History.Find(tool.ID)].Images, replayed) {
 			t.Logf("replayed images not applied")
 			return false
@@ -810,26 +816,30 @@ func TestPropStreamImagesReachEntries(t *testing.T) {
 
 // activityFinish2 is activityFinish with images.
 func activityFinish2(m *ChatModel, id string, images []daemon.ImageMetadata) {
-	activityEvent(m, daemon.StreamEvent{Type: daemon.EventTool, EntryID: "tool-" + id, ProgressCallID: id, ToolName: "python",
-		ToolTitle: "work", ToolResult: `{"status":"ok"}`, Images: images})
+	activityEvent(m, daemon.StreamEvent{
+		Type: daemon.EventTool, EntryID: "tool-" + id, ProgressCallID: id, ToolName: "python",
+		ToolTitle: "work", ToolResult: `{"status":"ok"}`, Images: images,
+	})
 }
 
 // --- tool image selection ------------------------------------------------
 
 // propToolImages builds a history from the generated kinds and image counts.
-func propToolImages(kinds []int, counts []int, seed uint64) *BoundedHistory {
+func propToolImages(kinds, counts []int, seed uint64) *BoundedHistory {
 	history := NewBoundedHistory(500, 1<<20)
 	kindsOf := []EntryKind{EntryTool, EntryUser, EntryAssistant, EntryNote}
 	for i, count := range counts {
 		entry := HistoryEntry{ID: fmt.Sprint("entry-", i), Kind: kindsOf[abs(kinds[i%len(kinds)])%len(kindsOf)]}
-		for j := 0; j < abs(count)%4; j++ {
+		for j := range abs(count) % 4 {
 			ref := ""
 			if (seed>>uint(i+j))%5 != 0 {
 				// A small ref domain makes duplicates and ordering observable.
 				ref = fmt.Sprint("/sessions/s/history/entry", (i+j)%6, "/image-", (i*j)%3+1)
 			}
-			entry.Images = append(entry.Images, daemon.ImageMetadata{Reference: ref,
-				Width: int((seed>>uint(i*2+j))%90) + 1, Height: int((seed>>uint(i*3+j))%70) + 1})
+			entry.Images = append(entry.Images, daemon.ImageMetadata{
+				Reference: ref,
+				Width:     int((seed>>uint(i*2+j))%90) + 1, Height: int((seed>>uint(i*3+j))%70) + 1,
+			})
 		}
 		history.Append(entry)
 	}
@@ -854,18 +864,18 @@ func propSelectModel(history *BoundedHistory, open map[string]bool) []string {
 			order = append(order, image.Reference)
 		}
 	}
-	for i := len(entries) - 1; i >= 0; i-- {
-		if len(entries[i].Images) > 0 && open[entryKey(entries[i])] {
-			add(entries[i])
+	for _, entrie := range slices.Backward(entries) {
+		if len(entrie.Images) > 0 && open[entryKey(entrie)] {
+			add(entrie)
 		}
 	}
-	for i := len(entries) - 1; i >= 0; i-- {
-		add(entries[i])
+	for _, entrie := range slices.Backward(entries) {
+		add(entrie)
 	}
 	return order
 }
 
-func propSelect(t *testing.T, history *BoundedHistory, open map[string]bool, width int) ([]string, map[string]daemon.ImageMetadata) {
+func propSelect(t *testing.T, history *BoundedHistory, open map[string]bool, width int) []string {
 	t.Helper()
 	m := activityChat(t)
 	m.History = history
@@ -882,7 +892,7 @@ func propSelect(t *testing.T, history *BoundedHistory, open map[string]bool, wid
 			t.Fatalf("order names %q that wanted lacks", ref)
 		}
 	}
-	return refs, selection.wanted
+	return refs
 }
 
 // TestPropToolImageSelection keeps the retained previews equal to the model.
@@ -901,7 +911,7 @@ func TestPropToolImageSelection(t *testing.T) {
 				open[entryKey(entry)] = true
 			}
 		}
-		got, _ := propSelect(t, history, open, 80)
+		got := propSelect(t, history, open, 80)
 		want := propSelectModel(history, open)
 		if !slices.Equal(got, want) {
 			t.Logf("expanded=%v entries=%d got=%v want=%v", open, len(history.Entries()), got, want)
@@ -922,14 +932,14 @@ func TestPropToolImageSelectionCap(t *testing.T) {
 		// with images to spare, where the in-entry guard is what stops it.
 		entries = abs(entries)%6 + 5
 		history := NewBoundedHistory(500, 1<<20)
-		for i := 0; i < entries; i++ {
+		for i := range entries {
 			entry := HistoryEntry{ID: fmt.Sprint("entry-", i), Kind: EntryTool}
-			for j := 0; j < abs(perEntry+i)%4+1; j++ {
+			for j := range abs(perEntry+i)%4 + 1 {
 				entry.Images = append(entry.Images, daemon.ImageMetadata{Reference: fmt.Sprint("/sessions/s/history/entry", i, "/image-", j+1)})
 			}
 			history.Append(entry)
 		}
-		got, _ := propSelect(t, history, map[string]bool{}, 80)
+		got := propSelect(t, history, map[string]bool{}, 80)
 		want := propSelectModel(history, map[string]bool{})
 		if len(got) > maxToolImagePreviews || !slices.Equal(got, want) {
 			t.Logf("entries=%d perEntry=%d got %d want %d", entries, perEntry, len(got), len(want))
@@ -945,7 +955,7 @@ func TestPropToolImageSelectionCap(t *testing.T) {
 // TestPropToolImageSelectionCache keeps the cached selection in step with the
 // history and the open set, including in-place edits of that set.
 func TestPropToolImageSelectionCache(t *testing.T) {
-	f := func(seed uint64, prepend bool, expand bool) bool {
+	f := func(seed uint64, prepend, expand bool) bool {
 		history := propToolImages([]int{0, 1, 0}, []int{2, 2, 2}, seed)
 		open := map[string]bool{}
 		m := activityChat(t)
@@ -968,7 +978,7 @@ func TestPropToolImageSelectionCache(t *testing.T) {
 		}
 		if prepend {
 			older := HistoryEntry{ID: "older", Kind: EntryTool}
-			for j := 0; j < 2; j++ {
+			for j := range 2 {
 				older.Images = append(older.Images, daemon.ImageMetadata{Reference: fmt.Sprint("/sessions/s/history/older/image-", j+1)})
 			}
 			history.Prepend([]HistoryEntry{older})
@@ -1002,12 +1012,12 @@ func TestPropCurrentRowNamesHighlighted(t *testing.T) {
 	f := func(rows, cursor, mode int) bool {
 		doc := &PageDocument{}
 		rows = abs(rows) % 5
-		for i := 0; i < rows; i++ {
-			doc.Rows = append(doc.Rows, PageRow{ID: protocol.ID(fmt.Sprint("row", i)), Text: fmt.Sprint("row ", i)})
+		for i := range rows {
+			doc.Rows = append(doc.Rows, PageRow{ID: fmt.Sprint("row", i), Text: fmt.Sprint("row ", i)})
 		}
 		m := PageViewModel{Doc: doc}
 		for i := range doc.Rows {
-			m.rows = append(m.rows, listEntry{key: string(doc.Rows[i].ID)})
+			m.rows = append(m.rows, listEntry{key: doc.Rows[i].ID})
 			m.shown = append(m.shown, listShown{row: i})
 		}
 		m.Cursor = abs(cursor) % max(1, rows)

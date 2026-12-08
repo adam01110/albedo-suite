@@ -31,7 +31,7 @@ class PromptContextTests(unittest.TestCase):
             return python(self.code) if self.code else text("ok")
 
         self.provider = Provider(reply)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol=self.protocol)
         self.app.__enter__()
         self.addCleanup(self.app.__exit__, None, None, None)

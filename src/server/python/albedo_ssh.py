@@ -22,7 +22,6 @@ including bundles staged before managed environments. `hosts` lists the `Host`
 names of ~/.ssh/config and its includes, patterns left out.
 """
 
-import glob
 import hashlib
 import io
 import json
@@ -33,14 +32,14 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
+lazy import tarfile  # staging a host is rare; not worth every kernel's boot
+lazy import tomllib
 
 import albedo_bundle
 import albedo_uv
-
-if TYPE_CHECKING:
-    import tarfile
 
 CONNECT_TIMEOUT = 10  # seconds ssh may take to reach a host
 PROBE_TIMEOUT = 30  # seconds for the whole probe command
@@ -60,9 +59,9 @@ def control_dir() -> str:
     """Control sockets live under /tmp when it fits, else the temp dir: unix
     socket paths are capped (~104 bytes on macOS) and %C hashes to 40 more,
     so neither ALBEDO_HOME nor macOS's deep $TMPDIR may be on the path."""
-    control = os.path.join("/tmp", "albedo-ssh-cm")
+    control = str(Path("/tmp") / "albedo-ssh-cm")
     if len(control) + 42 > 104:
-        control = os.path.join(tempfile.gettempdir(), "albedo-ssh-cm")
+        control = str(Path(tempfile.gettempdir()) / "albedo-ssh-cm")
     return control
 
 
@@ -72,12 +71,13 @@ def multiplexing(target: str) -> tuple[str, str]:
     opened carries albedo too and albedo's carries theirs; else albedo's.
     `ssh -G` only reads the config."""
     try:
-        done = subprocess.run(
-            ["ssh", "-G", target],
+        done = subprocess.run(  # noqa: S603  # vetted ssh -G config query
+            ["ssh", "-G", target],  # noqa: S607  # ssh is resolved via PATH
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=5,
+            check=False,
         )
         lines = done.stdout.splitlines() if done.returncode == 0 else []
     except OSError, subprocess.SubprocessError:
@@ -131,7 +131,7 @@ def sign_in(target: str) -> list[str]:
 
 def options(control: str, persist: str) -> list[str]:
     """The ssh argv prefix riding the master at `control`."""
-    os.makedirs(control_dir(), exist_ok=True)
+    Path(control_dir()).mkdir(exist_ok=True, parents=True)
     return [
         "ssh",
         "-o",
@@ -155,13 +155,13 @@ def agent_socket() -> str | None:
     if "SSH_AUTH_SOCK" in os.environ:
         return os.environ["SSH_AUTH_SOCK"]
     for candidate in (
-        os.path.expanduser("~/.ssh/agent.sock"),
-        os.path.expanduser(
+        Path("~/.ssh/agent.sock").expanduser(),
+        Path(
             "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
-        ),
+        ).expanduser(),
     ):
-        if os.path.exists(candidate):
-            return candidate
+        if candidate.exists():
+            return str(candidate)
     return None
 
 
@@ -338,7 +338,7 @@ def _shipped(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
     if info.name == "./package.nix":
         return None
     parts = info.name.split("/")
-    skipped = any(p == "__pycache__" or p.startswith(".") and p != "." for p in parts)
+    skipped = any(p == "__pycache__" or (p.startswith(".") and p != ".") for p in parts)
     if skipped:
         return None
     if info.isdir():
@@ -349,8 +349,6 @@ def _shipped(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
 
 
 def archive() -> bytes:
-    import tarfile  # staging a host is rare; not worth every kernel's boot
-
     with io.BytesIO() as data:
         with tarfile.open(fileobj=data, mode="w") as tar:
             tar.add(str(albedo_bundle.ROOT), arcname=".", filter=_shipped)
@@ -365,7 +363,8 @@ def stage_script(remote: str) -> str:
         "parent=${dest%/*}; name=${dest##*/}; "
         'set -eu; mkdir -p "$parent"; tmp=$(mktemp -d "$dest.part.XXXXXX"); '
         # A losing publisher removes its own tree, read-only directories included.
-        """trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT; mkdir "$tmp/$name"; """
+        """trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT; """
+        'mkdir "$tmp/$name"; '
         'tar -C "$tmp/$name" -xf -; '
         # Renaming a directory into another parent rewrites its "..", which
         # needs write access to that directory even when Nix shipped it read-only.
@@ -377,13 +376,14 @@ def stage_script(remote: str) -> str:
 def run(
     target: str, script: str, timeout: float, data: bytes | None = None
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603  # vetted ssh argv list
         [*base(target), target, script],
         input=data,
         stdin=None if data is not None else subprocess.DEVNULL,
         capture_output=True,
         timeout=timeout,
         env=env(target),
+        check=False,
     )
 
 
@@ -409,8 +409,6 @@ def failure(stderr: str) -> tuple[Literal["needs_auth", "unreachable"], str]:
 
 def python_floor() -> tuple[int, int]:
     """The kernel project's inclusive major/minor floor also selects a fallback."""
-    import tomllib
-
     with (albedo_bundle.ROOT / "pyproject.toml").open("rb") as project:
         requirement = tomllib.load(project)["project"]["requires-python"]
     match = re.fullmatch(r">=([0-9]+)\.([0-9]+)", requirement)
@@ -492,60 +490,16 @@ def _discover_python_script(candidate: str | None, floor: tuple[int, int]) -> st
     )
 
 
-def probe(
-    target: str,
-    step: Callable[[str], None] = lambda _: None,
-    candidate: str | None = None,
+def _validate_probe_python(
+    answer: dict[str, object],
+    done: subprocess.CompletedProcess[bytes],
+    python: str,
+    fallback: str,
     *,
-    remote_cwd: str | None = None,
-) -> dict[str, object]:
-    control, persist = multiplexing(target)
-    answer: dict[str, object] = {
-        "host": target,
-        "argv": [*options(control, persist), target],
-        "control": control,
-    }
-    bundle = staged_name()
-    floor = python_floor()
-    fallback = ".".join(map(str, floor))
-    command = candidate if candidate is not None else "python3"
-    discover = _discover_python_script(candidate, floor)
-    directory = f"CDPATH= cd -- {shlex.quote(remote_cwd)} && " if remote_cwd else ""
-    try:
-        done = run(
-            target,
-            in_login_shell(
-                PROBE.format(
-                    bundle=bundle,
-                    discover=discover,
-                    default_cmd=shlex.quote(command),
-                    directory=directory,
-                )
-            ),
-            PROBE_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired:
-        return {**answer, "state": "unreachable", "detail": "ssh timed out"}
-    except OSError as error:
-        return {**answer, "state": "unreachable", "detail": f"ssh: {error}"}
-    fields = done.stdout.decode(errors="replace").splitlines()
-    if done.returncode == 255 or len(fields) != 7:
-        state, detail = failure(done.stderr.decode(errors="replace"))
-        return {**answer, "state": state, "detail": detail}
-    system, arch, home, cpus, python, discovered, staged = (
-        field.strip() for field in fields
-    )
-    if candidate is None and discovered and python not in ("none", "invalid-cwd"):
-        command = discovered
-    interpreter = shlex.quote(command)
-    answer.update(
-        os=system,
-        arch=arch,
-        home=home,
-        cpus=int(cpus) if cpus.isdigit() and int(cpus) > 0 else 1,
-        python=python,
-    )
-    supported = supports_python(python, floor)
+    candidate: str | None,
+    remote_cwd: str | None,
+    supported: bool,
+) -> dict[str, object] | None:
     if python == "invalid-cwd":
         stderr = done.stderr.decode(errors="replace").strip()[-500:]
         return {
@@ -564,111 +518,300 @@ def probe(
             "state": "unsupported",
             "detail": f"requested remote Python {candidate!r}: {detail}",
         }
-    if staged != "staged":
-        step("staging")
-        try:
-            staging = run(
-                target,
-                in_login_shell(stage_script(f"$HOME/{bundle}")),
-                STAGE_TIMEOUT,
-                archive(),
+    return None
+
+
+def _stage_bundle(
+    target: str,
+    bundle: str,
+    answer: dict[str, object],
+    step: Callable[[str], None],
+) -> dict[str, object] | None:
+    step("staging")
+    try:
+        staging = run(
+            target,
+            in_login_shell(stage_script(f"$HOME/{bundle}")),
+            STAGE_TIMEOUT,
+            archive(),
+        )
+    except subprocess.TimeoutExpired:
+        return {**answer, "state": "unreachable", "detail": "staging timed out"}
+    except OSError as error:
+        return {**answer, "state": "unreachable", "detail": f"staging: {error}"}
+    if staging.returncode != 0:
+        detail = staging.stderr.decode(errors="replace").strip()[-500:]
+        return {
+            **answer,
+            "state": "unreachable",
+            "detail": f"staging failed: {detail}",
+        }
+    return None
+
+
+def _managed_python_cmd(
+    home: str,
+    floor: tuple[int, ...],
+    fallback: str,
+    tool: str,
+    python: str,
+) -> str:
+    uv_python_dir = shlex.quote(home + "/" + STAGED_DIR + "/python")
+    uv_python = (
+        f"export UV_PYTHON_INSTALL_DIR={uv_python_dir}; "
+        f"{tool} --no-config python install --no-bin {fallback} >&2 && "
+        f"py=$({tool} --no-config python find --managed-python {fallback})"
+    )
+    if python != "none":
+        return f'{{ {uv_python}; }} && "$py"'
+    py_ok = (
+        '"$cand" -c "import sys; '
+        "raise SystemExit("
+        f'0 if sys.version_info >= ({floor[0]}, {floor[1]}) else 1)" '
+        "2>/dev/null"
+    )
+    return (
+        "{ py=''; "
+        f"if {_nixos_shell_test()}; then "
+        "  if command -v nix >/dev/null 2>&1; then "
+        "    out=$(nix build --no-link --print-out-paths "
+        "nixpkgs#python3 2>/dev/null || true); "
+        '    cand="$out/bin/python3"; '
+        '    [ -n "$out" ] && [ -x "$cand" ] '
+        f'&& {py_ok} && py="$cand"; '
+        "  fi; "
+        '  if [ -z "$py" ] '
+        "&& command -v nix-build >/dev/null 2>&1; then "
+        "    out=$(nix-build '<nixpkgs>' -A python3 "
+        "--no-out-link 2>/dev/null || true); "
+        '    cand="$out/bin/python3"; '
+        '    [ -n "$out" ] && [ -x "$cand" ] '
+        f'&& {py_ok} && py="$cand"; '
+        "  fi; "
+        "fi; "
+        f'if [ -z "$py" ]; then {uv_python}; fi; }} && "$py"'
+    )
+
+
+def _finish_probe_env(
+    prepared: subprocess.CompletedProcess[bytes],
+    target: str,
+    home: str,
+    root: str,
+    answer: dict[str, object],
+    *,
+    python: str,
+    fallback: str,
+    supported: bool,
+) -> dict[str, object]:
+    if prepared.returncode == 255:
+        state, detail = failure(prepared.stderr.decode(errors="replace"))
+        return {**answer, "state": state, "detail": detail}
+    executable = prepared.stdout.decode().strip()
+    if prepared.returncode or not executable.startswith("/"):
+        detail = prepared.stderr.decode(errors="replace").strip()[-1600:]
+        if not detail:
+            detail = (
+                f"preparation exited with status {prepared.returncode}"
+                if prepared.returncode
+                else "preparation returned no interpreter path"
             )
-        except subprocess.TimeoutExpired:
-            return {**answer, "state": "unreachable", "detail": "staging timed out"}
-        except OSError as error:
-            return {**answer, "state": "unreachable", "detail": f"staging: {error}"}
-        if staging.returncode != 0:
-            detail = staging.stderr.decode(errors="replace").strip()[-500:]
-            return {
-                **answer,
-                "state": "unreachable",
-                "detail": f"staging failed: {detail}",
-            }
-    root = f"{home}/{bundle}"
+        return {
+            **answer,
+            "state": "unsupported",
+            "detail": f"kernel environment: {detail}",
+        }
+    answer.update(
+        _commands(target, home, bundle=root, executable=executable),
+        executable=executable,
+        python=python if supported else fallback,
+    )
+    return {**answer, "state": "ready", "detail": ""}
+
+
+@dataclass(frozen=True)
+class _ProbeInfo:
+    system: str
+    arch: str
+    home: str
+    python: str
+    command: str
+    staged: str
+    supported: bool
+
+
+def _run_probe_script(
+    target: str,
+    bundle: str,
+    floor: tuple[int, int],
+    *,
+    candidate: str | None,
+    remote_cwd: str | None,
+) -> subprocess.CompletedProcess[bytes] | tuple[str, str]:
+    command = candidate if candidate is not None else "python3"
+    discover = _discover_python_script(candidate, floor)
+    directory = f"CDPATH= cd -- {shlex.quote(remote_cwd)} && " if remote_cwd else ""
+    script = PROBE.format(
+        bundle=bundle,
+        discover=discover,
+        default_cmd=shlex.quote(command),
+        directory=directory,
+    )
+    try:
+        return run(target, in_login_shell(script), PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return ("unreachable", "ssh timed out")
+    except OSError as error:
+        return ("unreachable", f"ssh: {error}")
+
+
+def _parse_probe_output(
+    done: subprocess.CompletedProcess[bytes],
+    floor: tuple[int, int],
+    answer: dict[str, object],
+    *,
+    candidate: str | None,
+    remote_cwd: str | None,
+) -> _ProbeInfo | dict[str, object]:
+    fields = [
+        line.strip() for line in done.stdout.decode(errors="replace").splitlines()
+    ]
+    if done.returncode == 255 or len(fields) != 7:
+        state, detail = failure(done.stderr.decode(errors="replace"))
+        return {**answer, "state": state, "detail": detail}
+    cpus, python, discovered = fields[3], fields[4], fields[5]
+    command = (
+        discovered
+        if candidate is None and discovered and python not in ("none", "invalid-cwd")
+        else (candidate if candidate is not None else "python3")
+    )
+    answer.update(
+        os=fields[0],
+        arch=fields[1],
+        home=fields[2],
+        cpus=int(cpus) if cpus.isdigit() and int(cpus) > 0 else 1,
+        python=python,
+    )
+    supported = supports_python(python, floor)
+    invalid = _validate_probe_python(
+        answer,
+        done,
+        python,
+        ".".join(map(str, floor)),
+        candidate=candidate,
+        remote_cwd=remote_cwd,
+        supported=supported,
+    )
+    if invalid is not None:
+        return invalid
+    return _ProbeInfo(
+        fields[0], fields[1], fields[2], python, command, fields[6], supported
+    )
+
+
+def _probe_env_check(
+    root: str,
+    command: str,
+    remote_cwd: str | None,
+    *,
+    supported: bool,
+) -> tuple[str, str]:
+    directory = f"CDPATH= cd -- {shlex.quote(remote_cwd)} && " if remote_cwd else ""
     current = selector(root, command, remote_cwd)
     source = "host" if supported else "managed"
     setup = shlex.join([f"{root}/albedo_remote_env.py", current, source])
     if supported:
-        check = f"{directory}{interpreter} {setup}"
-    else:
-        cached = shlex.quote(current)
-        check = (
-            f"if envdir=$(CDPATH= cd -P {cached} 2>/dev/null && pwd -P); then "
-            f'"$envdir/bin/python" -E {setup} 2>/dev/null '
-            "|| echo cold; else echo cold; fi"
+        return setup, f"{directory}{shlex.quote(command)} {setup}"
+    cached = shlex.quote(current)
+    check = (
+        f"if envdir=$(CDPATH= cd -P {cached} 2>/dev/null && pwd -P); then "
+        f'"$envdir/bin/python" -E {setup} 2>/dev/null '
+        "|| echo cold; else echo cold; fi"
+    )
+    return setup, check
+
+
+def _prepare_remote_env(
+    target: str,
+    info: _ProbeInfo,
+    root: str,
+    floor: tuple[int, int],
+    *,
+    step: Callable[[str], None],
+    remote_cwd: str | None,
+) -> subprocess.CompletedProcess[bytes]:
+    setup, check = _probe_env_check(
+        root, info.command, remote_cwd, supported=info.supported
+    )
+    prepared = run(target, in_login_shell(check), PROBE_TIMEOUT)
+    if prepared.stdout.strip() == b"cold" and prepared.returncode == 0:
+        step("staging")
+        tool = shlex.quote(
+            albedo_uv.ensure_uv(target, info.system, info.arch, info.home)
         )
-    try:
-        prepared = run(target, in_login_shell(check), PROBE_TIMEOUT)
-        if prepared.stdout.strip() == b"cold" and prepared.returncode == 0:
-            step("staging")
-            tool = shlex.quote(albedo_uv.ensure_uv(target, system, arch, home))
-            if not supported:
-                uv_python_dir = shlex.quote(home + "/" + STAGED_DIR + "/python")
-                uv_python = (
-                    f"export UV_PYTHON_INSTALL_DIR={uv_python_dir}; "
-                    f"{tool} --no-config python install --no-bin {fallback} >&2 && "
-                    f"py=$({tool} --no-config python find --managed-python {fallback})"
-                )
-                if python == "none":
-                    py_ok = (
-                        '"$cand" -c "import sys; '
-                        "raise SystemExit("
-                        f'0 if sys.version_info >= ({floor[0]}, {floor[1]}) else 1)" '
-                        "2>/dev/null"
-                    )
-                    interpreter = (
-                        "{ py=''; "
-                        f"if {_nixos_shell_test()}; then "
-                        "  if command -v nix >/dev/null 2>&1; then "
-                        "    out=$(nix build --no-link --print-out-paths "
-                        "nixpkgs#python3 2>/dev/null || true); "
-                        '    cand="$out/bin/python3"; '
-                        '    [ -n "$out" ] && [ -x "$cand" ] '
-                        f'&& {py_ok} && py="$cand"; '
-                        "  fi; "
-                        '  if [ -z "$py" ] '
-                        "&& command -v nix-build >/dev/null 2>&1; then "
-                        "    out=$(nix-build '<nixpkgs>' -A python3 "
-                        "--no-out-link 2>/dev/null || true); "
-                        '    cand="$out/bin/python3"; '
-                        '    [ -n "$out" ] && [ -x "$cand" ] '
-                        f'&& {py_ok} && py="$cand"; '
-                        "  fi; "
-                        "fi; "
-                        f'if [ -z "$py" ]; then {uv_python}; fi; }} && "$py"'
-                    )
-                else:
-                    interpreter = f'{{ {uv_python}; }} && "$py"'
-            prepared = run(
-                target,
-                in_login_shell(f"{directory}{interpreter} {setup} {tool}"),
-                ENV_TIMEOUT,
+        interpreter = (
+            shlex.quote(info.command)
+            if info.supported
+            else _managed_python_cmd(
+                info.home, floor, ".".join(map(str, floor)), tool, info.python
             )
-        if prepared.returncode == 255:
-            state, detail = failure(prepared.stderr.decode(errors="replace"))
-            return {**answer, "state": state, "detail": detail}
-        executable = prepared.stdout.decode().strip()
-        if prepared.returncode or not executable.startswith("/"):
-            detail = prepared.stderr.decode(errors="replace").strip()[-1600:]
-            if not detail:
-                detail = (
-                    f"preparation exited with status {prepared.returncode}"
-                    if prepared.returncode
-                    else "preparation returned no interpreter path"
-                )
-            return {
-                **answer,
-                "state": "unsupported",
-                "detail": f"kernel environment: {detail}",
-            }
-        answer.update(
-            _commands(target, home, bundle=root, executable=executable),
-            executable=executable,
-            python=python if supported else fallback,
+        )
+        directory = f"CDPATH= cd -- {shlex.quote(remote_cwd)} && " if remote_cwd else ""
+        prepared = run(
+            target,
+            in_login_shell(f"{directory}{interpreter} {setup} {tool}"),
+            ENV_TIMEOUT,
+        )
+    return prepared
+
+
+def probe(
+    target: str,
+    step: Callable[[str], None] = lambda _: None,
+    candidate: str | None = None,
+    *,
+    remote_cwd: str | None = None,
+) -> dict[str, object]:
+    control, persist = multiplexing(target)
+    answer: dict[str, object] = {
+        "host": target,
+        "argv": [*options(control, persist), target],
+        "control": control,
+    }
+    bundle = staged_name()
+    floor = python_floor()
+    probed = _run_probe_script(
+        target, bundle, floor, candidate=candidate, remote_cwd=remote_cwd
+    )
+    if isinstance(probed, tuple):
+        return {**answer, "state": probed[0], "detail": probed[1]}
+    info = _parse_probe_output(
+        probed, floor, answer, candidate=candidate, remote_cwd=remote_cwd
+    )
+    if not isinstance(info, _ProbeInfo):
+        return info
+    if (
+        info.staged != "staged"
+        and (staged_error := _stage_bundle(target, bundle, answer, step)) is not None
+    ):
+        return staged_error
+    root = f"{info.home}/{bundle}"
+    try:
+        prepared = _prepare_remote_env(
+            target, info, root, floor, step=step, remote_cwd=remote_cwd
+        )
+        return _finish_probe_env(
+            prepared,
+            target,
+            info.home,
+            root,
+            answer,
+            python=info.python,
+            fallback=".".join(map(str, floor)),
+            supported=info.supported,
         )
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         return {**answer, "state": "unsupported", "detail": str(error)}
-    return {**answer, "state": "ready", "detail": ""}
 
 
 def _read_lines(path: str) -> list[str]:
@@ -682,10 +825,10 @@ def _read_lines(path: str) -> list[str]:
 def known_hosts(ssh_dir: str | None = None) -> list[str]:
     """Plain hostnames in ~/.ssh/known_hosts(2), skipping hashed entries,
     markers, wildcards and raw IP addresses."""
-    base_dir = ssh_dir or os.path.expanduser("~/.ssh")
+    base_dir = Path(ssh_dir) if ssh_dir else Path("~/.ssh").expanduser()
     names: list[str] = []
     for filename in ("known_hosts", "known_hosts2"):
-        for line in _read_lines(os.path.join(base_dir, filename)):
+        for line in _read_lines(str(base_dir / filename)):
             stripped = line.strip()
             if not stripped or stripped.startswith(("#", "@")):
                 continue
@@ -705,7 +848,7 @@ def config_hosts(path: str | None = None, seen: set[str] | None = None) -> list[
     """`Host` names in ~/.ssh/config (and its includes) followed by plain
     hostnames from ~/.ssh/known_hosts, in order, without patterns."""
     top = seen is None and path is None
-    path = path or os.path.expanduser("~/.ssh/config")
+    path = path or str(Path("~/.ssh/config").expanduser())
     seen = set() if seen is None else seen
     if path in seen:
         return []
@@ -721,13 +864,17 @@ def config_hosts(path: str | None = None, seen: set[str] | None = None) -> list[
             names += [w for w in words[1:] if not any(c in w for c in "*?!")]
         elif keyword == "include":
             for pattern in words[1:]:
-                expanded = os.path.expanduser(pattern)
-                if not os.path.isabs(expanded):
-                    expanded = os.path.join(os.path.expanduser("~/.ssh"), expanded)
-                for included in sorted(glob.glob(expanded)):
+                expanded = Path(pattern).expanduser()
+                if not expanded.is_absolute():
+                    expanded = Path("~/.ssh").expanduser() / expanded
+                expanded = Path(os.path.normpath(expanded))
+                anchor = expanded.anchor
+                rel = str(expanded)[len(anchor) :]
+                matches = Path(anchor).glob(rel) if rel else [expanded]
+                for included in sorted(str(p) for p in matches):
                     names += config_hosts(included, seen)
     if top:
-        names += known_hosts(os.path.dirname(path))
+        names += known_hosts(str(Path(path).parent))
     return list(dict.fromkeys(names))
 
 
@@ -737,14 +884,14 @@ def announce(step: str) -> None:
 
 def fetch_snapshot(target: str, source: str, archive: str, digest: str) -> None:
     """Copy the original from an SSH kernel before retiring its run directory."""
-    if re.fullmatch("[0-9a-f]{64}", digest) is None:
+    if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         raise ValueError("invalid snapshot digest")
-    original = os.path.join(source + ".originals", digest + ".state")
-    os.makedirs(archive, mode=0o700, exist_ok=True)
+    original = str(Path(source + ".originals") / (digest + ".state"))
+    Path(archive).mkdir(mode=0o700, exist_ok=True, parents=True)
     fd, temporary = tempfile.mkstemp(dir=archive, prefix=".copy-")
     try:
         with os.fdopen(fd, "w+b") as out:
-            subprocess.run(
+            subprocess.run(  # noqa: S603  # vetted ssh argv list
                 [*base(target), target, "cat < " + shlex.quote(original)],
                 stdin=subprocess.DEVNULL,
                 stdout=out,
@@ -755,10 +902,10 @@ def fetch_snapshot(target: str, source: str, archive: str, digest: str) -> None:
             out.seek(0)
             if hashlib.file_digest(out, "sha256").hexdigest() != digest:
                 raise ValueError("incomplete or changed remote snapshot")
-        os.replace(temporary, os.path.join(archive, digest + ".state"))
+        Path(temporary).replace(Path(archive) / (digest + ".state"))
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        if Path(temporary).exists():
+            Path(temporary).unlink()
 
 
 def main(argv: list[str]) -> int:

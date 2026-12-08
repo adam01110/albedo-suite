@@ -1,6 +1,6 @@
 {
  "harness.py": {
-  "sha256": "f0a8174d0ae15e34dcf82e4982f4aaba8cedee9b7327df36390076e1458f4493",
+  "sha256": "1007d833b7c8bbd667181675d32b2a7a90b46f53e5c1126a48df8fe6468c9fa5",
   "replacements": [
    [
     "def prompt_text(request: dict[str, Any]) -> str:",
@@ -25,46 +25,11 @@
   ]
  },
  "kernel_detach_test.py": {
-  "sha256": "4e87d84b68cfc377f0d9e2a8d8fd6a03e5f07a5410cb6d1de7503c34eaf66576",
+  "sha256": "d0eead3784e7233d02771431e0331b0aeb64964599719df8025a055ef4f154cc",
   "replacements": [
    [
     "item[\"content\"] for item in request[\"input\"] if item.get(\"role\") == \"user\"",
     "harness.message_text(item) for item in request[\"input\"] if item.get(\"role\") == \"user\""
-   ]
-  ]
- },
- "repetition_test.py": {
-  "sha256": "837e760b637815b6c912fcd62f87436e7f3fbc5741a8560295e113cef6f43cd8",
-  "replacements": [
-   [
-    "import unittest\n",
-    "import unittest\n\nimport harness\n"
-   ],
-   [
-    "                item[\"content\"]",
-    "                harness.message_text(item)"
-   ]
-  ]
- },
- "image_limits_test.py": {
-  "sha256": "85148f3783cccc4ecf1bb529197f21a70737347a5bcbbe49dfc7184c58e40966",
-  "replacements": [
-   [
-    "harness.strip_timestamp(last.get(\"content\"))",
-    "harness.strip_timestamp(harness.message_text(last))"
-   ]
-  ]
- },
- "history_content_test.py": {
-  "sha256": "03d70cb197b6f96b088dfa96229881fbef5a7b97136f89006276a4a10cdd7235",
-  "replacements": [
-   [
-    "from harness import Albedo, Provider, Reply, exclusive, operation_id, python, text",
-    "import harness\nfrom harness import Albedo, Provider, Reply, exclusive, operation_id, python, text"
-   ],
-   [
-    "                item[\"content\"]\n                for item in ",
-    "                harness.message_text(item)\n                for item in "
    ]
   ]
  }

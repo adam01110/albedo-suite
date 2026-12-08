@@ -29,7 +29,7 @@ func contextMarkdown(content string) string {
 			tags = nil
 		}
 	}
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimSpace(line)
 		open := len(tags) > 0 && trimmed != "" && !strings.HasSuffix(strings.TrimSpace(tags[len(tags)-1]), ">")
 		if fence == "" && (open || strings.HasPrefix(trimmed, "<") && strings.Contains(trimmed, ">")) {

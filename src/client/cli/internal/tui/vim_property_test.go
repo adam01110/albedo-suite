@@ -7,15 +7,18 @@ package tui
 // compared exhaustively over small buffers.
 
 import (
-	"albedo/cli/internal/daemon"
 	"fmt"
-	"github.com/charmbracelet/x/ansi"
 	"math/rand"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
 )
 
 // ---------- independent reference helpers ----------
@@ -44,12 +47,12 @@ func refRows(text []rune) (rows [][]rune, starts []int) {
 			start = i + 1
 		}
 	}
-	return
+	return rows, starts
 }
 
 func refRowCol(text []rune, pos int) (int, int) {
 	rows, starts := refRows(text)
-	for r := len(rows) - 1; r >= 0; r-- {
+	for r := range slices.Backward(rows) {
 		if pos >= starts[r] {
 			return r, pos - starts[r]
 		}
@@ -151,18 +154,18 @@ func refMotion(text []rune, pos int, key string, count int, explicit bool) int {
 
 // refPairBrute enumerates every balanced pair and picks the count-th
 // smallest one containing pos: an exhaustive oracle for small buffers.
-func refPairBrute(text []rune, pos int, open, close rune, count int) (int, int, bool) {
+func refPairBrute(text []rune, pos int, opener, closer rune, count int) (int, int, bool) {
 	type span struct{ a, b int }
 	var spans []span
 	for a := range text {
-		if text[a] != open {
+		if text[a] != opener {
 			continue
 		}
 		depth := 0
 		for b := a + 1; b < len(text); b++ {
-			if text[b] == open {
+			if text[b] == opener {
 				depth++
-			} else if text[b] == close {
+			} else if text[b] == closer {
 				if depth == 0 {
 					spans = append(spans, span{a, b})
 					break
@@ -356,7 +359,7 @@ func TestPropVimTextObjectsExhaustive(t *testing.T) {
 						cases++
 						if ok != wok || ok && (span.start != wa || span.end != wb) {
 							failures++
-							cross := ok && strings.ContainsRune(string(text[span.start:span.end]), '\n') && !(wok && strings.ContainsRune(string(text[wa:wb]), '\n'))
+							cross := ok && strings.ContainsRune(string(text[span.start:span.end]), '\n') && (!wok || !strings.ContainsRune(string(text[wa:wb]), '\n'))
 							bucket := fmt.Sprintf("%d%c%c ok=%v/%v crossesLine=%v", count, map[bool]rune{true: 'a', false: 'i'}[around], obj, ok, wok, cross)
 							if buckets[bucket] == 0 {
 								t.Logf("first %s: %q pos %d got %d..%d want %d..%d", bucket, string(text), pos, span.start, span.end, wa, wb)
@@ -453,7 +456,6 @@ func (s *refState) opRange(op, key string, count int, explicit bool) (int, int, 
 		return lineRange(min(row, tr), max(row, tr))
 	}
 	if op == "c" && key == "w" && s.pos < len(text) && refClass(text[s.pos]) != 0 {
-		key = "e"
 		// cw on a word changes through the end of its word, like ce from inside it.
 		q := s.pos
 		for q+1 < len(text) && refClass(text[q+1]) == refClass(text[s.pos]) {
@@ -466,7 +468,7 @@ func (s *refState) opRange(op, key string, count int, explicit bool) (int, int, 
 	}
 	if refVimParity && key == "l" {
 		// Vim: an operator with l may reach past the last character.
-		row, col := refRowCol(text, s.pos)
+		_, col := refRowCol(text, s.pos)
 		return s.pos, starts[row] + min(len(rows[row]), col+count), false
 	}
 	t := refMotion(text, s.pos, key, count, explicit)
@@ -754,13 +756,13 @@ func (g *vimGen) opOf(kind string, s *refState, _ string) vimOp {
 			var hits []int
 			if k == "f" || k == "t" {
 				for i := col + 1; i < len(line); i++ {
-					if line[i] == char && !(repeat && k == "t" && i == col+1) {
+					if line[i] == char && (!repeat || k != "t" || i != col+1) {
 						hits = append(hits, i)
 					}
 				}
 			} else {
 				for i := col - 1; i >= 0; i-- {
-					if line[i] == char && !(repeat && k == "T" && i == col-1) {
+					if line[i] == char && (!repeat || k != "T" || i != col-1) {
 						hits = append(hits, i)
 					}
 				}
@@ -982,7 +984,8 @@ type vimMismatch struct {
 
 // runVimHistory replays one generated history; returns the first mismatch.
 func runVimHistory(t *testing.T, seed int64, steps int, swarm bool) (trace []string, mismatch *vimMismatch, modeledOps int) {
-	r := rand.New(rand.NewSource(seed))
+	t.Helper()
+	r := propsSeed(seed)
 	alphabet := []rune{'a', 'b', ' ', '.', '\n', 'é', '日', '(', ')', '"', '_'}
 	weights := map[string]int{}
 	for _, k := range vimOpKinds {
@@ -1090,7 +1093,7 @@ func runVimHistory(t *testing.T, seed int64, steps int, swarm bool) (trace []str
 // refTooWide reports a line at least half the composer's cells wide, well
 // short of a soft wrap even with the cursor cell and wide runes.
 func refTooWide(text []rune, width int) bool {
-	for _, line := range strings.Split(string(text), "\n") {
+	for line := range strings.SplitSeq(string(text), "\n") {
 		if 2*ansi.StringWidth(line) >= width {
 			return true
 		}

@@ -7,7 +7,7 @@ import time
 import unittest
 
 from harness import Albedo, Provider, text, wait_until
-from session_status_test import Stream
+from session_stream_support import Stream
 
 
 class BlockedStatusTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class BlockedStatusTests(unittest.TestCase):
             return text("recovered")
 
         self.provider = Provider(script)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
         self.app.__enter__()
         self.addCleanup(self.app.__exit__, None, None, None)

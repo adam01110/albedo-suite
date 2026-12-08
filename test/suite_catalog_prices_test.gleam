@@ -1,6 +1,6 @@
 //// The suite's models.dev price index (session cost): parsing, saved-index
 //// reload, completion of an index saved without prices, and trimming that
-//// keeps `cost`, provider `npm` and model `provider`.
+//// keeps `cost` and drops SDK routing fields.
 
 import albedo_file/revision as file_revision
 import albedo_models_dev/catalog_cache
@@ -68,7 +68,7 @@ pub fn main() -> Nil {
   let assert Ok(saved) = decode.run(binary_to_term(completed), saved_decoder())
   assert saved.1 == expected
 
-  // A legacy catalog is trimmed in place, keeping cost and SDK routing.
+  // A legacy catalog is trimmed in place, keeping cost alone.
   let legacy = directory <> "/legacy.json"
   write(legacy, <<
     string.replace(source, "{\"api\"", "{\"name\":\"P\",\"api\""):utf8,
@@ -86,9 +86,8 @@ pub fn main() -> Nil {
 fn assert_trimmed(bytes: BitArray) -> Nil {
   let assert Ok(text) = json.parse_bits(bytes, decode.dynamic)
   let at = fn(path, decoder) { decode.run(text, decode.at(path, decoder)) }
-  assert at(["p", "npm"], decode.string) == Ok("@ai-sdk/openai")
-  assert at(["p", "models", "m", "provider", "npm"], decode.string)
-    == Ok("@ai-sdk/anthropic")
+  assert at(["p", "npm"], decode.string) |> is_error
+  assert at(["p", "models", "m", "provider", "npm"], decode.string) |> is_error
   assert decode.run(
       text,
       decode.at(["p", "models", "m", "cost", "output"], decode.int),

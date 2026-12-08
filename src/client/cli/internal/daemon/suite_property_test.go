@@ -133,10 +133,10 @@ func generateToolEvent(r *rand.Rand) ([]byte, toolEventExpectation) {
 // TestPropToolEventDecode checks every field a generated tool event carries
 // against the value the generator put in it.
 func TestPropToolEventDecode(t *testing.T) {
-	r := rand.New(rand.NewSource(1))
-	for i := 0; i < 500; i++ {
+	r := propSeed(1)
+	for i := range 500 {
 		raw, want := generateToolEvent(r)
-		decoded, err := decodeChatEvent(raw)
+		decoded, _, err := decodeChatEvent(raw)
 		if err != nil {
 			t.Fatalf("case %d: decode %s: %v", i, raw, err)
 		}
@@ -203,8 +203,8 @@ func viewKeys(values map[string]any) []string {
 // titles ascending, except that the mcp list follows skills.
 func TestPropGlancesOrder(t *testing.T) {
 	titles := []string{"mcp", "skills", "tasks", "active work", "scheduled", ""}
-	r := rand.New(rand.NewSource(2))
-	for i := 0; i < 500; i++ {
+	r := propSeed(2)
+	for i := range 500 {
 		var wire []protocol.Glance
 		var wantTitles []string
 		for n := r.Intn(7); n > 0; n-- {
@@ -226,7 +226,7 @@ func TestPropGlancesOrder(t *testing.T) {
 		if !slices.Equal(sortedWant, sortedGot) {
 			t.Fatalf("case %d: multiset %v != %v", i, sortedGot, sortedWant)
 		}
-		for a := 0; a < len(got); a++ {
+		for a := range got {
 			for b := a + 1; b < len(got); b++ {
 				if glanceBefore(got[b], got[a]) {
 					t.Fatalf("case %d: order %v puts %q before %q", i, got, got[a], got[b])
@@ -259,8 +259,8 @@ func glanceBefore(a, b string) bool {
 // TestPropSessionTotals checks that the daemon's whole-session cost and tool
 // count survive both the session and the list-row conversions.
 func TestPropSessionTotals(t *testing.T) {
-	r := rand.New(rand.NewSource(3))
-	for i := 0; i < 200; i++ {
+	r := propSeed(3)
+	for i := range 200 {
 		var cost *float64
 		var calls *int64
 		if r.Intn(2) == 0 {
@@ -302,8 +302,8 @@ func TestPropSessionTotals(t *testing.T) {
 // its all-session cost survive the list conversion, and that a cost the daemon
 // cannot have priced is refused rather than reported.
 func TestPropListSessionsTotalCost(t *testing.T) {
-	r := rand.New(rand.NewSource(7))
-	for i := 0; i < 40; i++ {
+	r := propSeed(7)
+	for i := range 40 {
 		type row struct {
 			id, workspace string
 			cost          *float64
@@ -355,7 +355,9 @@ func TestPropListSessionsTotalCost(t *testing.T) {
 				page["total_cost"] = map[string]any{"usd": total.usd, "partial": total.partial}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(page)
+			if err := json.NewEncoder(w).Encode(page); err != nil {
+				t.Errorf("case %d: encode sessions page: %v", i, err)
+			}
 		})
 		sessions, cost, err := ListSessionsUnderWithTotal(t.Context(), conn, SessionFilter{}, false)
 		if total != nil && total.usd < 0 {
@@ -394,8 +396,8 @@ func TestPropListSessionsTotalCost(t *testing.T) {
 // its own wire field: generated settings give each field a distinct value, so a
 // transposed or dropped field changes the body.
 func TestPropSaveProviderPatch(t *testing.T) {
-	r := rand.New(rand.NewSource(8))
-	for i := 0; i < 100; i++ {
+	r := propSeed(8)
+	for i := range 100 {
 		profile := config.Settings{
 			Extension: oneOf(r, "openai", "anthropic-api", "bedrock", "zed"),
 			BaseURL:   oneOf(r, "", "https://endpoint.example/v1"),
@@ -534,8 +536,8 @@ func jsonOf(value any) string {
 // TestPropProviderProfileDecode checks that a saved profile's every wire field
 // reaches its own settings field, with a distinct value in each.
 func TestPropProviderProfileDecode(t *testing.T) {
-	r := rand.New(rand.NewSource(9))
-	for i := 0; i < 100; i++ {
+	r := propSeed(9)
+	for i := range 100 {
 		name := randomToken(r, "profile")
 		profile := map[string]any{
 			"extension":   randomToken(r, "extension"),
@@ -608,6 +610,5 @@ func TestPropProviderProfileDecode(t *testing.T) {
 		if got.HasKey != profile["has_key"] || got.IsEnabled() != enabled {
 			fail("presence", got, profile)
 		}
-
 	}
 }

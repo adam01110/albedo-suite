@@ -1,13 +1,14 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"bytes"
 	"fmt"
 	"image"
 	"maps"
 	"strings"
 	"sync/atomic"
+
+	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -16,8 +17,10 @@ import (
 	"github.com/charmbracelet/x/ansi/kitty"
 )
 
-const maxToolImagePreviews = 24
-const maxToolImagePixels = 16 * 1024 * 1024
+const (
+	maxToolImagePreviews = 24
+	maxToolImagePixels   = 16 * 1024 * 1024
+)
 
 type toolImagePreview struct {
 	small, large *thumbnail
@@ -145,12 +148,12 @@ func (m *ChatModel) loadToolImage() tea.Cmd {
 	return fetch
 }
 
-func (m ChatModel) acceptToolImage(msg toolImageLoadedMsg) (ChatModel, tea.Cmd) {
+func (m *ChatModel) acceptToolImage(msg toolImageLoadedMsg) (ChatModel, tea.Cmd) {
 	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamCtx == nil || m.streamCtx.Err() != nil {
-		return m, nil
+		return *m, nil
 	}
 	if preview, exists := m.Renderer.ToolImages[msg.Reference]; !exists || !preview.pending {
-		return m, nil
+		return *m, nil
 	}
 	m.Renderer.ToolImages[msg.Reference] = msg.Preview
 	m.settled = nil
@@ -160,9 +163,9 @@ func (m ChatModel) acceptToolImage(msg toolImageLoadedMsg) (ChatModel, tea.Cmd) 
 	next := m.loadToolImage()
 	// Deleted/unretained previews must never be uploaded after cleanup.
 	if preview, retained := m.Renderer.ToolImages[msg.Reference]; retained && !preview.pending && msg.transmit != "" {
-		return m, tea.Sequence(tea.Raw(msg.transmit), next)
+		return *m, tea.Sequence(tea.Raw(msg.transmit), next)
 	}
-	return m, next
+	return *m, next
 }
 
 // DecodeConfig bounds allocation before a full decode of untrusted tool bytes.
@@ -184,8 +187,10 @@ func prepareToolPreview(data []byte, g graphics, width int) (toolImagePreview, s
 	for i, area := range [][2]int{{32, 8}, {72, 22}} {
 		cols, rows := toolImageCells(config.Width, config.Height, min(area[0], max(1, width)), area[1])
 		thumb := thumbnail{id: nextThumbnailID(), cols: cols, rows: rows}
-		options := &kitty.Options{Action: kitty.TransmitAndPut, Transmission: kitty.Direct, Format: kitty.PNG, Quiet: 2,
-			ID: thumb.id, VirtualPlacement: true, Columns: cols, Rows: rows, Chunk: true}
+		options := &kitty.Options{
+			Action: kitty.TransmitAndPut, Transmission: kitty.Direct, Format: kitty.PNG, Quiet: 2,
+			ID: thumb.id, VirtualPlacement: true, Columns: cols, Rows: rows, Chunk: true,
+		}
 		if g.wrapped {
 			options.ChunkFormatter = ansi.TmuxPassthrough
 		}
@@ -214,11 +219,11 @@ func deleteToolPreview(preview toolImagePreview, g graphics) string {
 		if thumb == nil {
 			continue
 		}
-		delete := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2;\x1b\\", thumb.id)
+		erase := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2;\x1b\\", thumb.id)
 		if g.wrapped {
-			delete = ansi.TmuxPassthrough(delete)
+			erase = ansi.TmuxPassthrough(erase)
 		}
-		seq.WriteString(delete)
+		seq.WriteString(erase)
 	}
 	return seq.String()
 }

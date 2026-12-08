@@ -51,7 +51,7 @@ func TestBase16DetectBypassesTerminal(t *testing.T) {
 	saveBase16State(t)
 	data, p := base16Fixture(t)
 	path := filepath.Join(t.TempDir(), "theme.json")
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ALBEDO_THEME_FILE", path)
@@ -66,8 +66,11 @@ func TestBase16DetectBypassesTerminal(t *testing.T) {
 		style lipgloss.Style
 		want  string
 	}{
-		{DefaultStyles.You, p[12]}, {DefaultStyles.Error, p[8]}, {DefaultStyles.Warning, p[10]},
-		{DefaultStyles.Success, p[11]}, {DefaultStyles.Agent, p[14]},
+		{DefaultStyles.You, p[12]},
+		{DefaultStyles.Error, p[8]},
+		{DefaultStyles.Warning, p[10]},
+		{DefaultStyles.Success, p[11]},
+		{DefaultStyles.Agent, p[14]},
 	} {
 		if pair.style.GetForeground() != lipgloss.Color(pair.want) {
 			t.Errorf("style != %s", pair.want)
@@ -85,7 +88,8 @@ func TestBase16DetectBypassesTerminal(t *testing.T) {
 		t.Fatalf("key hints %q, want %q", got, want)
 	}
 	host := HostStyle("host").GetForeground()
-	if !slices.ContainsFunc(base16Hues(p), func(hue string) bool { return lipgloss.Color(hue) == host }) {
+	hues := base16Hues(p)
+	if !slices.ContainsFunc(hues[:], func(hue string) bool { return lipgloss.Color(hue) == host }) {
 		t.Fatalf("host label %v outside the palette", host)
 	}
 }
@@ -99,11 +103,11 @@ func TestBase16FileSelection(t *testing.T) {
 		t.Fatalf("missing default: %v, %v", loaded, err)
 	}
 	path := filepath.Join(dir, "albedo", "theme.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := base16Fixture(t)
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if loaded, err := loadBase16Theme(); !loaded || err != nil {
@@ -115,7 +119,7 @@ func TestBase16FileSelection(t *testing.T) {
 	}
 	t.Setenv("ALBEDO_THEME_FILE", path)
 	before := CurrentInk
-	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadBase16Theme(); err == nil || CurrentInk != before {

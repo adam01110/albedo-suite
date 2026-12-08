@@ -1,12 +1,14 @@
 package agents
 
 import (
-	"albedo/cli/internal/terminalui"
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -53,6 +55,15 @@ func (m *Model) layout() {
 	you.x, you.y = 2, 2
 	// Roots and peers sit apart under keys no agent id takes.
 	const rootsKey, peersKey = "", "\x00peers"
+	children := m.groupChildren(rootsKey, peersKey)
+	rankChildren(children, m.ranks())
+	selectedFold := m.folds[m.selected]
+	levels := m.buildLevels(children, rootsKey, peersKey)
+	m.placeLevels(levels)
+	m.reconcileSelection(selectedFold)
+}
+
+func (m *Model) groupChildren(rootsKey, peersKey string) map[string][]*agentNode {
 	children := map[string][]*agentNode{}
 	for id, n := range m.nodes {
 		n.fold = ""
@@ -66,9 +77,11 @@ func (m *Model) layout() {
 			children[n.parent] = append(children[n.parent], n)
 		}
 	}
-	rankChildren(children, m.ranks())
+	return children
+}
+
+func (m *Model) buildLevels(children map[string][]*agentNode, rootsKey, peersKey string) [][]string {
 	matches := m.find.matches(m)
-	selectedFold := m.folds[m.selected]
 	m.folds = map[string]*agentFold{}
 	var levels [][]string
 	level := ids(append(children[rootsKey], children[peersKey]...))
@@ -97,6 +110,10 @@ func (m *Model) layout() {
 		}
 		level = next
 	}
+	return levels
+}
+
+func (m *Model) placeLevels(levels [][]string) {
 	width := max(agentsSlotW, m.dagWidth()-4)
 	perRow := max(1, width/agentsSlotW)
 	y := 5
@@ -129,6 +146,9 @@ func (m *Model) layout() {
 			}
 		}
 	}
+}
+
+func (m *Model) reconcileSelection(selectedFold *agentFold) {
 	switch {
 	case m.nodes[m.selected] != nil || m.folds[m.selected] != nil:
 	case selectedFold != nil && m.nodes[selectedFold.parent] != nil:
@@ -296,7 +316,7 @@ func (m *Model) step() {
 
 // moving is whether the next frame can differ from this one: running agents
 // pulse, and packets, heat, floats, flashes, and notices play out.
-func (m Model) moving() bool {
+func (m *Model) moving() bool {
 	if len(m.packets) > 0 || len(m.heat) > 0 || len(m.floats) > 0 || m.noticeT > 0 {
 		return true
 	}
@@ -312,7 +332,7 @@ func compactCount(n int) string {
 	if n >= 1000 {
 		return fmt.Sprintf("%.1fk", float64(n)/1000)
 	}
-	return fmt.Sprintf("%d", n)
+	return strconv.Itoa(n)
 }
 
 // compactBytes is a byte count with its unit: 340B, 12.3kB, 1.5MB.
@@ -329,50 +349,59 @@ func compactBytes(n int) string {
 
 var agentGlyphs = map[int]rune{5: '│', 10: '─', 6: '╭', 12: '╮', 3: '╰', 9: '╯', 7: '├', 13: '┤', 14: '┬', 11: '┴', 15: '┼', 1: '│', 4: '│', 2: '─', 8: '─'}
 
+type edgeMark struct {
+	mask   int
+	heat   float64
+	hue    chrome.RGB
+	dotted bool
+}
+
+// edgeDir is one bit per compass direction; a cell's mask names the arms meeting in it.
+func edgeDir(dx, dy int) int {
+	switch {
+	case dy < 0:
+		return 1
+	case dy > 0:
+		return 4
+	case dx > 0:
+		return 2
+	default:
+		return 8
+	}
+}
+
+func traceEdge(c *agentCanvas, marks map[[2]int]*edgeMark, from, to *agentNode, heat float64, dotted bool) {
+	cells := append([][2]int{{from.x, from.y}}, route(from, to)...)
+	for i := 1; i < len(cells); i++ {
+		cell, prev := cells[i], cells[i-1]
+		if !c.visible(cell[1]) {
+			continue
+		}
+		mk := marks[cell]
+		if mk == nil {
+			mk = &edgeMark{hue: from.hue}
+			marks[cell] = mk
+		}
+		next := [2]int{to.x, to.y}
+		if i+1 < len(cells) {
+			next = cells[i+1]
+		}
+		mk.mask |= edgeDir(prev[0]-cell[0], prev[1]-cell[1]) | edgeDir(next[0]-cell[0], next[1]-cell[1])
+		if heat >= mk.heat {
+			mk.heat, mk.hue = heat, from.hue
+		}
+		mk.dotted = mk.dotted || dotted
+	}
+}
+
 func (m *Model) drawEdges(c *agentCanvas) {
-	type mark struct {
-		mask   int
-		heat   float64
-		hue    chrome.RGB
-		dotted bool
-	}
-	marks := map[[2]int]*mark{}
-	// dir is one bit per compass direction; a cell's mask names the arms meeting in it.
-	dir := func(dx, dy int) int {
-		switch {
-		case dy < 0:
-			return 1
-		case dy > 0:
-			return 4
-		case dx > 0:
-			return 2
-		default:
-			return 8
-		}
-	}
-	draw := func(from, to *agentNode, heat float64, dotted bool) {
-		cells := append([][2]int{{from.x, from.y}}, route(from, to)...)
-		for i := 1; i < len(cells); i++ {
-			cell, prev := cells[i], cells[i-1]
-			if !c.visible(cell[1]) {
-				continue
-			}
-			mk := marks[cell]
-			if mk == nil {
-				mk = &mark{hue: from.hue}
-				marks[cell] = mk
-			}
-			next := [2]int{to.x, to.y}
-			if i+1 < len(cells) {
-				next = cells[i+1]
-			}
-			mk.mask |= dir(prev[0]-cell[0], prev[1]-cell[1]) | dir(next[0]-cell[0], next[1]-cell[1])
-			if heat >= mk.heat {
-				mk.heat, mk.hue = heat, from.hue
-			}
-			mk.dotted = mk.dotted || dotted
-		}
-	}
+	marks := map[[2]int]*edgeMark{}
+	m.collectTreeEdges(c, marks)
+	m.collectCrossEdges(c, marks)
+	renderEdgeMarks(c, marks)
+}
+
+func (m *Model) collectTreeEdges(c *agentCanvas, marks map[[2]int]*edgeMark) {
 	crowded := len(m.nodes) > 24
 	for _, n := range m.nodes {
 		parent := m.nodes[n.parent]
@@ -390,24 +419,30 @@ func (m *Model) drawEdges(c *agentCanvas) {
 		if crowded && heat == 0 {
 			continue
 		}
-		draw(parent, n, heat, false)
+		traceEdge(c, marks, parent, n, heat, false)
 	}
 	for _, f := range m.folds {
 		if parent := m.nodes[f.parent]; parent != nil {
-			draw(parent, &agentNode{x: f.x, y: f.y}, m.heat[edgeKey(f.parent, f.id)], false)
+			traceEdge(c, marks, parent, &agentNode{x: f.x, y: f.y}, m.heat[edgeKey(f.parent, f.id)], false)
 		}
 	}
 	if root := m.nodes[m.root]; root != nil {
-		draw(m.nodes[agentsYou], root, m.heat[edgeKey(agentsYou, m.root)]+m.heat[edgeKey(m.root, agentsYou)], false)
+		traceEdge(c, marks, m.nodes[agentsYou], root, m.heat[edgeKey(agentsYou, m.root)]+m.heat[edgeKey(m.root, agentsYou)], false)
 	}
+}
+
+func (m *Model) collectCrossEdges(c *agentCanvas, marks map[[2]int]*edgeMark) {
 	for key, heat := range m.heat {
 		from, to, _ := strings.Cut(key, ">")
 		a, b := m.nodes[from], m.nodes[to]
 		if a == nil || b == nil || b.parent == from || (from == agentsYou && to == m.root) || (to == agentsYou && from == m.root) {
 			continue
 		}
-		draw(a, b, heat, true)
+		traceEdge(c, marks, a, b, heat, true)
 	}
+}
+
+func renderEdgeMarks(c *agentCanvas, marks map[[2]int]*edgeMark) {
 	decor := chrome.AgentColors().Decor
 	for cell, mk := range marks {
 		g := agentGlyphs[mk.mask]
@@ -431,101 +466,125 @@ type nodeTarget struct {
 	x, y, end int
 }
 
+func (m *Model) recordNodeTarget(c *agentCanvas, id, name string, x, y int) {
+	if c.visible(y) {
+		m.nodeTargets = append(m.nodeTargets, nodeTarget{id: id, x: x + 1, y: y - c.top + 1, end: min(c.buffer.Width()+1, x+3+ansi.StringWidth(name))})
+	}
+}
+
 func (m *Model) drawNodes(c *agentCanvas) {
 	m.nodeTargets = m.nodeTargets[:0]
-	record := func(id, name string, x, y int) {
-		if c.visible(y) {
-			m.nodeTargets = append(m.nodeTargets, nodeTarget{id: id, x: x + 1, y: y - c.top + 1, end: min(c.buffer.Width()+1, x+3+ansi.StringWidth(name))})
-		}
-	}
-	t, colors := m.clock, chrome.AgentColors()
+	colors := chrome.AgentColors()
 	matches := m.find.matches(m)
+	m.drawFoldNodes(c, colors.Faint, colors.Hi)
+	for id, n := range m.nodes {
+		if f := m.folds[n.fold]; f != nil && !f.open {
+			continue
+		}
+		m.drawAgentNode(c, id, n, matches)
+	}
+	m.drawPacketsAndFloats(c)
+}
+
+func (m *Model) drawFoldNodes(c *agentCanvas, faint, hi chrome.RGB) {
 	for _, f := range m.folds {
 		glyph := "▸"
 		if f.open {
 			glyph = "▾"
 		}
 		label := fmt.Sprintf("%d closed", len(f.members))
-		hue := colors.Faint
+		hue := faint
 		c.put(f.x, f.y, glyph, hue)
 		if f.id == m.selected {
 			c.put(f.x-1, f.y, "[", hue)
 			c.put(f.x+2+ansi.StringWidth(label), f.y, "]", hue)
-			hue = colors.Hi
+			hue = hi
 		}
 		c.put(f.x+2, f.y, label, hue)
-		record(f.id, label, f.x, f.y)
+		m.recordNodeTarget(c, f.id, label, f.x, f.y)
 	}
-	for id, n := range m.nodes {
-		if f := m.folds[n.fold]; f != nil && !f.open {
-			continue
-		}
+}
+
+func (m *Model) nodeGlyph(id string, n *agentNode) (string, chrome.RGB) {
+	colors := chrome.AgentColors()
+	switch {
+	case id == agentsYou:
+		return chrome.Icon.AgentYou, colors.You
+	case n.running:
+		p := 0.5 + 0.5*math.Sin(m.clock*5+n.phase)
 		glyph := chrome.Icon.AgentRunning
-		var hue chrome.RGB
-		switch {
-		case id == agentsYou:
-			glyph, hue = chrome.Icon.AgentYou, colors.You
-		case n.running:
-			p := 0.5 + 0.5*math.Sin(t*5+n.phase)
-			if p > 0.55 {
-				glyph = chrome.Icon.AgentPulse
-			}
-			hue = n.hue.Mix(colors.Faint, 0.2).Mix(n.hue, p)
-		case n.closed:
-			glyph, hue = chrome.Icon.AgentDone, n.hue.Mix(colors.Faint, 0.5)
-		default:
-			glyph = chrome.Icon.AgentIdle
-			if n.peer {
-				glyph = chrome.Icon.AgentPeer
-			}
-			hue = n.hue.Mix(colors.Faint, 0.3)
+		if p > 0.55 {
+			glyph = chrome.Icon.AgentPulse
 		}
-		if n.flash > 0 {
-			hue = hue.Mix(colors.Hi, n.flash*0.7)
+		return glyph, n.hue.Mix(colors.Faint, 0.2).Mix(n.hue, p)
+	case n.closed:
+		return chrome.Icon.AgentDone, n.hue.Mix(colors.Faint, 0.5)
+	default:
+		glyph := chrome.Icon.AgentIdle
+		if n.peer {
+			glyph = chrome.Icon.AgentPeer
 		}
-		label := n.hue.Mix(colors.Hi, 0.35)
-		// A search dims the agents it does not find.
-		if matches != nil && !matches[id] && id != agentsYou {
-			label, hue = colors.Faint, colors.Faint
-		}
-		c.put(n.x, n.y, glyph, hue)
-		name := ansi.Truncate(n.name, agentsSlotW-4, "…")
-		if id == m.selected {
-			label = colors.Hi
-			c.put(n.x-1, n.y, "[", n.hue)
-			c.put(n.x+2+ansi.StringWidth(name), n.y, "]", n.hue)
-		}
-		c.put(n.x+2, n.y, name, label)
-		record(id, name, n.x, n.y)
-		if id == agentsYou {
-			switch {
-			case m.root != "":
-			case m.err != nil:
-				c.put(n.x, n.y+2, "could not load agents", colors.Faint)
-			default:
-				c.put(n.x, n.y+2, "loading agents…", colors.Faint)
-			}
-			continue
-		}
-		// The jam: five bars riding the output rate.
-		var bars strings.Builder
-		level := math.Min(1, n.rate/400)
-		for i := range 5 {
-			v := 0.0
-			if n.running {
-				v = 0.15 + level*(0.5+0.35*math.Sin(t*(6+float64(i)*1.7)+n.phase*float64(i+1))) + 0.15*math.Sin(t*2.3+float64(i))
-			}
-			bars.WriteRune(agentsBars[max(0, min(7, int(math.Round(v*7))))])
-		}
-		barHue := colors.Decor
-		if n.running && (matches == nil || matches[id]) {
-			barHue = n.hue
-		}
-		c.put(n.x+2, n.y+1, bars.String(), barHue)
-		if n.outputBytes > 0 {
-			c.put(n.x+8, n.y+1, compactBytes(n.outputBytes), colors.Faint)
-		}
+		return glyph, n.hue.Mix(colors.Faint, 0.3)
 	}
+}
+
+func (m *Model) drawAgentNode(c *agentCanvas, id string, n *agentNode, matches map[string]bool) {
+	colors := chrome.AgentColors()
+	glyph, hue := m.nodeGlyph(id, n)
+	if n.flash > 0 {
+		hue = hue.Mix(colors.Hi, n.flash*0.7)
+	}
+	label := n.hue.Mix(colors.Hi, 0.35)
+	// A search dims the agents it does not find.
+	if matches != nil && !matches[id] && id != agentsYou {
+		label, hue = colors.Faint, colors.Faint
+	}
+	c.put(n.x, n.y, glyph, hue)
+	name := ansi.Truncate(n.name, agentsSlotW-4, "…")
+	if id == m.selected {
+		label = colors.Hi
+		c.put(n.x-1, n.y, "[", n.hue)
+		c.put(n.x+2+ansi.StringWidth(name), n.y, "]", n.hue)
+	}
+	c.put(n.x+2, n.y, name, label)
+	m.recordNodeTarget(c, id, name, n.x, n.y)
+	if id == agentsYou {
+		switch {
+		case m.root != "":
+		case m.err != nil:
+			c.put(n.x, n.y+2, "could not load agents", colors.Faint)
+		default:
+			c.put(n.x, n.y+2, "loading agents…", colors.Faint)
+		}
+		return
+	}
+	m.drawAgentBars(c, id, n, matches)
+}
+
+func (m *Model) drawAgentBars(c *agentCanvas, id string, n *agentNode, matches map[string]bool) {
+	colors := chrome.AgentColors()
+	// The jam: five bars riding the output rate.
+	var bars strings.Builder
+	level := math.Min(1, n.rate/400)
+	for i := range 5 {
+		v := 0.0
+		if n.running {
+			v = 0.15 + level*(0.5+0.35*math.Sin(m.clock*(6+float64(i)*1.7)+n.phase*float64(i+1))) + 0.15*math.Sin(m.clock*2.3+float64(i))
+		}
+		bars.WriteRune(agentsBars[max(0, min(7, int(math.Round(v*7))))])
+	}
+	barHue := colors.Decor
+	if n.running && (matches == nil || matches[id]) {
+		barHue = n.hue
+	}
+	c.put(n.x+2, n.y+1, bars.String(), barHue)
+	if n.outputBytes > 0 {
+		c.put(n.x+8, n.y+1, compactBytes(n.outputBytes), colors.Faint)
+	}
+}
+
+func (m *Model) drawPacketsAndFloats(c *agentCanvas) {
+	colors := chrome.AgentColors()
 	for _, p := range m.packets {
 		head := int(math.Floor(p.pos))
 		for i := range p.blocks {

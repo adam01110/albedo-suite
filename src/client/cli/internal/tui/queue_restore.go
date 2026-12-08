@@ -13,7 +13,8 @@ func (m *ChatModel) restoreCancelledInputs(cancelled []PendingUserTurn) {
 	if len(cancelled) == 0 {
 		return
 	}
-	defer m.trackComposerEdit()()
+	edited := m.trackComposerEdit()
+	defer edited()
 	text := strings.TrimRight(m.TextArea.Value(), " \t\n")
 	if strings.TrimSpace(text) == "" {
 		text = ""

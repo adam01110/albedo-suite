@@ -1,13 +1,12 @@
 """Read-only linting of tracked workspace files for explicit files.check() batches."""
 
-from __future__ import annotations
-
 import asyncio
+import contextlib
 import json
 import os
 import re
 import signal
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -48,6 +47,9 @@ SEVERITIES = {
 }
 
 
+type Finding = dict[str, str | int]
+
+
 @dataclass(frozen=True)
 class Linter:
     name: str
@@ -59,14 +61,19 @@ class Linter:
     root_markers: tuple[str, ...]
 
 
-_root: Path | None = None
-_linters: dict[str, Linter] = {}
-_chains: dict[str, tuple[str, ...]] = {}
-_timeout = 30.0
-_pending: dict[Path, int] = {}
-_generation = 0
-_overflow = False
-_lock: asyncio.Lock | None = None
+@dataclass
+class _State:
+    root: Path | None = None
+    linters: dict[str, Linter] = field(default_factory=dict)
+    chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    timeout: float = 30.0
+    pending: dict[Path, int] = field(default_factory=dict)
+    generation: int = 0
+    overflow: bool = False
+    lock: asyncio.Lock | None = None
+
+
+_STATE = _State()
 
 
 def _strings(value: object, what: str, *, empty: bool = False) -> tuple[str, ...]:
@@ -83,7 +90,7 @@ def _strings(value: object, what: str, *, empty: bool = False) -> tuple[str, ...
 
 def _linter(name: str, value: object) -> Linter:
     if not isinstance(value, dict):
-        raise ValueError(f"linter {name} must be an object")
+        raise TypeError(f"linter {name} must be an object")
     unknown = set(value) - {
         "command",
         "format",
@@ -107,7 +114,8 @@ def _linter(name: str, value: object) -> Linter:
         groups = set(pattern.groupindex)
         if not {"line", "message"} <= groups or groups - GROUPS:
             raise ValueError(
-                f"linter {name} pattern needs line and message groups and may only name {sorted(GROUPS)}"
+                f"linter {name} pattern needs line and message groups "
+                f"and may only name {sorted(GROUPS)}"
             )
     elif kind != "sarif":
         raise ValueError(f"linter {name} format must be regex or sarif")
@@ -129,9 +137,8 @@ def _linter(name: str, value: object) -> Linter:
     )
 
 
-def configure(config: dict, workspace: str | None = None) -> None:
+def configure(config: dict[str, object], workspace: str | None = None) -> None:
     """Validate linter declarations and enable local tracking."""
-    global _root, _linters, _chains, _timeout, _generation, _overflow, _lock
     timeout = config.get("timeoutMs", 30000)
     if (
         isinstance(timeout, bool)
@@ -142,75 +149,79 @@ def configure(config: dict, workspace: str | None = None) -> None:
     linters = config.get("linters", {})
     chains = config.get("chains", {})
     if not isinstance(linters, dict) or not isinstance(chains, dict):
-        raise ValueError("linter linters and chains must be objects")
+        raise TypeError("linter linters and chains must be objects")
     parsed = {name: _linter(name, value) for name, value in linters.items()}
     parsed_chains = {}
-    for key, names in chains.items():
-        names = _strings(names, f"linter chain {key}", empty=True)
+    for key, value in chains.items():
+        names = _strings(value, f"linter chain {key}", empty=True)
         missing = [name for name in names if name not in parsed]
         if missing:
             raise ValueError(f"linter chain {key} refers to unknown linters: {missing}")
         parsed_chains[key] = names
-    _root = Path(workspace or os.getcwd()).resolve(strict=True)
-    _linters, _chains, _timeout = parsed, parsed_chains, timeout / 1000
-    _pending.clear()
-    _generation = 0
-    _overflow = False
-    _lock = asyncio.Lock()
+    _STATE.root = (Path(workspace) if workspace else Path.cwd()).resolve(strict=True)
+    _STATE.linters, _STATE.chains = parsed, parsed_chains
+    _STATE.timeout = timeout / 1000
+    _STATE.pending.clear()
+    _STATE.generation = 0
+    _STATE.overflow = False
+    _STATE.lock = asyncio.Lock()
 
 
 def workspace() -> Path | None:
-    return _root
+    return _STATE.root
 
 
 def pending_paths() -> tuple[Path, ...]:
-    return tuple(_pending)
+    return tuple(_STATE.pending)
 
 
 def pending_versions() -> dict[Path, int]:
-    return dict(_pending)
+    return dict(_STATE.pending)
 
 
 def record(path: str | Path) -> None:
     """Queue an edit without running anything."""
-    global _generation, _overflow
-    if _root is None:
+    root = _STATE.root
+    if root is None:
         return
-    target = Path(os.path.abspath(Path(path).expanduser()))
-    if not target.is_relative_to(_root):
+    # Lexically absolute, so a symlink inside the workspace still counts.
+    target = Path.cwd() / Path(path).expanduser()
+    target = Path(os.path.normpath(target))
+    if not target.is_relative_to(root):
         return
     resolved = target.resolve()
     # Keep workspace escapes visible to the batch validator.
-    if resolved.is_relative_to(_root):
+    if resolved.is_relative_to(root):
         target = resolved
-    if target not in _pending and len(_pending) >= MAX_FILES:
-        _overflow = True
+    if target not in _STATE.pending and len(_STATE.pending) >= MAX_FILES:
+        _STATE.overflow = True
         return
-    _generation += 1
-    _pending[target] = _generation
+    _STATE.generation += 1
+    _STATE.pending[target] = _STATE.generation
 
 
 def chain(path: Path) -> tuple[Linter, ...]:
     """Linters for an exact file name (such as Dockerfile) then its suffix."""
     names = dict.fromkeys(
         [
-            *_chains.get(path.name, ()),
-            *(_chains.get(path.suffix, ()) if path.suffix else ()),
+            *_STATE.chains.get(path.name, ()),
+            *(_STATE.chains.get(path.suffix, ()) if path.suffix else ()),
         ]
     )
-    return tuple(_linters[name] for name in names)
+    return tuple(_STATE.linters[name] for name in names)
 
 
 def _cwd(path: Path, markers: tuple[str, ...]) -> Path:
-    assert _root is not None
+    root = _STATE.root
+    assert root is not None
     directory = path.parent
-    while directory.is_relative_to(_root):
+    while directory.is_relative_to(root):
         if any((directory / marker).exists() for marker in markers):
             return directory
-        if directory == _root:
+        if directory == root:
             break
         directory = directory.parent
-    return _root
+    return root
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -220,7 +231,7 @@ def _identity(path: Path) -> tuple[int, ...]:
 
 async def _run(linter: Linter, path: Path, cwd: Path) -> tuple[int, str, str, bool]:
     """Bounded capture; cancellation and timeouts kill the whole process group."""
-    data = path.read_bytes() if linter.stdin else None
+    data = await asyncio.to_thread(path.read_bytes) if linter.stdin else None
     spawn = asyncio.create_task(
         asyncio.create_subprocess_exec(
             *linter.command,
@@ -243,16 +254,17 @@ async def _run(linter: Linter, path: Path, cwd: Path) -> tuple[int, str, str, bo
         raise
     truncated = False
 
-    async def drain(stream) -> bytes:
+    async def drain(stream: asyncio.StreamReader | None) -> bytes:
         nonlocal truncated
         output = bytearray()
+        assert stream is not None
         while chunk := await stream.read(65536):
             room = MAX_OUTPUT - len(output)
             truncated |= len(chunk) > room
             output.extend(chunk[: max(0, room)])
         return bytes(output)
 
-    async def feed():
+    async def feed() -> None:
         if process.stdin is None:
             return
         try:
@@ -264,7 +276,7 @@ async def _run(linter: Linter, path: Path, cwd: Path) -> tuple[int, str, str, bo
             process.stdin.close()
 
     try:
-        async with asyncio.timeout(_timeout):
+        async with asyncio.timeout(_STATE.timeout):
             stdout, stderr, _ = await asyncio.gather(
                 drain(process.stdout), drain(process.stderr), feed()
             )
@@ -281,11 +293,9 @@ async def _run(linter: Linter, path: Path, cwd: Path) -> tuple[int, str, str, bo
     )
 
 
-def _kill(process) -> None:
-    try:
+def _kill(process: asyncio.subprocess.Process) -> None:
+    with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
 
 
 def _int(value: object) -> int | None:
@@ -296,9 +306,12 @@ def _int(value: object) -> int | None:
     return number if number > 0 else None
 
 
-def _finding(linter: Linter, path: Path, cwd: Path, reported, **fields) -> dict | None:
+def _finding(
+    linter: Linter, path: Path, cwd: Path, reported: str | None, **fields: object
+) -> Finding | None:
     """Attribute a finding to the target, dropping findings about other files."""
-    assert _root is not None
+    root = _STATE.root
+    assert root is not None
     if reported and reported not in STDIN_NAMES:
         location = Path(reported)
         if not location.is_absolute():
@@ -311,7 +324,7 @@ def _finding(linter: Linter, path: Path, cwd: Path, reported, **fields) -> dict 
         return None
     severity = str(fields.get("severity") or "warning").strip().lower()
     finding = {
-        "path": path.relative_to(_root).as_posix(),
+        "path": path.relative_to(root).as_posix(),
         "line": line,
         "column": _int(fields.get("column")),
         "endLine": _int(fields.get("endLine")),
@@ -333,10 +346,10 @@ def _sarif_path(uri: object) -> str | None:
 
 def parse(
     linter: Linter, path: Path, cwd: Path, stdout: str, stderr: str
-) -> tuple[int, list[dict]]:
+) -> tuple[int, list[Finding]]:
     """Return the raw result count and the findings that describe `path`."""
     raw = 0
-    findings = []
+    findings: list[Finding] = []
     if linter.format == "regex":
         assert linter.pattern is not None
         for match in linter.pattern.finditer(stdout + "\n" + stderr):
@@ -375,7 +388,7 @@ def parse(
     return raw, findings
 
 
-async def lint(linter: Linter, path: Path) -> list[dict]:
+async def lint(linter: Linter, path: Path) -> list[Finding]:
     """Run one linter on one file; errors are failures, findings are results."""
     cwd = _cwd(path, linter.root_markers)
     code, stdout, stderr, truncated = await _run(linter, path, cwd)
@@ -394,91 +407,97 @@ async def lint(linter: Linter, path: Path) -> list[dict]:
     return findings
 
 
-async def finish(paths: set[Path] | None = None, *, details: bool = False) -> dict:
+async def _one(
+    gate: asyncio.Semaphore, linter: Linter, path: Path
+) -> list[Finding] | Exception:
+    async with gate:
+        try:
+            return await lint(linter, path)
+        except (OSError, ValueError, TimeoutError) as failure:
+            return failure
+
+
+def _failure(path: Path, error: str, linter: Linter | None = None) -> dict[str, str]:
+    root = _STATE.root
+    assert root is not None
+    named = {} if linter is None else {"linter": linter.name}
+    return {"path": path.relative_to(root).as_posix(), **named, "error": error}
+
+
+@dataclass
+class _Report:
+    findings: list[Finding] = field(default_factory=list)
+    failures: list[dict[str, str]] = field(default_factory=list)
+    checked: list[str] = field(default_factory=list)
+    unmatched: list[str] = field(default_factory=list)
+    versions: dict[Path, int] = field(default_factory=dict)
+
+
+async def _batch(paths: set[Path] | None, report: _Report) -> None:
+    """Lint the selected pending files into `report`; files that failed or
+    changed while their linters ran stay pending."""
+    if _STATE.overflow:
+        raise ValueError("linter tracking exceeds 1024 files")
+    pending = _STATE.pending
+    work = sorted(
+        (path, version)
+        for path, version in pending.items()
+        if paths is None or path in paths
+    )
+    for path, version in work:
+        if not chain(path):
+            report.unmatched.append(str(path))
+            report.versions[path] = version
+            del pending[path]
+    before = {path: _identity(path) for path, _ in work if path in pending}
+    jobs = [
+        (path, linter) for path, _ in work if path in before for linter in chain(path)
+    ]
+    gate = asyncio.Semaphore(CONCURRENCY)
+    outcomes = await asyncio.gather(
+        *(_one(gate, linter, path) for path, linter in jobs)
+    )
+    failed = set()
+    for (path, linter), outcome in zip(jobs, outcomes, strict=True):
+        if isinstance(outcome, BaseException):
+            failed.add(path)
+            message = (str(outcome) or "linter timed out")[:MAX_ERROR]
+            report.failures.append(_failure(path, message, linter))
+        else:
+            report.findings.extend(outcome)
+    for path, version in work:
+        if path not in before:
+            continue
+        if pending.get(path) != version or _identity(path) != before[path]:
+            failed.add(path)
+            report.failures.append(_failure(path, "file changed during linting"))
+        if path not in failed:
+            report.checked.append(str(path))
+            report.versions[path] = version
+            del pending[path]
+
+
+async def finish(
+    paths: set[Path] | None = None, *, details: bool = False
+) -> dict[str, object]:
     """Lint selected pending files; failed and changed files stay pending."""
-    findings: list[dict] = []
-    failures: list[dict] = []
-    checked: list[str] = []
-    unmatched: list[str] = []
-    versions: dict[Path, int] = {}
+    report = _Report()
     error = ""
-    if _root is None or _lock is None:
+    if _STATE.root is None or _STATE.lock is None:
         return {"ok": True, "error": "", "findings": []}
-    async with _lock:
+    async with _STATE.lock:
         try:
             async with asyncio.timeout(BATCH_SECONDS):
-                if _overflow:
-                    raise ValueError("linter tracking exceeds 1024 files")
-                work = sorted(
-                    (path, version)
-                    for path, version in _pending.items()
-                    if paths is None or path in paths
-                )
-                gate = asyncio.Semaphore(CONCURRENCY)
-
-                async def one(linter, path):
-                    async with gate:
-                        try:
-                            return await lint(linter, path)
-                        except (OSError, ValueError, TimeoutError) as failure:
-                            return failure
-
-                for path, version in work:
-                    linters = chain(path)
-                    if not linters:
-                        unmatched.append(str(path))
-                        versions[path] = version
-                        del _pending[path]
-                        continue
-                before = {path: _identity(path) for path, _ in work if path in _pending}
-                jobs = [
-                    (path, version, linter)
-                    for path, version in work
-                    if path in before
-                    for linter in chain(path)
-                ]
-                outcomes = await asyncio.gather(
-                    *(one(linter, path) for path, _, linter in jobs)
-                )
-                failed = set()
-                for (path, _, linter), outcome in zip(jobs, outcomes):
-                    if isinstance(outcome, BaseException):
-                        failed.add(path)
-                        failures.append(
-                            {
-                                "path": path.relative_to(_root).as_posix(),
-                                "linter": linter.name,
-                                "error": (str(outcome) or "linter timed out")[
-                                    :MAX_ERROR
-                                ],
-                            }
-                        )
-                    else:
-                        findings.extend(outcome)
-                for path, version in work:
-                    if path not in before:
-                        continue
-                    if _pending.get(path) != version or _identity(path) != before[path]:
-                        failed.add(path)
-                        failures.append(
-                            {
-                                "path": path.relative_to(_root).as_posix(),
-                                "error": "file changed during linting",
-                            }
-                        )
-                    if path in failed:
-                        continue
-                    checked.append(str(path))
-                    versions[path] = version
-                    del _pending[path]
+                await _batch(paths, report)
         except (OSError, ValueError, TimeoutError) as failure:
             error = (str(failure) or "linting timed out")[:MAX_ERROR]
+    findings, failures = report.findings, report.failures
     if failures and not error:
         error = "; ".join(
             f"{item['path']}: {item.get('linter', 'linter')}: {item['error']}"
             for item in failures
         )[:MAX_ERROR]
-    result = {
+    result: dict[str, object] = {
         "ok": not error,
         "error": error,
         "findings": findings[:MAX_FINDINGS],
@@ -486,6 +505,9 @@ async def finish(paths: set[Path] | None = None, *, details: bool = False) -> di
     }
     if details:
         result.update(
-            checked=checked, unmatched=unmatched, failures=failures, _versions=versions
+            checked=report.checked,
+            unmatched=report.unmatched,
+            failures=failures,
+            _versions=report.versions,
         )
     return result

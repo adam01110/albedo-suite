@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"context"
 	"fmt"
@@ -9,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -58,7 +59,7 @@ const (
 )
 
 func fnv1a(h uint64, s string) uint64 {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		h ^= uint64(s[i])
 		h *= fnvPrime64
 	}
@@ -88,9 +89,10 @@ type burstRowsKey struct {
 // liveRowsKey is what the cached rows of the reply streaming in were
 // rendered for: the same transcript end as a burst, and the reply itself.
 type liveRowsKey struct {
+	burstRowsKey
+
 	text string
 	kind EntryKind
-	burstRowsKey
 }
 
 // liveFrame is the shortest wait between two renderings of a growing reply.
@@ -377,276 +379,315 @@ func (m *ChatModel) ClearNotices() {
 }
 
 // Update handles msg, then fetches older history when it left you at the top.
-func (m ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
+func (m *ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
 	if loaded, ok := msg.(ChatOlderLoadedMsg); ok {
 		m.countOlderActivity(loaded)
-		m = m.showOlder(loaded)
-		return m, m.loadToolImage()
+		*m = m.showOlder(loaded)
+		cmd := m.loadToolImage()
+		return *m, cmd
 	}
 	if loaded, ok := msg.(toolImageLoadedMsg); ok {
 		return m.acceptToolImage(loaded)
 	}
-	m, cmd := m.update(msg)
+	_, cmd := m.update(msg)
 	cmd = tea.Batch(cmd, m.loadToolImage())
 	if older := m.loadOlder(); older != nil {
-		return m, tea.Batch(cmd, older)
+		return *m, tea.Batch(cmd, older)
 	}
-	return m, cmd
+	return *m, cmd
 }
 
-func (m ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
+func (m *ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 	if cmd, handled := m.handleBtwResult(msg); handled {
-		return m, cmd
+		return *m, cmd
 	}
 	if cmd, handled := m.handleShellResult(msg); handled {
-		return m, cmd
+		return *m, cmd
 	}
 	if cmd, handled := m.handleOperationResults(msg); handled {
-		return m, cmd
+		return *m, cmd
 	}
 	if cmd, handled := m.handleQueueEdit(msg); handled {
-		return m, cmd
+		return *m, cmd
 	}
 	if cmd, handled := m.handleInput(msg); handled {
-		return m, cmd
+		return *m, cmd
 	}
-	var cmds []tea.Cmd
+	if cmd, handled := m.handleSessionEventMsg(msg); handled {
+		return *m, cmd
+	}
+	if cmd, handled := m.handleStreamStateMsg(msg); handled {
+		return *m, cmd
+	}
+	return *m, m.updateComposer(msg, nil)
+}
 
+func (m *ChatModel) handleSessionEventMsg(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
-
 	case artifactOpenResult:
 		switch {
 		case msg.Err != nil:
 			m.AddError(msg.Err.Error())
 		case msg.Copied != "":
-			return m, m.copied(msg.Copied)
+			return m.copied(msg.Copied), true
 		case msg.Notice != "":
 			m.AddNotice(msg.Notice)
 		}
-		return m, nil
-
+		return nil, true
 	case ChatStatusPollMsg:
 		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || msg.Poll != m.statusPoll || m.streamStopped {
-			return m, nil
+			return nil, true
 		}
-		return m, m.statusCmd()
-
+		return m.statusCmd(), true
 	case ChatStatusMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
-			return m, nil
-		}
-		if msg.Err == nil && msg.Status != nil && msg.Revision == m.statusRevision {
-			previousHeight := m.chatLayout().transcriptHeight
-			m.Status = *msg.Status
-			m.Glances = msg.Glances
-			if m.sidebarWidth() != m.layoutSidebar {
-				m.SetSize(m.Width, m.Height)
-			} else if m.chatLayout().transcriptHeight != previousHeight {
-				m.syncViewportHeight()
-			}
-			defer m.reseedMood()
-			// most polls find the session idle with nothing live to settle
-			live := m.latestProgress() != nil || m.settledToolLabel != "" || m.ThoughtProgressText != "" || m.transcript.activeKind != StreamKindNone || m.transcript.turn != nil && m.transcript.turn.begun()
-			if live && (!m.Status.Running || m.Status.Idle) {
-				m.settleActiveStream()
-				m.observeActivity(daemon.StreamEvent{Type: daemon.EventTurnCompleted})
-				m.clearAction()
-				if m.transcript.turn != nil && m.transcript.turn.begun() {
-					ends := m.transcript.closeTurn(false)
-					for _, entry := range ends {
-						m.appendSettledEntry(entry)
-					}
-					m.queueTurnNotification(ends)
-				}
-				m.refreshViewportContent()
-			}
-			m.reconcileStopped()
-		}
-		home := m.hostHomeCmd()
-		return m, tea.Batch(m.startAnimation(), m.statusPollCmd(), home, m.takeTurnNotification())
-
+		return m.handleStatusMsg(msg), true
 	case ChatQuestionsLoadedMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
-			return m, nil
-		}
-		// A failed read keeps the last sets it did read.
-		if msg.RequestGen < m.questions.reqGen || msg.Err != nil {
-			return m, nil
-		}
-		m.questions.applySets(msg.Sets, strings.TrimSpace(m.TextArea.Value()) != "", msg.ForceOpen)
-		m.syncLayout()
-		return m, nil
-
+		m.handleQuestionsLoadedMsg(msg)
+		return nil, true
 	case ChatQuestionsSettledMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
-			return m, nil
-		}
-		m.questions.submitting = false
-		if msg.Err != nil {
-			m.questions.errMsg = msg.Err.Error()
-		}
-		m.syncLayout()
-		// Re-read after a refused answer too: the set may have settled elsewhere.
-		return m, m.loadQuestionsCmd(false)
-
+		return m.handleQuestionsSettledMsg(msg), true
 	case ChatDirenvMsg:
-		return m, m.direnvAnswered(msg)
-
+		return m.direnvAnswered(msg), true
 	case ChatHostMsg:
 		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Workspace == m.Workspace && msg.Err == nil {
 			_, m.hostHome = daemon.SplitLocation(msg.Status.Home)
 		}
-		return m, nil
-
+		return nil, true
 	case ChatStreamEventMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
-			return m, nil
+		return m.handleStreamEventMsg(msg), true
+	}
+	return nil, false
+}
+
+func (m *ChatModel) handleQuestionsLoadedMsg(msg ChatQuestionsLoadedMsg) {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
+		return
+	}
+	// A failed read keeps the last sets it did read.
+	if msg.RequestGen < m.questions.reqGen || msg.Err != nil {
+		return
+	}
+	m.questions.applySets(msg.Sets, strings.TrimSpace(m.TextArea.Value()) != "", msg.ForceOpen)
+	m.syncLayout()
+}
+
+func (m *ChatModel) handleQuestionsSettledMsg(msg ChatQuestionsSettledMsg) tea.Cmd {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation {
+		return nil
+	}
+	m.questions.submitting = false
+	if msg.Err != nil {
+		m.questions.errMsg = msg.Err.Error()
+	}
+	m.syncLayout()
+	// Re-read after a refused answer too: the set may have settled elsewhere.
+	return m.loadQuestionsCmd(false)
+}
+
+func (m *ChatModel) handleStatusMsg(msg ChatStatusMsg) tea.Cmd {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
+		return nil
+	}
+	if msg.Err == nil && msg.Status != nil && msg.Revision == m.statusRevision {
+		previousHeight := m.chatLayout().transcriptHeight
+		m.Status = *msg.Status
+		m.Glances = msg.Glances
+		if m.sidebarWidth() != m.layoutSidebar {
+			m.SetSize(m.Width, m.Height)
+		} else if m.chatLayout().transcriptHeight != previousHeight {
+			m.syncViewportHeight()
 		}
-		// only a live event outdates a status reply in flight
-		if !msg.Event.Replayed {
-			m.statusRevision++
-		}
-		if msg.Event.Type == daemon.EventInvalidate {
-			if msg.Event.Invalidation != nil && strings.HasPrefix(msg.Event.Invalidation.URL, "/extensions/questions/") {
-				return m, tea.Batch(m.waitForNextEvent(), m.loadQuestionsCmd(false))
-			}
-			return m, m.waitForNextEvent()
-		}
-		before, entries := m.transcript, m.History.Len()
-		refreshShellID := ""
-		if msg.Event.Type == daemon.EventShellCommand && msg.Event.ShellCommand != nil {
-			if at := m.History.Find(msg.Event.ShellCommand.ID); at >= 0 {
-				entry := m.History.Entries()[at]
-				if entry.ShellOutputLoaded && m.Renderer.Open[entryKey(entry)] && msg.Event.ShellCommand.OutputBytes > int64(len(entry.ShellExpandedOutput)) {
-					refreshShellID = entry.ID
+		defer m.reseedMood()
+		// most polls find the session idle with nothing live to settle
+		live := m.latestProgress() != nil || m.settledToolLabel != "" || m.ThoughtProgressText != "" || m.transcript.activeKind != StreamKindNone || m.transcript.turn != nil && m.transcript.turn.begun()
+		if live && (!m.Status.Running || m.Status.Idle) {
+			m.settleActiveStream()
+			m.observeActivity(daemon.StreamEvent{Type: daemon.EventTurnCompleted})
+			m.clearAction()
+			if m.transcript.turn != nil && m.transcript.turn.begun() {
+				ends := m.transcript.closeTurn(false)
+				for _, entry := range ends {
+					m.appendSettledEntry(entry)
 				}
+				m.queueTurnNotification(ends)
 			}
-		}
-		m.handleStreamEvent(msg.Event)
-		var shellRefresh tea.Cmd
-		if refreshShellID != "" {
-			shellRefresh = m.shellOutputCmd(refreshShellID)
-		}
-		var draw tea.Cmd
-		if m.onlyGrew(before, entries) && time.Since(m.liveDrawn) < m.liveInterval {
-			draw = m.drawLiveLater()
-		} else {
 			m.refreshViewportContent()
 		}
+		m.reconcileStopped()
+	}
+	home := m.hostHomeCmd()
+	return tea.Batch(m.startAnimation(), m.statusPollCmd(), home, m.takeTurnNotification())
+}
 
-		var fade, window tea.Cmd
-		if msg.Event.Type == daemon.EventUsage {
-			fade, window = m.cacheFadeCmd(), m.windowCmd()
+func (m *ChatModel) handleStreamEventMsg(msg ChatStreamEventMsg) tea.Cmd {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
+		return nil
+	}
+	// only a live event outdates a status reply in flight
+	if !msg.Event.Replayed {
+		m.statusRevision++
+	}
+	if msg.Event.Type == daemon.EventInvalidate {
+		if msg.Event.Invalidation != nil && strings.HasPrefix(msg.Event.Invalidation.URL, "/extensions/questions/") {
+			return tea.Batch(m.waitForNextEvent(), m.loadQuestionsCmd(false))
 		}
-		var reconcile []tea.Cmd
-		// An answer given somewhere this client hears no notice from, such as a
-		// Discord card, still arrives as the person's message.
-		if msg.Event.Type == daemon.EventUser && !msg.Event.Replayed && m.questions.hasOpen() {
-			reconcile = append(reconcile, m.loadQuestionsCmd(false))
-		}
-		if msg.Event.Type == daemon.EventReset {
-			reconcile = append(reconcile, m.loadQuestionsCmd(false))
-			for _, pending := range m.pendingUsers {
-				if pending.Handle != nil && !pending.Expired {
-					reconcile = append(reconcile, m.queryOperationCmd(pending.Handle))
-				}
-			}
-			for _, pending := range m.pendingContinuations {
-				if pending.Handle != nil && !pending.Expired {
-					reconcile = append(reconcile, m.queryOperationCmd(pending.Handle))
-				}
-			}
-		}
-		reconcile = append(reconcile, m.waitForNextEvent(), m.startAnimation(), window, fade, draw, shellRefresh, m.takeTurnNotification())
-		return m, tea.Batch(reconcile...)
-
-	case ChatLiveDrawMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation {
-			m.liveDue = false
-			m.refreshViewportContent()
-		}
-		return m, nil
-
-	case ChatWindowMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Err == nil {
-			m.window, m.windowModel = msg.Tokens, &msg.Model
-		}
-		return m, nil
-
-	case chatModelNameMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Model == m.Model && msg.Profile == m.Provider && msg.Err == nil {
-			m.modelName, m.modelNameID, m.modelNameProfile = msg.Label, msg.Model, msg.Profile
-			m.effortDefault, m.effortDefaultSource, m.effortProfile = msg.DefaultEffort, msg.DefaultEffortSource, msg.ProfileEffort
-		}
-		return m, nil
-
-	case ChatCacheFadeMsg:
-		// newer usage has its own countdown
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || msg.Usage != m.Usage {
-			return m, nil
-		}
-		return m, m.cacheFadeCmd()
-
-	case FileOpenResultMsg:
-		if msg.SessionID == m.SessionID && msg.Err != nil {
-			m.AddError(fmt.Sprintf("could not open %s: %v", filepath.Base(msg.Target.Path), msg.Err))
-		}
-		return m, nil
-
-	case ChatClearCopyStatusMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Revision == m.copyStatusRevision {
-			m.CopyStatus = ""
-		}
-		return m, nil
-
-	case ChatProgressTickMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
-			return m, nil
-		}
-		// a blurred terminal ends the animation instead of carrying it on
-		// unseen; focus starts it again
-		if !m.animating() || m.blurred {
-			m.animationActive = false
-			return m, nil
-		}
-		// the face lives in the status line, so the transcript stays as it is
-		m.ProgressFrame++
-		m.progressAt = msg.At.UnixMilli()
-		return m, m.progressTickCmd()
-
-	case ChatStreamResultMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
-			return m, nil
-		}
-		m.observeActivity(daemon.StreamEvent{Type: daemon.EventRetry})
-		m.clearAction()
-		if msg.Recovering {
-			m.AddNotice(fmt.Sprintf("Stream data could not be read; refreshing history: %v", msg.Err))
-			return m, m.waitForNextEvent()
-		}
-		m.streamStopped = true
-		m.animationActive = false
-		m.AddError(fmt.Sprintf("Session stream stopped: %v. Reopen the session to reconnect.", msg.Err))
+		return m.waitForNextEvent()
+	}
+	before, entries := m.transcript, m.History.Len()
+	refreshShellID := m.shellIDToRefresh(msg.Event)
+	m.handleStreamEvent(msg.Event)
+	var shellRefresh tea.Cmd
+	if refreshShellID != "" {
+		shellRefresh = m.shellOutputCmd(refreshShellID)
+	}
+	var draw tea.Cmd
+	if m.onlyGrew(before, entries) && time.Since(m.liveDrawn) < m.liveInterval {
+		draw = m.drawLiveLater()
+	} else {
 		m.refreshViewportContent()
-		return m, nil
+	}
 
+	var fade, window tea.Cmd
+	if msg.Event.Type == daemon.EventUsage {
+		fade, window = m.cacheFadeCmd(), m.windowCmd()
+	}
+	reconcile := m.streamReconcileCmds(msg.Event)
+	reconcile = append(reconcile, m.waitForNextEvent(), m.startAnimation(), window, fade, draw, shellRefresh, m.takeTurnNotification())
+	return tea.Batch(reconcile...)
+}
+
+func (m *ChatModel) shellIDToRefresh(evt daemon.StreamEvent) string {
+	if evt.Type != daemon.EventShellCommand || evt.ShellCommand == nil {
+		return ""
+	}
+	at := m.History.Find(evt.ShellCommand.ID)
+	if at < 0 {
+		return ""
+	}
+	entry := m.History.Entries()[at]
+	if entry.ShellOutputLoaded && m.Renderer.Open[entryKey(entry)] && evt.ShellCommand.OutputBytes > int64(len(entry.ShellExpandedOutput)) {
+		return entry.ID
+	}
+	return ""
+}
+
+func (m *ChatModel) streamReconcileCmds(evt daemon.StreamEvent) []tea.Cmd {
+	var reconcile []tea.Cmd
+	// An answer given somewhere this client hears no notice from, such as a
+	// Discord card, still arrives as the person's message.
+	if evt.Type == daemon.EventUser && !evt.Replayed && m.questions.hasOpen() {
+		reconcile = append(reconcile, m.loadQuestionsCmd(false))
+	}
+	if evt.Type == daemon.EventReset {
+		reconcile = append(reconcile, m.loadQuestionsCmd(false))
+		for _, pending := range m.pendingUsers {
+			if pending.Handle != nil && !pending.Expired {
+				reconcile = append(reconcile, m.queryOperationCmd(pending.Handle))
+			}
+		}
+		for _, pending := range m.pendingContinuations {
+			if pending.Handle != nil && !pending.Expired {
+				reconcile = append(reconcile, m.queryOperationCmd(pending.Handle))
+			}
+		}
+	}
+	return reconcile
+}
+
+func (m *ChatModel) handleStreamStateMsg(msg tea.Msg) (tea.Cmd, bool) {
+	if cmd, handled := m.handleChatMetadataMsg(msg); handled {
+		return cmd, true
+	}
+	switch msg := msg.(type) {
+	case ChatProgressTickMsg:
+		return m.handleProgressTickMsg(msg), true
+	case ChatStreamResultMsg:
+		return m.handleStreamResultMsg(msg), true
 	case ChatStreamClosedMsg:
 		if msg.SessionID == m.SessionID && msg.Generation == m.Generation {
 			m.observeActivity(daemon.StreamEvent{Type: daemon.EventRetry})
 			m.clearAction()
 			m.refreshViewportContent()
 		}
-		return m, nil
-
+		return nil, true
 	case chatHostAuthMsg:
 		m.offerSignIn(msg)
-		return m, nil
-
+		return nil, true
 	case chatSignedInMsg:
 		m.signedIn(msg)
-		return m, nil
-
+		return nil, true
 	}
+	return nil, false
+}
 
-	return m, m.updateComposer(msg, cmds)
+func (m *ChatModel) handleChatMetadataMsg(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case ChatLiveDrawMsg:
+		if msg.SessionID == m.SessionID && msg.Generation == m.Generation {
+			m.liveDue = false
+			m.refreshViewportContent()
+		}
+		return nil, true
+	case ChatWindowMsg:
+		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Err == nil {
+			m.window, m.windowModel = msg.Tokens, &msg.Model
+		}
+		return nil, true
+	case chatModelNameMsg:
+		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Model == m.Model && msg.Profile == m.Provider && msg.Err == nil {
+			m.modelName, m.modelNameID, m.modelNameProfile = msg.Label, msg.Model, msg.Profile
+			m.effortDefault, m.effortDefaultSource, m.effortProfile = msg.DefaultEffort, msg.DefaultEffortSource, msg.ProfileEffort
+		}
+		return nil, true
+	case ChatCacheFadeMsg:
+		// newer usage has its own countdown
+		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || msg.Usage != m.Usage {
+			return nil, true
+		}
+		return m.cacheFadeCmd(), true
+	case FileOpenResultMsg:
+		if msg.SessionID == m.SessionID && msg.Err != nil {
+			m.AddError(fmt.Sprintf("could not open %s: %v", filepath.Base(msg.Target.Path), msg.Err))
+		}
+		return nil, true
+	case ChatClearCopyStatusMsg:
+		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Revision == m.copyStatusRevision {
+			m.CopyStatus = ""
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func (m *ChatModel) handleProgressTickMsg(msg ChatProgressTickMsg) tea.Cmd {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
+		return nil
+	}
+	// a blurred terminal ends the animation instead of carrying it on
+	// unseen; focus starts it again
+	if !m.animating() || m.blurred {
+		m.animationActive = false
+		return nil
+	}
+	// the face lives in the status line, so the transcript stays as it is
+	m.ProgressFrame++
+	m.progressAt = msg.At.UnixMilli()
+	return m.progressTickCmd()
+}
+
+func (m *ChatModel) handleStreamResultMsg(msg ChatStreamResultMsg) tea.Cmd {
+	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
+		return nil
+	}
+	m.observeActivity(daemon.StreamEvent{Type: daemon.EventRetry})
+	m.clearAction()
+	if msg.Recovering {
+		m.AddNotice(fmt.Sprintf("Stream data could not be read; refreshing history: %v", msg.Err))
+		return m.waitForNextEvent()
+	}
+	m.streamStopped = true
+	m.animationActive = false
+	m.AddError(fmt.Sprintf("Session stream stopped: %v. Reopen the session to reconnect.", msg.Err))
+	m.refreshViewportContent()
+	return nil
 }

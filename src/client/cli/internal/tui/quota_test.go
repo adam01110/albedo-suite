@@ -87,6 +87,7 @@ func TestQuotaStandingOf(t *testing.T) {
 }
 
 func testStandingOf(t *testing.T) {
+	t.Helper()
 	at := quotaNow
 	t.Run("observation with error reports failed standing even when used percentage is present", func(t *testing.T) {
 		r := quotaReading("anthropic", "user", "limit", "Limit", 85, "1 hour", 3600, time.Hour, 5*time.Minute)
@@ -146,7 +147,6 @@ func testStandingOf(t *testing.T) {
 			t.Fatalf("standingOf() = %v, want quotaFresh", got)
 		}
 	})
-
 }
 
 func TestQuotaTagAndBar(t *testing.T) {
@@ -361,7 +361,6 @@ func TestQuotaPace(t *testing.T) {
 			t.Fatalf("pace = %q, want empty", pace)
 		}
 	})
-
 }
 
 func TestQuotaSpark(t *testing.T) {
@@ -638,7 +637,6 @@ func TestQuotaTrailFetch(t *testing.T) {
 			t.Fatal("a failed reading must not ask for a trail even when it carries a percent")
 		}
 	})
-
 }
 
 // A trail the daemon could only partly fill must say how far back it reaches,
@@ -708,8 +706,9 @@ func TestQuotaRowsFromTheDaemonsOwnLabels(t *testing.T) {
 	} {
 		t.Run("window label "+tc.label, func(t *testing.T) {
 			r := quotaReading("anthropic", "acct", "session", "Session", 24, tc.label, 5*3600, 2*time.Hour, time.Minute)
-			view := ansi.Strip(strings.Join(quotaModel(120, 30).details(r, 60), "\n"))
-			if !strings.Contains(view, tc.want) || strings.Contains(view, "window window") {
+			m := quotaModel(120, 30)
+			view := ansi.Strip(strings.Join(m.details(r, 60), "\n"))
+			if !strings.Contains(view, tc.want) || strings.Count(view, "window") != 1 {
 				t.Fatalf("the window should be named once:\n%s", view)
 			}
 		})

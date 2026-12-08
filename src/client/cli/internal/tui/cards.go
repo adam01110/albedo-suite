@@ -250,7 +250,11 @@ type outputPart struct {
 // cardOutput is what a call printed, then its error: a cell's traceback is
 // red, what it printed before failing is not.
 func cardOutput(entry HistoryEntry) []outputPart {
-	var cell struct{ Output, Value, Error string }
+	var cell struct {
+		Output string `json:"output"`
+		Value  string `json:"value"`
+		Error  string `json:"error"`
+	}
 	if entry.ToolName != "python" || json.Unmarshal([]byte(entry.ToolResult), &cell) != nil {
 		if output := toolOutput(entry); output != "" {
 			return []outputPart{{output, toolFailed(entry)}}
@@ -281,8 +285,9 @@ func cardInput(entry HistoryEntry) (text, file string) {
 	for i, key := range keys {
 		value, ok := entry.ToolArgs[key].(string)
 		if !ok {
-			encoded, _ := json.Marshal(entry.ToolArgs[key])
-			value = string(encoded)
+			if encoded, err := json.Marshal(entry.ToolArgs[key]); err == nil {
+				value = string(encoded)
+			}
 		}
 		lines[i] = key + ": " + value
 	}

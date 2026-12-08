@@ -250,7 +250,7 @@ pub fn patch_account(
   use <- ensure(
     case label {
       Some(label) -> {
-        let size = string.byte_size(label)
+        let size = string.code_unit_size(label)
         size > 0 && size <= 256
       }
       None -> True
@@ -322,7 +322,7 @@ pub fn put_key(
     "identity_invalid",
     "Account identity must be a UUIDv7.",
   ))
-  let key_size = string.byte_size(key)
+  let key_size = string.code_unit_size(key)
   use <- ensure(key_size > 0 && key_size <= 16_384, #(
     400,
     "invalid_request",
@@ -334,7 +334,8 @@ pub fn put_key(
     "endpoint is required.",
   ))
   use <- ensure(
-    string.byte_size(endpoint) <= 4096 && profiles.valid_key_endpoint(endpoint),
+    string.code_unit_size(endpoint) <= 4096
+      && profiles.valid_key_endpoint(endpoint),
     #(
       400,
       "invalid_request",
@@ -350,7 +351,7 @@ pub fn put_key(
     "" -> rotation.key_label(key)
     _ -> label
   }
-  let label_size = string.byte_size(label)
+  let label_size = string.code_unit_size(label)
   use <- ensure(label_size > 0 && label_size <= 256, #(
     400,
     "invalid_request",

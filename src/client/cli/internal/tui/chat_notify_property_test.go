@@ -1,14 +1,14 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"fmt"
-	"math/rand"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/quick"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -128,7 +128,7 @@ func TestPropTurnNotificationWellFormed(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(gen, &quick.Config{MaxCount: 2000, Rand: rand.New(rand.NewSource(1))}); err != nil {
+	if err := quick.Check(gen, &quick.Config{MaxCount: 2000, Rand: propsSeed(1)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -197,7 +197,7 @@ func TestPropTurnNotificationContent(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(gen, &quick.Config{MaxCount: 1000, Rand: rand.New(rand.NewSource(3))}); err != nil {
+	if err := quick.Check(gen, &quick.Config{MaxCount: 1000, Rand: propsSeed(3)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -250,7 +250,7 @@ func TestPropNotifyTextLimits(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(gen, &quick.Config{MaxCount: 500, Rand: rand.New(rand.NewSource(5))}); err != nil {
+	if err := quick.Check(gen, &quick.Config{MaxCount: 500, Rand: propsSeed(5)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -353,15 +353,13 @@ func TestPropTurnNotificationOnce(t *testing.T) {
 			at := base + model.clock - 1_000_000
 			expect := 0
 			var cmd tea.Cmd
-			stream := func(evt daemon.StreamEvent) tea.Cmd {
+			stream := func(evt daemon.StreamEvent) {
 				m, cmd = m.Update(ChatStreamEventMsg{SessionID: m.SessionID, Generation: m.Generation, Event: evt})
-				return cmd
 			}
 			switch int(b) % 13 {
 			case 0: // a person's message opens a turn, closing one in flight silently
 				if model.open {
 					model.ending(false, false)
-					expect = 0
 				}
 				stream(daemon.StreamEvent{Type: daemon.EventUser, EntryID: fmt.Sprintf("user-%d", step), Source: "chat", Text: "go", Timestamp: &at})
 				model.open, model.start, model.last, model.answered, model.tools, model.failed = true, at, at, false, 0, false
@@ -440,7 +438,7 @@ func TestPropTurnNotificationOnce(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(gen, &quick.Config{MaxCount: 40, Rand: rand.New(rand.NewSource(7))}); err != nil {
+	if err := quick.Check(gen, &quick.Config{MaxCount: 40, Rand: propsSeed(7)}); err != nil {
 		t.Fatal(err)
 	}
 }

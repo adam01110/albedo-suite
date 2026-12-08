@@ -2,6 +2,7 @@ package tui
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	"albedo/cli/internal/tui/chrome"
@@ -83,7 +84,8 @@ func (m *ChatModel) turnNotification(end HistoryEntry) string {
 		status = "Failed after " + elapsed
 	case moodStopped:
 		status = "Interrupted after " + elapsed
-	default:
+	case moodPreparing, moodThinking, moodResponding, moodWorking, moodCompacting, moodStopping, moodConnecting,
+		moodDone, moodQuick, moodLong, moodTired:
 		status = "Done in " + elapsed
 	}
 	if end.Tools == 1 {
@@ -109,8 +111,7 @@ func (m *ChatModel) turnDetail(end mood) string {
 	// The signoff is the entry being described. An older signoff ends the turn
 	// before it, whose reply or error is not this turn's.
 	signoff := true
-	for i := len(entries) - 1; i >= 0; i-- {
-		e := entries[i]
+	for _, e := range slices.Backward(entries) {
 		switch e.Kind {
 		case EntryUser:
 			return ""
@@ -127,6 +128,7 @@ func (m *ChatModel) turnDetail(end mood) string {
 			if end != moodFailed && m.notifyMode == notifyOn {
 				return notifyText(replyPreview(e.Text), notifyPreviewLimit)
 			}
+		case EntryThinking, EntryTool, EntryShell, EntryNote, EntryCompacted:
 		}
 	}
 	return ""

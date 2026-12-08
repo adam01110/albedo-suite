@@ -1,7 +1,7 @@
 {
   "project": "https://tangled.org/okami.mom/albedo",
-  "rev": "3fd99b0fc2f4c1cfff0afa160a96cee181365339",
-  "narHash": "sha256-2iR3eZ0nulcsRBtHYXCgIICLMQ9QLcE9jQugpqUfrXA=",
+  "rev": "3424be77e6d73c219d23bbfa1ab424450cfc879e",
+  "narHash": "sha256-obAxeDQy21xcVFUMuKHFYqwvJtYGcWEU7qr99M97uBg=",
   "sourceFiles": [
     "apps/albedo/src/albedo/accounts/quota.gleam",
     "apps/albedo/src/albedo/accounts/quota/sql/create_quota_samples.sql",

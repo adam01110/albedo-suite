@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -20,12 +20,12 @@ import (
 // TestPropResumeArgumentArity checks that only the documented argument counts
 // reach the daemon, for every count cobra has to accept or refuse.
 func TestPropResumeArgumentArity(t *testing.T) {
-	r := rand.New(rand.NewSource(5))
+	r := rand.New(rand.NewPCG(5, 5)) //nolint:gosec // G404: deterministic PRNG for reproducible property tests
 	connectError := errors.New("stopped before use")
-	for arguments := 0; arguments <= 3; arguments++ {
-		for i := 0; i < 20; i++ {
+	for arguments := range 4 {
+		for range 20 {
 			args := []string{"resume"}
-			for n := 0; n < arguments; n++ {
+			for range arguments {
 				args = append(args, fmt.Sprintf("%08x", r.Uint32()))
 			}
 			calls := 0

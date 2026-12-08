@@ -1,10 +1,12 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	tea "charm.land/bubbletea/v2"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"albedo/cli/internal/daemon"
 )
 
 func TestVimInputRegisterPayloadAfterSubmit(t *testing.T) {

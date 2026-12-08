@@ -4,7 +4,7 @@ package app
 
 import (
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -43,22 +43,22 @@ func activity(session daemon.Session) int {
 // with the list's own order breaking ties.
 func TestPropLatestSessionInWorkspace(t *testing.T) {
 	workspaces := []string{"/work", "/elsewhere"}
-	r := rand.New(rand.NewSource(4))
-	for i := 0; i < 500; i++ {
+	r := rand.New(rand.NewPCG(4, 4)) //nolint:gosec // G404: deterministic PRNG for reproducible property tests
+	for i := range 500 {
 		var sessions []daemon.Session
-		for n := r.Intn(9); n > 0; n-- {
+		for n := r.IntN(9); n > 0; n-- {
 			session := daemon.Session{
 				ID:        fmt.Sprintf("session-%d-%d", i, n),
-				Workspace: workspaces[r.Intn(len(workspaces))],
-				Archived:  r.Intn(4) == 0,
+				Workspace: workspaces[r.IntN(len(workspaces))],
+				Archived:  r.IntN(4) == 0,
 			}
-			if r.Intn(3) != 0 {
-				moment := int64(r.Intn(4))
+			if r.IntN(3) != 0 {
+				moment := int64(r.IntN(4))
 				session.LastAssistantAt = &moment
 			}
 			sessions = append(sessions, session)
 		}
-		workspace := workspaces[r.Intn(len(workspaces))]
+		workspace := workspaces[r.IntN(len(workspaces))]
 		wantID, wantFound := referenceLatest(sessions, workspace)
 		got, found := latestSessionIn(sessions, workspace)
 		if found != wantFound {
@@ -73,22 +73,22 @@ func TestPropLatestSessionInWorkspace(t *testing.T) {
 // TestPropResolveSessionID checks that a full ID or a unique prefix resolves to
 // exactly that session, and that an ambiguous or missing prefix is refused.
 func TestPropResolveSessionID(t *testing.T) {
-	r := rand.New(rand.NewSource(10))
-	for i := 0; i < 500; i++ {
+	r := rand.New(rand.NewPCG(10, 10)) //nolint:gosec // G404: deterministic PRNG for reproducible property tests
+	for i := range 500 {
 		var sessions []daemon.Session
 		var ids []string
-		for n := r.Intn(5); n > 0; n-- {
-			id := fmt.Sprintf("019c%s", randomHex(r, 3+r.Intn(4)))
+		for n := r.IntN(5); n > 0; n-- {
+			id := fmt.Sprintf("019c%s", randomHex(r, 3+r.IntN(4)))
 			if slices.Contains(ids, id) {
 				continue
 			}
 			ids = append(ids, id)
 			sessions = append(sessions, daemon.Session{ID: id})
 		}
-		query := "019c" + randomHex(r, 1+r.Intn(6))
-		if len(ids) > 0 && r.Intn(2) == 0 {
-			source := ids[r.Intn(len(ids))]
-			query = source[:1+r.Intn(len(source))]
+		query := "019c" + randomHex(r, 1+r.IntN(6))
+		if len(ids) > 0 && r.IntN(2) == 0 {
+			source := ids[r.IntN(len(ids))]
+			query = source[:1+r.IntN(len(source))]
 		}
 		var matches []string
 		for _, id := range ids {
@@ -110,7 +110,7 @@ func randomHex(r *rand.Rand, length int) string {
 	const digits = "0123456789abcdef"
 	var text strings.Builder
 	for range length {
-		text.WriteByte(digits[r.Intn(len(digits))])
+		text.WriteByte(digits[r.IntN(len(digits))])
 	}
 	return text.String()
 }

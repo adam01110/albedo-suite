@@ -46,7 +46,7 @@ func (y propYear) summary() daemon.UsageSummary {
 	var lifetime, calls, active, peak int64
 	peakAt := -1
 	for i := range y.starts {
-		summary.Days = append(summary.Days, daemon.UsageDay{Start: y.starts[i], UsageTotals: daemon.UsageTotals{Calls: y.calls[i], InputTokens: y.tokens[i]}})
+		summary.Days = append(summary.Days, daemon.UsageDay{Start: y.starts[i], Calls: y.calls[i], InputTokens: y.tokens[i]})
 		if y.tokens[i] == 0 && y.calls[i] == 0 {
 			continue
 		}
@@ -57,9 +57,11 @@ func (y propYear) summary() daemon.UsageSummary {
 			peak, peakAt = y.tokens[i], i
 		}
 	}
-	summary.Lines = []daemon.UsageLine{{Profile: "p", Provider: "prov", Model: "model", UsageTotals: daemon.UsageTotals{Calls: calls, InputTokens: lifetime}}}
-	profile := &daemon.UsageProfile{LifetimeTokens: lifetime, LifetimeCalls: calls, ActiveDays: active,
-		LongestStreakDays: 1, CurrentStreakDays: 1, LongestTurn: time.Minute}
+	summary.Lines = []daemon.UsageLine{{Profile: "p", Provider: "prov", Model: "model", Calls: calls, InputTokens: lifetime}}
+	profile := &daemon.UsageProfile{
+		LifetimeTokens: lifetime, LifetimeCalls: calls, ActiveDays: active,
+		LongestStreakDays: 1, CurrentStreakDays: 1, LongestTurn: time.Minute,
+	}
 	if peakAt >= 0 {
 		profile.PeakDay, profile.PeakDayTokens = y.starts[peakAt], peak
 		for i := range y.starts {
@@ -74,7 +76,7 @@ func (y propYear) summary() daemon.UsageSummary {
 }
 
 // model renders the profile tab after a key sequence at one width.
-func (y propYear) model(width, height int, keys ...string) UsageModel {
+func (y propYear) model(width, height int, keys ...string) *UsageModel {
 	return usageProfileModel(width, height, y.summary(), keys...)
 }
 
@@ -92,8 +94,8 @@ func cellFor(cal usageCalendar, back int) (int, int) {
 // TestPropCalendarDrawsEveryDayAtItsAge: the cell at (col,row) draws the day
 // whose age in days is cal.back(col,row), and every reachable age has a cell.
 func TestPropCalendarDrawsEveryDayAtItsAge(t *testing.T) {
-	rng := rand.New(rand.NewSource(1))
-	for i := 0; i < 400; i++ {
+	rng := propsSeed(1)
+	for range 400 {
 		year := genPropYear(rng)
 		cal, ok := newUsageCalendar(year.summary(), 8+rng.Intn(240))
 		if !ok {
@@ -103,7 +105,7 @@ func TestPropCalendarDrawsEveryDayAtItsAge(t *testing.T) {
 			for row := range 7 {
 				back := cal.back(col, row)
 				day, present := cal.day(col, row)
-				want := back >= 0 && back <= len(year.starts)-1
+				want := back >= 0 && back < len(year.starts)
 				if present != want {
 					t.Fatalf("n=%d weeks=%d back=%d present=%v want=%v", year.n, cal.weeks, back, present, want)
 				}
@@ -130,8 +132,8 @@ func TestPropCalendarDrawsEveryDayAtItsAge(t *testing.T) {
 // TestPropWeekTotalsSumThatWeek: a column's tokens and calls are those of the
 // days its Monday through Sunday cover.
 func TestPropWeekTotalsSumThatWeek(t *testing.T) {
-	rng := rand.New(rand.NewSource(2))
-	for i := 0; i < 300; i++ {
+	rng := propsSeed(2)
+	for range 300 {
 		year := genPropYear(rng)
 		cal, _ := newUsageCalendar(year.summary(), 40+rng.Intn(160))
 		for col := range cal.weeks {
@@ -158,9 +160,9 @@ func TestPropWeekTotalsSumThatWeek(t *testing.T) {
 // TestPropCursorStaysOnTheDayTheDetailNames: any key sequence leaves the
 // cursor on a drawn cell, and the detail line names that day.
 func TestPropCursorStaysOnTheDayTheDetailNames(t *testing.T) {
-	rng := rand.New(rand.NewSource(3))
+	rng := propsSeed(3)
 	keys := []string{"h", "l", "j", "k", "g", "G"}
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		year := genPropYear(rng)
 		width := 20 + rng.Intn(200)
 		var seq []string
@@ -186,8 +188,8 @@ func TestPropCursorStaysOnTheDayTheDetailNames(t *testing.T) {
 // TestPropCumulativeEndsAtTheLifetime: the cumulative view's last column is
 // the lifetime total and its columns never shrink.
 func TestPropCumulativeEndsAtTheLifetime(t *testing.T) {
-	rng := rand.New(rand.NewSource(4))
-	for i := 0; i < 300; i++ {
+	rng := propsSeed(4)
+	for range 300 {
 		year := genPropYear(rng)
 		summary := year.summary()
 		cal, _ := newUsageCalendar(summary, 40+rng.Intn(160))
@@ -209,8 +211,8 @@ func TestPropCumulativeEndsAtTheLifetime(t *testing.T) {
 // TestPropLevelsRankTheDays: a busier day never grades below a quieter one,
 // an idle day is level zero, and a day with use is graded one to four.
 func TestPropLevelsRankTheDays(t *testing.T) {
-	rng := rand.New(rand.NewSource(5))
-	for i := 0; i < 200; i++ {
+	rng := propsSeed(5)
+	for range 200 {
 		values := make([]int64, 1+rng.Intn(60))
 		for j := range values {
 			if rng.Intn(4) != 0 {
@@ -239,8 +241,8 @@ func TestPropLevelsRankTheDays(t *testing.T) {
 // TestPropHBarFillsItsCells: a bar is w cells, shows a mark for every nonzero
 // value, and nothing for zero.
 func TestPropHBarFillsItsCells(t *testing.T) {
-	rng := rand.New(rand.NewSource(6))
-	for i := 0; i < 500; i++ {
+	rng := propsSeed(6)
+	for range 500 {
 		w := 1 + rng.Intn(120)
 		top := rng.Int63n(1 << 40)
 		n := rng.Int63n(top + 1)
@@ -262,8 +264,8 @@ func TestPropHBarFillsItsCells(t *testing.T) {
 // the frame then truncates; that is tracked separately, so this property holds
 // from the width a panel row needs.
 func TestPropProfileRowsFitTheirWidth(t *testing.T) {
-	rng := rand.New(rand.NewSource(7))
-	for i := 0; i < 400; i++ {
+	rng := propsSeed(7)
+	for range 400 {
 		year := genPropYear(rng)
 		width := 28 + rng.Intn(200)
 		height := 4 + rng.Intn(40)
@@ -283,8 +285,8 @@ func TestPropProfileRowsFitTheirWidth(t *testing.T) {
 // TestPropProfileViewFitsTheTerminal: the drawn screen is never wider than the
 // terminal, however narrow it is.
 func TestPropProfileViewFitsTheTerminal(t *testing.T) {
-	rng := rand.New(rand.NewSource(8))
-	for i := 0; i < 120; i++ {
+	rng := propsSeed(8)
+	for range 120 {
 		year := genPropYear(rng)
 		width := 8 + rng.Intn(200)
 		height := 4 + rng.Intn(40)
@@ -304,8 +306,8 @@ func TestPropProfileViewFitsTheTerminal(t *testing.T) {
 // TestPropProfilePrintsNoZeroTimes: nothing the profile draws names a zero
 // time, a NaN or an infinity.
 func TestPropProfilePrintsNoZeroTimes(t *testing.T) {
-	rng := rand.New(rand.NewSource(9))
-	for i := 0; i < 150; i++ {
+	rng := propsSeed(9)
+	for range 150 {
 		year := genPropYear(rng)
 		width := 20 + rng.Intn(160)
 		view := ansi.Strip(year.model(width, 30).View())
@@ -326,8 +328,10 @@ func TestPropQuotaShowsTheShareLeft(t *testing.T) {
 	at := time.Date(2026, 3, 12, 12, 0, 0, 0, time.UTC)
 	resets := at.Add(2 * time.Hour).Format(time.RFC3339)
 	check := func(used float64) bool {
-		reading := daemon.QuotaObservation{Provider: "p", AccountID: "a", LimitID: "l", UsedPercent: &used,
-			ObservedAt: at.Format(time.RFC3339), ResetsAt: &resets}
+		reading := daemon.QuotaObservation{
+			Provider: "p", AccountID: "a", LimitID: "l", UsedPercent: &used,
+			ObservedAt: at.Format(time.RFC3339), ResetsAt: &resets,
+		}
 		left := max(0, min(100, 100-used))
 		want := fmt.Sprintf("%.0f%% left", left)
 		m := QuotaModel{at: at}
@@ -352,7 +356,7 @@ func TestPropQuotaShowsTheShareLeft(t *testing.T) {
 			return
 		}
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: rand.New(rand.NewSource(10))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: propsSeed(10)}); err != nil {
 		t.Error(err)
 	}
 }
@@ -399,7 +403,7 @@ func TestPropQuotaSpanNamesTwoUnits(t *testing.T) {
 			return
 		}
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 500, Rand: rand.New(rand.NewSource(11))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 500, Rand: propsSeed(11)}); err != nil {
 		t.Error(err)
 	}
 }
@@ -448,7 +452,7 @@ func TestPropEstimatedCostNamesItsCents(t *testing.T) {
 			return
 		}
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 2000, Rand: rand.New(rand.NewSource(12))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 2000, Rand: propsSeed(12)}); err != nil {
 		t.Error(err)
 	}
 }

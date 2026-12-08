@@ -47,12 +47,12 @@ func queryZoxide(ctx context.Context, query string) []string {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	args := append([]string{"query", "--list", "--"}, strings.Fields(query)...)
-	out, err := exec.CommandContext(ctx, "zoxide", args...).Output()
+	out, err := exec.CommandContext(ctx, "zoxide", args...).Output() //nolint:gosec // G204: runs zoxide directly, the query only as arguments after --
 	if err != nil {
 		return nil // Optional: missing binary, empty database or no matches.
 	}
 	var paths []string
-	for _, p := range strings.Split(string(out), "\n") {
+	for p := range strings.SplitSeq(string(out), "\n") {
 		if filepath.IsAbs(p) {
 			paths = append(paths, p)
 			if len(paths) == 200 {
@@ -97,5 +97,5 @@ func recordZoxide(workspace string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "zoxide", "add", "--", workspace).Run()
+	_ = exec.CommandContext(ctx, "zoxide", "add", "--", workspace).Run() //nolint:gosec // G204: runs zoxide directly, the path only as an argument after --
 }

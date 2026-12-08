@@ -1,14 +1,16 @@
 package tui
 
 import (
-	"albedo/cli/internal/config"
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"albedo/cli/internal/config"
+	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -51,7 +53,7 @@ func signedInDraft(settings config.Settings, extension string) config.Settings {
 }
 
 // profilesOf lists, by name, the profiles an extension runs.
-func (m LoginModel) profilesOf(extension string) []string {
+func (m *LoginModel) profilesOf(extension string) []string {
 	var names []string
 	for name, profile := range m.Profiles.Providers {
 		if cmp.Or(profile.Extension, "openai") == extension {
@@ -64,7 +66,7 @@ func (m LoginModel) profilesOf(extension string) []string {
 
 // freeName is the first profile name nothing has taken: the provider's own,
 // then provider-2, provider-3, and so on.
-func (m LoginModel) freeName(provider string) string {
+func (m *LoginModel) freeName(provider string) string {
 	name := provider
 	for n := 2; ; n++ {
 		if _, taken := m.Profiles.Providers[name]; !taken {
@@ -91,7 +93,7 @@ func (m *LoginModel) askProfileName(provider string) tea.Cmd {
 // acceptProfileName takes the new profile's name. Blank takes the offered
 // one; a profile of the same provider by that name is updated, and one of
 // another provider is refused rather than turned into this one.
-func (m LoginModel) acceptProfileName() (LoginModel, tea.Cmd) {
+func (m *LoginModel) acceptProfileName() (LoginModel, tea.Cmd) {
 	m.TextInput.SetCursor(0)
 	name, err := config.ValidateProviderName(cmp.Or(strings.TrimSpace(m.TextInput.Value()), m.TextInput.Placeholder))
 	if err != nil {
@@ -111,9 +113,9 @@ func (m LoginModel) acceptProfileName() (LoginModel, tea.Cmd) {
 		if m.SelectedAccount.Kind == "key" {
 			m.Draft.BaseURL = cmp.Or(deref(m.SelectedAccount.Endpoint), m.Draft.BaseURL)
 		}
-		return m, m.credentialChosen()
+		return *m, m.credentialChosen()
 	}
-	return m, m.chooseCredential()
+	return *m, m.chooseCredential()
 }
 
 // keyAccountExtensions are the extensions whose API keys are saved as
@@ -131,11 +133,11 @@ var keyAccountExtensions = map[string]bool{
 
 // keyAccounts reports whether the draft's extension stores its API keys as
 // accounts.
-func (m LoginModel) keyAccounts() bool {
+func (m *LoginModel) keyAccounts() bool {
 	return keyAccountExtensions[m.Draft.Extension]
 }
 
-func (m LoginModel) credentialAccounts() []daemon.Account {
+func (m *LoginModel) credentialAccounts() []daemon.Account {
 	return slices.DeleteFunc(m.accountsFor(m.Provider), func(a daemon.Account) bool {
 		if a.Kind == "service" {
 			return true
@@ -163,8 +165,10 @@ func (m *LoginModel) chooseCredential() tea.Cmd {
 	var items []loginItem
 	ids := m.tickedCredentials()
 	for _, account := range m.credentialAccounts() {
-		item := loginItem{ID: accountRowStart + account.ID, Label: account.Label,
-			Detail: accountDetail(account), lead: accountLead(account), tag: accountTag(account), facts: m.accountFacts(account)}
+		item := loginItem{
+			ID: accountRowStart + account.ID, Label: account.Label,
+			Detail: accountDetail(account), lead: accountLead(account), tag: accountTag(account), facts: m.accountFacts(account),
+		}
 		if m.CredentialTicks[item.ID] {
 			item.lead = chrome.DefaultStyles.Success.Render("✓")
 		}
@@ -182,8 +186,10 @@ func (m *LoginModel) chooseCredential() tea.Cmd {
 	if m.keyAccounts() {
 		label, detail = "another key", "enter an API key for this endpoint"
 	}
-	items = append(items, loginItem{ID: anotherAccount, Label: label, Detail: detail,
-		lead: chrome.DefaultStyles.Muted.Render("+"), note: "enter adds a credential; a rotation asks before adding it"})
+	items = append(items, loginItem{
+		ID: anotherAccount, Label: label, Detail: detail,
+		lead: chrome.DefaultStyles.Muted.Render("+"), note: "enter adds a credential; a rotation asks before adding it",
+	})
 	initial := ""
 	if m.Draft.AccountID != nil {
 		initial = accountRowStart + *m.Draft.AccountID
@@ -193,7 +199,7 @@ func (m *LoginModel) chooseCredential() tea.Cmd {
 	return m.ChoosePicker.Init()
 }
 
-func (m LoginModel) tickedCredentials() []string {
+func (m *LoginModel) tickedCredentials() []string {
 	var ids []string
 	for _, a := range m.credentialAccounts() {
 		if m.CredentialTicks[accountRowStart+a.ID] {
@@ -203,10 +209,10 @@ func (m LoginModel) tickedCredentials() []string {
 	return ids
 }
 
-func (m *LoginModel) toggleCredentialTick() tea.Cmd {
+func (m *LoginModel) toggleCredentialTick() {
 	item, ok := m.ChoosePicker.Highlighted()
 	if !ok || !strings.HasPrefix(item.ID, accountRowStart) {
-		return nil
+		return
 	}
 	m.CredentialTicks[item.ID] = !m.CredentialTicks[item.ID]
 	old := m.ChoosePicker
@@ -214,7 +220,6 @@ func (m *LoginModel) toggleCredentialTick() tea.Cmd {
 	m.ChoosePicker.input = old.input
 	m.ChoosePicker.refilter(item.ID)
 	focusLoginCredential(m, item.ID)
-	return nil
 }
 
 func focusLoginCredential(m *LoginModel, id string) {
@@ -340,12 +345,14 @@ func (m *LoginModel) toggleProvider() tea.Cmd {
 		return daemon.SetProviderEnabled(ctx, m.Conn, name, enabled, etag)
 	})
 	return func() tea.Msg {
-		return providerAvailabilityMsg{Result: reload().(signInsLoadedMsg), Name: name}
+		// reloadCmd always answers with signInsLoadedMsg.
+		result, _ := reload().(signInsLoadedMsg)
+		return providerAvailabilityMsg{Result: result, Name: name}
 	}
 }
 
 // highlightedProfile is the saved profile under the list's cursor.
-func (m LoginModel) highlightedProfile() (string, bool) {
+func (m *LoginModel) highlightedProfile() (string, bool) {
 	item, ok := m.ChoosePicker.Highlighted()
 	if !ok {
 		return "", false
@@ -360,7 +367,7 @@ func (m LoginModel) highlightedProfile() (string, bool) {
 // editable reports a profile whose credential /login can change: a sign-in
 // profile's account, a browser-only profile even when it still carries a key, or
 // the endpoint and key of one set up by hand.
-func (m LoginModel) editable(name string) bool {
+func (m *LoginModel) editable(name string) bool {
 	settings := m.Profiles.Providers[name]
 	extension := cmp.Or(settings.Extension, "openai")
 	if _, signIn := m.signInFor(extension); signIn && (browserOnly(extension) || !hasKey(settings)) {
@@ -407,21 +414,21 @@ func (m *LoginModel) askRename(name string) tea.Cmd {
 
 // acceptRename renames the profile, or goes back to the list when the name
 // did not change.
-func (m LoginModel) acceptRename() (LoginModel, tea.Cmd) {
+func (m *LoginModel) acceptRename() (LoginModel, tea.Cmd) {
 	m.TextInput.SetCursor(0)
 	to := strings.TrimSpace(m.TextInput.Value())
 	var err error
 	if m.RenameAccountID == "" {
 		to, err = config.ValidateProviderName(to)
 	} else if to == "" || strings.ContainsFunc(to, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-		err = fmt.Errorf("enter an account label without control characters")
+		err = errors.New("enter an account label without control characters")
 	}
 	if err != nil {
 		return m.fail(err.Error())
 	}
 	if to == m.Name {
 		m.Error = ""
-		return m, m.backToChoose()
+		return *m, m.backToChoose()
 	}
 	if m.RenameAccountID != "" {
 		id, label := m.RenameAccountID, to
@@ -432,15 +439,16 @@ func (m LoginModel) acceptRename() (LoginModel, tea.Cmd) {
 			m.buildChoosePicker()
 		}
 		m.RenameAccountID = ""
-		return m, m.reloadCmd(func(ctx context.Context) error { _, err := daemon.RenameAccount(ctx, m.Conn, id, label); return err })
+		conn := m.Conn
+		return *m, m.reloadCmd(func(ctx context.Context) error { _, err := daemon.RenameAccount(ctx, conn, id, label); return err })
 	}
 	if _, taken := m.Profiles.Providers[to]; taken {
 		return m.fail(to + " is already a profile; choose another name")
 	}
 	m.Error = ""
 	m.Step = StepSaving
-	from, etag := m.Name, m.Profiles.ETag
-	return m, m.reloadCmd(func(ctx context.Context) error {
-		return daemon.RenameProvider(ctx, m.Conn, from, to, etag)
+	conn, from, etag := m.Conn, m.Name, m.Profiles.ETag
+	return *m, m.reloadCmd(func(ctx context.Context) error {
+		return daemon.RenameProvider(ctx, conn, from, to, etag)
 	})
 }

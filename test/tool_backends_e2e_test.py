@@ -3,7 +3,6 @@
 import json
 import os
 import signal
-import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -11,7 +10,6 @@ import unittest
 from harness import (
     Albedo,
     Provider,
-    exclusive,
     python,
     text,
     wait_until,
@@ -20,7 +18,6 @@ from harness import (
 )
 
 
-@exclusive
 class ToolBackendsTests(unittest.TestCase):
     def setUp(self):
         self.code = None
@@ -32,7 +29,7 @@ class ToolBackendsTests(unittest.TestCase):
             return text("Backend checks finished")
 
         self.provider = Provider(script)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.app = Albedo(
             self.provider,
             protocol="responses",
@@ -160,7 +157,7 @@ class ToolBackendsTests(unittest.TestCase):
             "rem = await remote.connect('local')\n"
             f"assert len(await rem.files.find('BACKEND_NEEDLE', {str(self.root)!r})) == 1\n"
             "plugin = sys.modules['albedo_plugins.files']\n"
-            f"payload = {{**plugin._fff_scope(Path({str(self.root)!r}), None, False, 10), 'op': 'paths', 'query': '', 'name': None, '_fff_target': 'local'}}\n"
+            f"payload = {{**plugin._fff_scope(Path({str(self.root)!r}), None, hidden=False, limit=10), 'op': 'paths', 'query': '', 'name': None, '_fff_target': 'local'}}\n"
             "result = await plugin._fff.host('files.fff', payload)\n"
             "assert result['workerPid'] != local_pid\n"
             "print('BACKEND_VERIFIED', result['workerPid'])"

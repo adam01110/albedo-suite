@@ -1,19 +1,15 @@
 //// Property tests for OpenCode Go routing: which endpoints an `opencode-go`
-//// profile owns after base-URL normalisation, and which wire route the catalog
-//// metadata names for a model. The expected answers come from small
-//// independent models of the documented rules (an empty endpoint is the
-//// default one, trailing slashes are not part of a base URL, and only a
-//// catalog entry for the model itself may inherit the provider's default SDK),
-//// not from the module under test.
+//// profile owns after base-URL normalisation. The expected answers come from
+//// small independent models of the documented rules (an empty endpoint is the
+//// default one, and trailing slashes are not part of a base URL), not from the
+//// module under test.
 
 import albedo_env
 import albedo_ext_opencode_go/routing
-import albedo_ext_opencode_go/wire
 import gleam/bit_array
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, None, Some}
 import gleam/string
 import proptest
 import qcheck
@@ -146,145 +142,6 @@ fn expected_owned(
   })
 }
 
-/// The route the documented SDK table gives a catalog `npm` package.
-fn sdk_route(npm: String) -> String {
-  case npm {
-    "@ai-sdk/anthropic" -> "messages"
-    "@ai-sdk/openai" -> "responses"
-    "@ai-sdk/openai-compatible" -> "chat_completions"
-    "@ai-sdk/google" -> "gemini"
-    _ -> ""
-  }
-}
-
-/// The documented family routing for a model id, which lowercases and trims
-/// the id before matching families.
-fn family_route(model: String) -> String {
-  let id = string.lowercase(string.trim(model))
-  case string.starts_with(id, "gemini-") {
-    True -> "GeminiRoute"
-    False ->
-      case string.starts_with(id, "claude-") || id == "minimax-m2.7" {
-        True -> "MessagesRoute"
-        False ->
-          case
-            string.starts_with(id, "gpt-")
-            || string.starts_with(id, "grok-")
-            || string.starts_with(id, "muse-spark-")
-          {
-            True -> "ResponsesRoute"
-            False -> "ChatRoute"
-          }
-      }
-  }
-}
-
-fn route_name(route: wire.Route) -> String {
-  case route {
-    wire.ChatRoute -> "ChatRoute"
-    wire.ResponsesRoute -> "ResponsesRoute"
-    wire.MessagesRoute -> "MessagesRoute"
-    wire.GeminiRoute -> "GeminiRoute"
-  }
-}
-
-fn named_route(route: String) -> String {
-  case route {
-    "messages" -> "MessagesRoute"
-    "responses" -> "ResponsesRoute"
-    "chat_completions" -> "ChatRoute"
-    "gemini" -> "GeminiRoute"
-    _ -> "none"
-  }
-}
-
-/// How a model's catalog entry names an SDK.
-type Entry {
-  /// The catalog does not name the model at all.
-  Absent
-  /// The entry names its own SDK package.
-  Own(npm: String)
-  /// The entry names no SDK, or one that is not a string.
-  Plain
-  /// The entry is not an object.
-  Broken
-}
-
-fn entry_gen() -> qcheck.Generator(Entry) {
-  qcheck.from_weighted_generators(#(5, qcheck.return(Plain)), [
-    #(3, pick([Absent])),
-    #(
-      4,
-      pick([
-        Own("@ai-sdk/anthropic"),
-        Own("@ai-sdk/openai"),
-        Own("@ai-sdk/openai-compatible"),
-        Own("@ai-sdk/google"),
-        Own("unknown-sdk"),
-      ]),
-    ),
-    #(1, qcheck.return(Broken)),
-  ])
-}
-
-fn provider_npm_gen() -> qcheck.Generator(Option(String)) {
-  qcheck.from_weighted_generators(#(5, qcheck.return(None)), [
-    #(2, qcheck.return(Some("@ai-sdk/google"))),
-    #(1, qcheck.return(Some("@ai-sdk/openai"))),
-  ])
-}
-
-/// The route the catalog metadata must name: only a catalog entry for the
-/// model itself may inherit the provider's default SDK, and an entry whose
-/// own SDK is not a string is no entry of its own.
-fn metadata_expectation(entry: Entry, provider_npm: Option(String)) -> String {
-  case entry {
-    Absent -> ""
-    Plain -> sdk_route(option_default(provider_npm))
-    Broken -> sdk_route(option_default(provider_npm))
-    Own(npm) -> sdk_route(npm)
-  }
-}
-
-fn option_default(value: Option(String)) -> String {
-  case value {
-    None -> ""
-    Some(found) -> found
-  }
-}
-
-fn entry_json(entry: Entry) -> json.Json {
-  case entry {
-    Absent -> json.null()
-    Broken -> json.string("not an entry")
-    Plain -> json.object([])
-    Own(npm) ->
-      json.object([#("provider", json.object([#("npm", json.string(npm))]))])
-  }
-}
-
-fn models_json(
-  model: String,
-  entry: Entry,
-  provider_npm: Option(String),
-) -> String {
-  let models = case entry {
-    Absent -> json.object([])
-    _ -> json.object([#(model, entry_json(entry))])
-  }
-  let store = case provider_npm {
-    None ->
-      json.object([#("name", json.string("OpenCode Go")), #("models", models)])
-    Some(npm) ->
-      json.object([
-        #("name", json.string("OpenCode Go")),
-        #("npm", json.string(npm)),
-        #("models", models),
-      ])
-  }
-  json.object([#("opencode-go", store)]) |> json.to_string
-}
-
 fn check(name: String, generator: qcheck.Generator(a), property: fn(a) -> Nil) {
   proptest.check(name, 100, generator, property)
 }
@@ -397,113 +254,6 @@ pub fn main() -> Nil {
             <> string.inspect(#(configured, strip(configured), found))
           }
       }
-    },
-  )
-
-  // The catalog's own SDK metadata: the provider's default SDK is inherited
-  // only by an entry for the model itself.
-  let catalog_home = holes <> "/catalog-home"
-  check(
-    "catalog metadata routes each model by its own entry",
-    qcheck.tuple3(
-      pick(["mistral-large", "gpt-5", "claude-5", "gemini-3", "muse-spark-1"]),
-      entry_gen(),
-      provider_npm_gen(),
-    ),
-    fn(input) {
-      let #(model, entry, provider_npm) = input
-      proptest.write_file(
-        catalog_home <> "/models.json",
-        bit_array.from_string(models_json(model, entry, provider_npm)),
-        1000,
-      )
-      let found = routing.metadata_route(catalog_home, model)
-      let expected = metadata_expectation(entry, provider_npm)
-      proptest.bump("metadata_" <> found)
-      case found == expected {
-        True -> Nil
-        False ->
-          panic as {
-            "catalog metadata routed "
-            <> model
-            <> " as "
-            <> string.inspect(found)
-            <> ", expected "
-            <> string.inspect(expected)
-            <> ": "
-            <> string.inspect(#(entry, provider_npm))
-          }
-      }
-    },
-  )
-
-  // Route source agreement: an id the catalog names takes its metadata route,
-  // and an id differing only by case or surrounding whitespace is not named,
-  // so the documented family routing answers. This measures how far the two
-  // sources diverge on the same model.
-  check(
-    "route sources agree on ids the catalog names and diverge on case variants",
-    qcheck.tuple2(
-      pick(["mistral-large", "gpt-5", "claude-5", "gemini-3", "muse-spark-1"]),
-      pick([
-        "@ai-sdk/anthropic",
-        "@ai-sdk/openai",
-        "@ai-sdk/openai-compatible",
-        "@ai-sdk/google",
-        "unknown-sdk",
-      ]),
-    ),
-    fn(input) {
-      let #(model, npm) = input
-      albedo_env.set("ALBEDO_HOME", catalog_home)
-      proptest.write_file(
-        catalog_home <> "/models.json",
-        bit_array.from_string(models_json(model, Own(npm), None)),
-        1000,
-      )
-      let expected = named_route(sdk_route(npm))
-      let found = route_name(wire.route(model))
-      proptest.bump("catalog_id_" <> found)
-      case expected {
-        "none" -> {
-          // A catalog package the suite does not route keeps the family
-          // routing rather than guessing a wire.
-          proptest.bump("catalog_unknown_sdk")
-          assert found == family_route(model)
-        }
-        _ -> {
-          case found == expected {
-            True -> Nil
-            False ->
-              panic as {
-                "catalog metadata routed "
-                <> model
-                <> " as "
-                <> found
-                <> ", expected "
-                <> expected
-              }
-          }
-        }
-      }
-      let variant = " " <> string.uppercase(model) <> " "
-      let variant_expected = family_route(model)
-      let variant_route = route_name(wire.route(variant))
-      proptest.bump("variant_family_routing")
-      case variant_route == variant_expected {
-        True -> Nil
-        False ->
-          panic as {
-            "a case variant left the family routing: "
-            <> string.inspect(#(model, variant, variant_route, variant_expected))
-          }
-      }
-      case variant_route == found {
-        True -> proptest.bump("case_agree")
-        False -> proptest.bump("case_diverge")
-      }
-      let _ = albedo_env.unset("ALBEDO_HOME")
-      Nil
     },
   )
 

@@ -10,7 +10,6 @@ package tui
 import (
 	"fmt"
 	"math"
-	"math/rand"
 	"os"
 	"regexp"
 	"strings"
@@ -26,7 +25,7 @@ import (
 
 // zeroRun renders one case and reports a panic rather than letting it take
 // the whole property down.
-func zeroRun(what string, render func()) (string, bool) {
+func zeroRun(render func()) (string, bool) {
 	panicked := ""
 	func() {
 		defer func() {
@@ -52,7 +51,8 @@ var zeroInts = []int64{
 // zeroStamps are the times a wire field can name: none, the epoch, the far
 // past and future, and a zero stamp a client renders as the year 1.
 var zeroStamps = []time.Time{
-	{}, time.Unix(0, 0).UTC(), time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC),
+	{},
+	time.Unix(0, 0).UTC(), time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC),
 	time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
 	time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC),
 	time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
@@ -80,7 +80,7 @@ func zeroBadNumber(s string) string {
 // TestPropZeroUsageLevels grades any series, including one of a single value
 // and one of only zeros, in four steps with zero for no use.
 func TestPropZeroUsageLevels(t *testing.T) {
-	r := rand.New(rand.NewSource(1))
+	r := propsSeed(1)
 	for range 2000 {
 		values := make([]int64, r.Intn(12))
 		for i := range values {
@@ -113,7 +113,7 @@ func TestPropZeroUsageHBar(t *testing.T) {
 		for _, top := range zeroInts {
 			for _, w := range []int{-2, 0, 1, 4, 19, 90, 200} {
 				what := fmt.Sprintf("usageHBar(%d, %d, %d)", n, top, w)
-				bad, ok := zeroRun(what, func() {
+				bad, ok := zeroRun(func() {
 					bar := ansi.Strip(usageHBar(n, top, w))
 					if got := ansi.StringWidth(bar); got != max(0, w) {
 						t.Errorf("%s is %d cells, want %d", what, got, max(0, w))
@@ -145,7 +145,7 @@ func TestPropZeroUsageProfileRun(t *testing.T) {
 		}
 	}
 	for seed := int64(1); seed <= 400; seed++ {
-		r := rand.New(rand.NewSource(seed))
+		r := propsSeed(seed)
 		year := daemon.UsageSummary{GeneratedAt: zeroStamps[r.Intn(len(zeroStamps))]}
 		n := 1 + r.Intn(4)
 		if r.Intn(3) == 0 {
@@ -184,7 +184,7 @@ func TestPropZeroUsageProfileRun(t *testing.T) {
 		mode := usageMode(r.Intn(3))
 		p := usageProfile{year: year, mode: mode}
 		what := fmt.Sprintf("seed %d profileLines(%d, %d) mode %d", seed, width, height, mode)
-		bad, ok := zeroRun(what, func() {
+		bad, ok := zeroRun(func() {
 			lines := p.profileLines(width, height)
 			if len(lines) > height {
 				report("%s: %d lines", what, len(lines))
@@ -215,7 +215,7 @@ func TestPropZeroUsageFields(t *testing.T) {
 	} {
 		for _, width := range []int{1, 5, 20, 40, 79, 80, 200} {
 			what := fmt.Sprintf("stat strip %+v at %d", prof, width)
-			bad, ok := zeroRun(what, func() {
+			bad, ok := zeroRun(func() {
 				for _, line := range usageStatStrip(prof, width) {
 					if got := ansi.StringWidth(line); got > width {
 						t.Errorf("%s: strip of %d cells: %q", what, got, ansi.Strip(line))
@@ -325,7 +325,7 @@ func TestPropZeroUsageDuration(t *testing.T) {
 func TestPropZeroQuotaReadings(t *testing.T) {
 	at := zeroStamps[4]
 	var failed []string
-	for _, percent := range []float64{0, -0.0, 1, -1, 0.5, 50, 100, 101, -100, 1e9, -1e9, math.MaxFloat64, math.SmallestNonzeroFloat64} {
+	for _, percent := range []float64{0, math.Copysign(0, -1), 1, -1, 0.5, 50, 100, 101, -100, 1e9, -1e9, math.MaxFloat64, math.SmallestNonzeroFloat64} {
 		for _, seen := range []string{"", "not a stamp", "2026-11-21T00:00:00Z", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"} {
 			for _, resets := range []*string{nil, new(""), new("0001-01-01T00:00:00Z"), new("9999-12-31T23:59:59Z")} {
 				r := daemon.QuotaObservation{Provider: "p", AccountID: "a", LimitID: "l", ObservedAt: seen, ResetsAt: resets, UsedPercent: &percent}
@@ -338,17 +338,17 @@ func TestPropZeroQuotaReadings(t *testing.T) {
 						failed = append(failed, fmt.Sprintf("%s %s = %q states two shares", where, what, text))
 					}
 				}
-				if bad, ok := zeroRun("quotaTag "+what, func() { check("quotaTag", ansi.Strip(quotaTag(r, at))) }); !ok {
+				if bad, ok := zeroRun(func() { check("quotaTag", ansi.Strip(quotaTag(r, at))) }); !ok {
 					failed = append(failed, "quotaTag "+what+" panicked: "+bad)
 				}
-				if bad, ok := zeroRun("quota summary "+what, func() {
+				if bad, ok := zeroRun(func() {
 					var m QuotaModel
 					m.at = at
 					check("summary", ansi.Strip(m.summary(r)))
 				}); !ok {
 					failed = append(failed, "quota summary "+what+" panicked: "+bad)
 				}
-				if bad, ok := zeroRun("quota details "+what, func() {
+				if bad, ok := zeroRun(func() {
 					var m QuotaModel
 					m.at = at
 					for _, line := range m.details(r, 60) {
@@ -383,9 +383,9 @@ func TestPropZeroQuotaSpark(t *testing.T) {
 		{{At: at.Add(-time.Hour), Percent: -50}, {At: at, Percent: 500}},
 	} {
 		for _, width := range []int{1, 2, 40} {
-			for _, from := range []time.Time{at, at.Add(-24 * time.Hour), at.Add(time.Hour), time.Time{}} {
+			for _, from := range []time.Time{at, at.Add(-24 * time.Hour), at.Add(time.Hour), {}} {
 				what := fmt.Sprintf("%d points width %d from %v", len(points), width, from)
-				if bad, ok := zeroRun("quotaSpark "+what, func() {
+				if bad, ok := zeroRun(func() {
 					for _, line := range quotaSpark(points, from, at, width) {
 						if got := ansi.StringWidth(line); got != width {
 							t.Errorf("%s: row of %d cells", what, got)
@@ -420,7 +420,7 @@ func TestPropZeroQuotaPace(t *testing.T) {
 			for _, resets := range []*string{nil, new(at.Add(time.Hour).Format(time.RFC3339)), new("not a stamp")} {
 				r.ResetsAt = resets
 				what := fmt.Sprintf("points %+v percent %v resets %v", points, percent, resets != nil)
-				if bad, ok := zeroRun("quotaPace "+what, func() {
+				if bad, ok := zeroRun(func() {
 					pace := ansi.Strip(quotaPace(points, r, at))
 					if bad := zeroBadNumber(pace); bad != "" {
 						t.Errorf("%s: pace %q: %s", what, pace, bad)
@@ -438,7 +438,7 @@ func TestPropZeroQuotaPace(t *testing.T) {
 func TestPropZeroUsageListRun(t *testing.T) {
 	var failed []string
 	for seed := int64(1); seed <= 200; seed++ {
-		r := rand.New(rand.NewSource(seed))
+		r := propsSeed(seed)
 		answer := func() daemon.UsageSummary {
 			s := daemon.UsageSummary{GeneratedAt: zeroStamps[r.Intn(len(zeroStamps))], UTCOffsetMinutes: r.Intn(29) - 14}
 			for range r.Intn(4) {
@@ -453,9 +453,9 @@ func TestPropZeroUsageListRun(t *testing.T) {
 		m.SetSize(40+r.Intn(120), 10+r.Intn(20))
 		m, _ = m.Update(usageLoadedMsg{Gen: m.Generation, Today: answer(), Week: answer()})
 		what := fmt.Sprintf("seed %d usage list", seed)
-		if bad, ok := zeroRun(what, func() {
+		if bad, ok := zeroRun(func() {
 			view := ansi.Strip(m.View())
-			for _, line := range strings.Split(view, "\n") {
+			for line := range strings.SplitSeq(view, "\n") {
 				if w := ansi.StringWidth(line); w > m.Width && len(failed) < 20 {
 					failed = append(failed, fmt.Sprintf("%s: row of %d cells at width %d: %q", what, w, m.Width, line))
 				}
@@ -488,7 +488,7 @@ func TestPropZeroSessionListRun(t *testing.T) {
 		m.SetSize(width, 20)
 		m.SetSessions(sessions, nil)
 		m.Init()
-		if bad, ok := zeroRun(what, func() {
+		if bad, ok := zeroRun(func() {
 			for _, line := range m.column(width, 12, now) {
 				if got := ansi.StringWidth(line); got != width {
 					t.Errorf("%s: row of %d cells: %q", what, got, ansi.Strip(line))
@@ -521,7 +521,7 @@ func TestPropZeroContextUsage(t *testing.T) {
 				for _, width := range []int{0, 1, 40, 200} {
 					u := contextUsage{Used: used, Window: window, Trigger: trigger, Parts: []contextPart{{Label: "conversation", Tokens: used, Style: chrome.DefaultStyles.Agent}}}
 					what := fmt.Sprintf("used %d window %d trigger %d cells %d", used, window, trigger, width)
-					if bad, ok := zeroRun(what, func() {
+					if bad, ok := zeroRun(func() {
 						bar := ansi.Strip(u.bar(width))
 						if got, want := ansi.StringWidth(bar), max(1, width); got != want {
 							t.Errorf("%s: bar is %d cells, want %d", what, got, want)

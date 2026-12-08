@@ -250,7 +250,7 @@ fn prefix_sizes(tokens: List(String)) -> List(Int) {
   let #(_, sizes) =
     list.fold(tokens, #(0, [0]), fn(state, token) {
       let #(size, sizes) = state
-      let size = size + string.byte_size(token)
+      let size = size + string.code_unit_size(token)
       #(size, [size, ..sizes])
     })
   sizes
@@ -361,7 +361,7 @@ pub fn main() -> Nil {
         let shown = string.drop_start(row, 2)
         assert list.any(firsts, fn(first) {
           string.starts_with(first.0, shown)
-          && list.contains(first.1, string.byte_size(shown))
+          && list.contains(first.1, string.code_unit_size(shown))
         })
       })
       proptest.bump("graphemes")
@@ -395,7 +395,7 @@ pub fn main() -> Nil {
       let assert Ok(#(found, truncated)) = memory.documents([where])
       let total =
         list.fold(found, 0, fn(sum, document) {
-          sum + string.byte_size(document.2)
+          sum + string.code_unit_size(document.2)
         })
       assert total <= documents_budget
       let complete = delta <= 0

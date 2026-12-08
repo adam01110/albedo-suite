@@ -17,7 +17,7 @@ class KernelWorkspaceTests(unittest.TestCase):
             return text("recovered")
 
         self.provider = Provider(script)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
         self.app.__enter__()
         self.addCleanup(self.app.__exit__, None, None, None)
@@ -95,15 +95,19 @@ class KernelWorkspaceTests(unittest.TestCase):
         self.assertEqual(still_blocked["kernel"], blocked["kernel"])
         self.assertEqual(self.provider.requests, [])
         # The mail dispatcher's tick re-reads waiting inboxes and republishes
-        # queue invalidations; nothing else may happen while paused.
+        # queue invalidations and the unchanged blocked status; nothing else
+        # may happen while paused.
         if still_blocked["cursor"] != blocked["cursor"]:
             cursor = blocked["cursor"]
             page = self.app.stream_page(
                 self.session,
                 {"generation": cursor["generation"], "cursor": cursor["sequence"]},
             )
-            kinds = {event["type"] for event in page["events"]}
-            self.assertEqual(kinds, {"invalidate"}, page)
+            for event in page["events"]:
+                if event["type"] == "status":
+                    self.assertEqual(event["data"], blocked["status"], page)
+                else:
+                    self.assertEqual(event["type"], "invalidate", page)
         saved.rename(self.workspace)
         # Replaying an admission is not a new request to retry the kernel.
         self.api(

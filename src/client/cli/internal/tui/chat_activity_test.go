@@ -1,12 +1,13 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/daemon/protocol"
-	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -132,11 +133,11 @@ func TestActivityOrderBoundsAndSanitization(t *testing.T) {
 	m.Glances = []PageGlance{{Title: "extension", Rows: []PageRow{{Text: "existing"}}}}
 	m.Status.RunningJobs = []protocol.KernelJob{{ID: "j", Command: "go test ./...", StartedAt: time.Now().Add(-time.Minute).UnixMilli()}}
 	activityEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, Source: "chat", Text: "work"})
-	for i := 0; i < 20; i++ {
-		activityFinish(&m, fmt.Sprint(i), "label", `{"status":"ok"}`)
+	for i := range 20 {
+		activityFinish(&m, strconv.Itoa(i), "label", `{"status":"ok"}`)
 	}
-	for i := 0; i < 8; i++ {
-		activityStart(&m, fmt.Sprint(i), "界\n\t\x1b[31mred\x1b[0m\x1b]52;c;secret\a"+strings.Repeat("界", 200))
+	for i := range 8 {
+		activityStart(&m, strconv.Itoa(i), "界\n\t\x1b[31mred\x1b[0m\x1b]52;c;secret\a"+strings.Repeat("界", 200))
 	}
 	rows := m.activityRows()
 	if len(rows) != activityLimit || rows[3].Text != "+5 active calls" {
@@ -148,10 +149,10 @@ func TestActivityOrderBoundsAndSanitization(t *testing.T) {
 		}
 	}
 	text := activityText(m)
-	if !(strings.Index(text, "extension") < strings.Index(text, "background jobs") && strings.Index(text, "background jobs") < strings.Index(text, "activity")) {
+	if strings.Index(text, "extension") >= strings.Index(text, "background jobs") || strings.Index(text, "background jobs") >= strings.Index(text, "activity") {
 		t.Fatal(text)
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if ansi.StringWidth(line) > m.sidebarWidth() {
 			t.Fatalf("overflow: %q", line)
 		}

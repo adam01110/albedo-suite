@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"albedo/cli/internal/daemon/protocol"
-	"albedo/cli/internal/testwire"
 	"encoding/json"
 	"math/rand"
 	"os"
@@ -11,6 +9,9 @@ import (
 	"testing"
 	"testing/quick"
 	"time"
+
+	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/testwire"
 )
 
 // Discovery suite: one session reached through two read paths. GET /sessions
@@ -175,7 +176,7 @@ func floatText(value *float64) string {
 	if value == nil {
 		return "nil"
 	}
-	return json.Number(formatFloat(*value)).String()
+	return strconv.FormatFloat(*value, 'g', -1, 64)
 }
 
 func intEqual(first, second *int) bool {
@@ -189,11 +190,5 @@ func intText(value *int) string {
 	if value == nil {
 		return "nil"
 	}
-	encoded, _ := json.Marshal(*value)
-	return string(encoded)
-}
-
-func formatFloat(value float64) string {
-	encoded, _ := json.Marshal(value)
-	return string(encoded)
+	return strconv.Itoa(*value)
 }

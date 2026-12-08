@@ -1,14 +1,16 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -109,19 +111,20 @@ func contextServer(t *testing.T, pages map[string][]string) *daemon.Connection {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/server" {
-			fmt.Fprint(w, usageCapabilities)
+			_, _ = fmt.Fprint(w, usageCapabilities)
 			return
 		}
 		parts := strings.Split(r.URL.Path, "/")
 		section := parts[len(parts)-1]
-		var page int
-		fmt.Sscan(r.URL.Query().Get("page"), &page)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		texts := pages[section]
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		if err := json.NewEncoder(w).Encode(map[string]any{
 			"snapshot_id": "snap", "section_id": section, "page": page, "page_count": len(texts),
 			"text": texts[page], "omitted": map[bool]any{true: "image base64 payload", false: nil}[page == 1],
-		})
+		}); err != nil {
+			t.Error(err)
+		}
 	}))
 	t.Cleanup(server.Close)
 	conn, err := daemon.Attach(t.Context(), daemon.ConnectionSnapshot{Port: server.Listener.Addr().(*net.TCPAddr).Port, Token: "t", Version: daemon.ProtocolVersion}, nil)

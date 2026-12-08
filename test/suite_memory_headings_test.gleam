@@ -47,7 +47,7 @@ pub fn main() -> Nil {
   let _ = del_dir_r(home)
   io.println(
     "Memory headings: "
-    <> int.to_string(string.byte_size(index))
+    <> int.to_string(string.code_unit_size(index))
     <> " index bytes naming own and "
     <> int.to_string(list.length([linked_a, linked_b]))
     <> " linked workspaces under a spent topic budget",

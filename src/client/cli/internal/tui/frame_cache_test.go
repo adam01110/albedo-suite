@@ -33,15 +33,15 @@ func firstDifference(got, want string) string {
 			return "<missing>"
 		}
 		if line(gotRows) != line(wantRows) {
-			context := ""
+			var context strings.Builder
 			for j := max(0, i-2); j < min(i+3, max(len(gotRows), len(wantRows))); j++ {
 				marker := " "
 				if j == i {
 					marker = ">"
 				}
-				context += fmt.Sprintf("\n%s cached  %q\n%s scratch %q", marker, line2(gotRows, j), marker, line2(wantRows, j))
+				fmt.Fprintf(&context, "\n%s cached  %q\n%s scratch %q", marker, line2(gotRows, j), marker, line2(wantRows, j))
 			}
-			return fmt.Sprintf("\nrow %d:%s", i, context)
+			return fmt.Sprintf("\nrow %d:%s", i, context.String())
 		}
 	}
 	return "\n(the rows agree; the fast path returned a stale string)"

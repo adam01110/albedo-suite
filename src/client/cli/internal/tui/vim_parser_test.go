@@ -1,8 +1,9 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"testing"
+
+	"albedo/cli/internal/daemon"
 )
 
 func TestVimCountParser(t *testing.T) {

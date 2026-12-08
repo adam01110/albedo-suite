@@ -9,8 +9,9 @@ import (
 	"reflect"
 	"testing"
 
-	"albedo/cli/internal/daemon"
 	tea "charm.land/bubbletea/v2"
+
+	"albedo/cli/internal/daemon"
 )
 
 func TestSuiteEscapeModalPriority(t *testing.T) {

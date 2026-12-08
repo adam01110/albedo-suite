@@ -1,11 +1,12 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"slices"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
 )
 
 // transcriptState buffers streamed entries and tracks the turn in progress.
@@ -39,7 +40,7 @@ func (t *transcriptState) resetStream() {
 	t.pendingCanonical = nil
 }
 
-func (t transcriptState) activeEntryKind() EntryKind {
+func (t *transcriptState) activeEntryKind() EntryKind {
 	if t.activeKind == StreamKindThinking {
 		return EntryThinking
 	}
@@ -109,187 +110,271 @@ func (t *transcriptState) streamDelta(kind ActiveStreamKind, text, agentName, me
 
 // apply returns newly settled entries. The history owner stamps committed rows.
 func (t *transcriptState) apply(evt daemon.StreamEvent, agentName string) []HistoryEntry {
-	// Empty provider records and agent progress are observations, not replies.
-	if evt.Type == daemon.EventMessage && evt.Text == "" || evt.Type == daemon.EventNote && evt.Origin == "agent" {
+	if shouldSkipStreamEvent(evt) || t.bufferPendingCanonical(evt, agentName) {
 		return nil
 	}
-	if evt.EntryID != "" && !evt.Replayed && len(t.liveIDs) > 0 && (evt.Type == daemon.EventMessage || evt.Type == daemon.EventThinking || evt.Type == daemon.EventNote) {
-		if t.pendingCanonical == nil {
-			t.pendingCanonical = NewBoundedHistory(500, 2*1024*1024)
-		}
-		entry := HistoryEntry{ID: evt.EntryID, Seq: evt.Position, Kind: EntryAssistant, Speaker: cmp.Or(evt.Speaker, agentName), Text: evt.Text, ElapsedMs: evt.ElapsedMs}
-		switch evt.Type {
-		case daemon.EventThinking:
-			entry.Kind = EntryThinking
-		case daemon.EventNote:
-			// A stopped response commits its note with its text.
-			entry.Kind, entry.Speaker, entry.NoteOrigin = EntryNote, "", evt.Origin
-		}
-		if evt.Timestamp != nil {
-			entry.Timestamp = *evt.Timestamp
-		}
-		if !t.pendingCanonical.Replace(entry) {
-			t.pendingCanonical.Append(entry)
-		}
-		return nil
-	}
-	thoughtStart := cmp.Or(t.lastEvent, time.Now())
-	if !evt.Replayed && evt.Type != daemon.EventThinking {
-		t.lastEvent = time.Now()
-	}
-	var entries []HistoryEntry
+	thoughtStart := t.markEventTime(evt)
 	switch evt.Type {
 	case daemon.EventReset:
 		t.resetStream()
 		t.thinkingSince, t.thoughtMs = time.Time{}, 0
 		t.turn = nil
+		return nil
 	case daemon.EventRetry:
 		t.resetStream()
+		return nil
 	case daemon.EventCommitted:
-		if evt.ReplacesAllLive || slices.Contains(evt.ReplacesLiveIDs, t.activeMessageID) {
-			t.activeKind = StreamKindNone
-			t.activeText = ""
-			t.activeBuffer = nil
-			t.activeMessageID = ""
-			t.thinkingSince = time.Time{}
-		}
-		if evt.ReplacesAllLive {
-			t.liveIDs = nil
-		}
-		for _, id := range evt.ReplacesLiveIDs {
-			delete(t.liveIDs, id)
-		}
-		if t.pendingCanonical != nil {
-			entries = append(entries, t.pendingCanonical.Entries()...)
-			t.pendingCanonical = nil
-		}
+		return t.applyCommitted(evt)
 	case daemon.EventUser:
-		entries = t.settle(agentName)
-		speaker := inputSpeaker(evt)
-		var ts int64
-		if evt.Timestamp != nil && *evt.Timestamp > 0 {
-			ts = *evt.Timestamp
-		}
-		// Your message closes the previous turn. Other sources open a turn
-		// only when none is in flight.
-		opens := t.turn == nil || evt.Source.FromPerson()
-		if opens {
-			entries = append(entries, t.closeTurn(false)...)
-		}
-		entries = append(entries, HistoryEntry{
-			Kind: EntryUser, ID: evt.EntryID, Seq: evt.Position, Source: evt.Source, MailKind: evt.MailKind, SenderSessionID: evt.SenderSessionID, Speaker: speaker, Text: evt.Text, Images: evt.Images,
-			Skill: evt.Skill, Timestamp: ts,
-		})
-		if opens {
-			t.turn = newOpenTurn(ts)
-		}
+		return t.applyUser(evt, agentName)
 	case daemon.EventText:
-		entries = t.streamDelta(StreamKindText, evt.Text, agentName, evt.MessageID)
+		return t.streamDelta(StreamKindText, evt.Text, agentName, evt.MessageID)
 	case daemon.EventThinking:
-		if evt.EntryID != "" {
-			entries = t.settle(agentName)
-			entries = append(entries, HistoryEntry{ID: evt.EntryID, Seq: evt.Position, Kind: EntryThinking, Speaker: agentName, Text: evt.Text, ElapsedMs: evt.ElapsedMs})
-			break
-		}
-		if t.activeKind != StreamKindThinking || t.activeMessageID != evt.MessageID {
-			entries = t.settle(agentName)
-			t.activeKind = StreamKindThinking
-			t.activeMessageID = evt.MessageID
-			if !evt.Replayed {
-				t.thinkingSince = thoughtStart
-			}
-		}
-		if evt.ElapsedObserved && !evt.Replayed {
-			t.thinkingSince = time.Time{}
-			t.thoughtMs = evt.ElapsedMs
-		} else {
-			t.thoughtMs += evt.ElapsedMs
-		}
-		entries = append(entries, t.streamDelta(StreamKindThinking, evt.Text, agentName, evt.MessageID)...)
+		return t.applyThinking(evt, agentName, thoughtStart)
 	case daemon.EventToolProgress:
-		if !evt.Replayed {
-			t.turnIsLive()
-			if evt.Progress != nil {
-				entries = t.settle(agentName)
-			}
-		}
+		return t.applyToolProgress(evt, agentName)
 	case daemon.EventTool:
-		stamp := eventTime(evt)
-		entries = t.settle(agentName)
-		entries = append(entries, HistoryEntry{
-			Kind: EntryTool, ID: evt.EntryID, Seq: evt.Position, ToolName: evt.ToolName, ToolArgs: evt.ToolArgs,
-			ToolResult: evt.ToolResult, ToolStatus: evt.ToolStatus, ToolTrace: evt.ToolTrace, ToolTitle: evt.ToolTitle, Images: evt.Images,
-			Timestamp: stamp,
-		})
-		if t.turn == nil {
-			t.turn = newOpenTurn(stamp)
-		}
-		t.turn.tools++
-		t.turn.touch(evt.Timestamp)
+		return t.applyTool(evt, agentName)
 	case daemon.EventMessage:
-		entries = t.settle(agentName)
-		var ts int64
-		if evt.Timestamp != nil && *evt.Timestamp > 0 {
-			ts = *evt.Timestamp
-		}
-		entries = append(entries, HistoryEntry{Kind: EntryAssistant, ID: evt.EntryID, Seq: evt.Position, Speaker: cmp.Or(evt.Speaker, agentName), Text: evt.Text, Timestamp: ts})
-		if t.turn == nil {
-			t.turn = newOpenTurn(ts)
-		}
-		t.turn.answered = true
-		t.turn.touch(evt.Timestamp)
+		return t.applyMessage(evt, agentName)
 	case daemon.EventNote:
-		entries = t.settle(agentName)
-		stamp := eventTime(evt)
-		entries = append(entries, HistoryEntry{Kind: EntryNote, NoteOrigin: evt.Origin, ID: evt.EntryID, Seq: evt.Position, Text: evt.Text, Timestamp: stamp})
-		// Salvaged history records the outcome in a daemon note. Live turns
-		// receive a separate completion event after the note is committed.
-		if evt.Replayed && evt.Origin == "note" {
-			suffix, matched := strings.CutPrefix(evt.Text, "The user stopped this response here.")
-			stopped := matched && (suffix == "" || strings.HasPrefix(suffix, " A call to ") || strings.HasPrefix(suffix, " Calls to "))
-			failed := strings.HasPrefix(evt.Text, "This response stopped here: ")
-			if stopped || failed {
-				if t.turn == nil {
-					t.turn = newOpenTurn(stamp)
-				}
-				t.turn.touch(&stamp)
-				t.turn.failed = failed
-				entries = append(entries, t.closeTurn(stopped)...)
-			}
-		}
+		return t.applyNote(evt, agentName)
 	case daemon.EventError:
-		entries = t.settle(agentName)
-		entries = append(entries, HistoryEntry{Kind: EntryError, Text: evt.Text, Timestamp: time.Now().UnixMilli()})
-		if t.turn != nil {
-			t.turn.failed = true
-			entries = append(entries, t.closeTurn(false)...)
-		}
+		return t.applyError(evt, agentName)
 	case daemon.EventCompacted:
-		entries = t.settle(agentName)
-		entries = append(entries, HistoryEntry{
-			Kind: EntryCompacted, ID: evt.EntryID, Seq: evt.Position, Text: evt.Summary, Evicted: evt.Evicted,
-			Strategy: evt.Strategy, Timestamp: time.Now().UnixMilli(),
-		})
+		return t.applyCompacted(evt, agentName)
 	case daemon.EventUsage:
-		entries = t.settle(agentName)
-		if t.turn != nil {
-			t.turn.measure(evt.Usage)
-		}
+		return t.applyUsage(evt, agentName)
 	case daemon.EventTurnCompleted:
-		entries = t.settle(agentName)
-		if t.turn != nil {
-			t.turn.failed = t.turn.failed || evt.Outcome == daemon.OutcomeFailed
-			entries = append(entries, t.closeTurn(evt.Outcome == daemon.OutcomeInterrupted)...)
-		}
+		return t.applyTurnCompleted(evt, agentName)
 	case daemon.EventInterrupted:
+		return t.applyInterrupted(agentName)
+	case daemon.EventTurnMembership, daemon.EventKernel, daemon.EventGlances,
+		daemon.EventInvalidate, daemon.EventShellCommand, daemon.EventSideQuestion:
+		return nil
+	}
+	return nil
+}
+
+func shouldSkipStreamEvent(evt daemon.StreamEvent) bool {
+	// Empty provider records and agent progress are observations, not replies.
+	return evt.Type == daemon.EventMessage && evt.Text == "" || evt.Type == daemon.EventNote && evt.Origin == "agent"
+}
+
+func (t *transcriptState) markEventTime(evt daemon.StreamEvent) time.Time {
+	thoughtStart := cmp.Or(t.lastEvent, time.Now())
+	if !evt.Replayed && evt.Type != daemon.EventThinking {
+		t.lastEvent = time.Now()
+	}
+	return thoughtStart
+}
+
+func (t *transcriptState) applyToolProgress(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	if !evt.Replayed {
+		t.turnIsLive()
+		if evt.Progress != nil {
+			return t.settle(agentName)
+		}
+	}
+	return nil
+}
+
+func (t *transcriptState) applyUsage(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	if t.turn != nil {
+		t.turn.measure(evt.Usage)
+	}
+	return entries
+}
+
+func (t *transcriptState) bufferPendingCanonical(evt daemon.StreamEvent, agentName string) bool {
+	if evt.EntryID == "" || evt.Replayed || len(t.liveIDs) == 0 {
+		return false
+	}
+	entry := HistoryEntry{ID: evt.EntryID, Seq: evt.Position, Kind: EntryAssistant, Speaker: cmp.Or(evt.Speaker, agentName), Text: evt.Text, ElapsedMs: evt.ElapsedMs}
+	switch evt.Type {
+	case daemon.EventMessage:
+	case daemon.EventThinking:
+		entry.Kind = EntryThinking
+	case daemon.EventNote:
+		// A stopped response commits its note with its text.
+		entry.Kind, entry.Speaker, entry.NoteOrigin = EntryNote, "", evt.Origin
+	case daemon.EventReset, daemon.EventRetry, daemon.EventText, daemon.EventError,
+		daemon.EventInterrupted, daemon.EventUser, daemon.EventTurnMembership,
+		daemon.EventTurnCompleted, daemon.EventCompacted, daemon.EventToolProgress,
+		daemon.EventTool, daemon.EventUsage, daemon.EventKernel, daemon.EventGlances,
+		daemon.EventInvalidate, daemon.EventCommitted, daemon.EventShellCommand,
+		daemon.EventSideQuestion:
+		return false
+	default:
+		return false
+	}
+	if t.pendingCanonical == nil {
+		t.pendingCanonical = NewBoundedHistory(500, 2*1024*1024)
+	}
+	if evt.Timestamp != nil {
+		entry.Timestamp = *evt.Timestamp
+	}
+	if !t.pendingCanonical.Replace(entry) {
+		t.pendingCanonical.Append(entry)
+	}
+	return true
+}
+
+func (t *transcriptState) applyCommitted(evt daemon.StreamEvent) []HistoryEntry {
+	if evt.ReplacesAllLive || slices.Contains(evt.ReplacesLiveIDs, t.activeMessageID) {
+		t.activeKind = StreamKindNone
+		t.activeText = ""
+		t.activeBuffer = nil
+		t.activeMessageID = ""
+		t.thinkingSince = time.Time{}
+	}
+	if evt.ReplacesAllLive {
+		t.liveIDs = nil
+	}
+	for _, id := range evt.ReplacesLiveIDs {
+		delete(t.liveIDs, id)
+	}
+	if t.pendingCanonical == nil {
+		return nil
+	}
+	entries := t.pendingCanonical.Entries()
+	t.pendingCanonical = nil
+	return entries
+}
+
+func (t *transcriptState) applyUser(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	speaker := inputSpeaker(evt)
+	var ts int64
+	if evt.Timestamp != nil && *evt.Timestamp > 0 {
+		ts = *evt.Timestamp
+	}
+	// Your message closes the previous turn. Other sources open a turn
+	// only when none is in flight.
+	opens := t.turn == nil || evt.Source.FromPerson()
+	if opens {
+		entries = append(entries, t.closeTurn(false)...)
+	}
+	entries = append(entries, HistoryEntry{
+		Kind: EntryUser, ID: evt.EntryID, Seq: evt.Position, Source: evt.Source, MailKind: evt.MailKind, SenderSessionID: evt.SenderSessionID, Speaker: speaker, Text: evt.Text, Images: evt.Images,
+		Skill: evt.Skill, Timestamp: ts,
+	})
+	if opens {
+		t.turn = newOpenTurn(ts)
+	}
+	return entries
+}
+
+func (t *transcriptState) applyThinking(evt daemon.StreamEvent, agentName string, thoughtStart time.Time) []HistoryEntry {
+	if evt.EntryID != "" {
+		entries := t.settle(agentName)
+		return append(entries, HistoryEntry{ID: evt.EntryID, Seq: evt.Position, Kind: EntryThinking, Speaker: agentName, Text: evt.Text, ElapsedMs: evt.ElapsedMs})
+	}
+	var entries []HistoryEntry
+	if t.activeKind != StreamKindThinking || t.activeMessageID != evt.MessageID {
 		entries = t.settle(agentName)
-		if t.turn != nil {
-			entries = append(entries, t.closeTurn(true)...)
-		} else {
-			entries = append(entries, HistoryEntry{Kind: EntryNote, Text: "stopped by you", Timestamp: time.Now().UnixMilli()})
+		t.activeKind = StreamKindThinking
+		t.activeMessageID = evt.MessageID
+		if !evt.Replayed {
+			t.thinkingSince = thoughtStart
+		}
+	}
+	if evt.ElapsedObserved && !evt.Replayed {
+		t.thinkingSince = time.Time{}
+		t.thoughtMs = evt.ElapsedMs
+	} else {
+		t.thoughtMs += evt.ElapsedMs
+	}
+	return append(entries, t.streamDelta(StreamKindThinking, evt.Text, agentName, evt.MessageID)...)
+}
+
+func (t *transcriptState) applyTool(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	stamp := eventTime(evt)
+	entries := t.settle(agentName)
+	entries = append(entries, HistoryEntry{
+		Kind: EntryTool, ID: evt.EntryID, Seq: evt.Position, ToolName: evt.ToolName, ToolArgs: evt.ToolArgs,
+		ToolResult: evt.ToolResult, ToolStatus: evt.ToolStatus, ToolTrace: evt.ToolTrace, ToolTitle: evt.ToolTitle, Images: evt.Images,
+		Timestamp: stamp,
+	})
+	if t.turn == nil {
+		t.turn = newOpenTurn(stamp)
+	}
+	t.turn.tools++
+	t.turn.touch(evt.Timestamp)
+	return entries
+}
+
+func (t *transcriptState) applyMessage(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	var ts int64
+	if evt.Timestamp != nil && *evt.Timestamp > 0 {
+		ts = *evt.Timestamp
+	}
+	entries = append(entries, HistoryEntry{Kind: EntryAssistant, ID: evt.EntryID, Seq: evt.Position, Speaker: cmp.Or(evt.Speaker, agentName), Text: evt.Text, Timestamp: ts})
+	if t.turn == nil {
+		t.turn = newOpenTurn(ts)
+	}
+	t.turn.answered = true
+	t.turn.touch(evt.Timestamp)
+	return entries
+}
+
+func (t *transcriptState) applyNote(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	stamp := eventTime(evt)
+	entries = append(entries, HistoryEntry{Kind: EntryNote, NoteOrigin: evt.Origin, ID: evt.EntryID, Seq: evt.Position, Text: evt.Text, Timestamp: stamp})
+	// Salvaged history records the outcome in a daemon note. Live turns
+	// receive a separate completion event after the note is committed.
+	if evt.Replayed && evt.Origin == "note" {
+		suffix, matched := strings.CutPrefix(evt.Text, "The user stopped this response here.")
+		stopped := matched && (suffix == "" || strings.HasPrefix(suffix, " A call to ") || strings.HasPrefix(suffix, " Calls to "))
+		failed := strings.HasPrefix(evt.Text, "This response stopped here: ")
+		if stopped || failed {
+			if t.turn == nil {
+				t.turn = newOpenTurn(stamp)
+			}
+			t.turn.touch(&stamp)
+			t.turn.failed = failed
+			entries = append(entries, t.closeTurn(stopped)...)
 		}
 	}
 	return entries
+}
+
+func (t *transcriptState) applyError(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	entries = append(entries, HistoryEntry{Kind: EntryError, Text: evt.Text, Timestamp: time.Now().UnixMilli()})
+	if t.turn != nil {
+		t.turn.failed = true
+		entries = append(entries, t.closeTurn(false)...)
+	}
+	return entries
+}
+
+func (t *transcriptState) applyCompacted(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	return append(entries, HistoryEntry{
+		Kind: EntryCompacted, ID: evt.EntryID, Seq: evt.Position, Text: evt.Summary, Evicted: evt.Evicted,
+		Strategy: evt.Strategy, Timestamp: time.Now().UnixMilli(),
+	})
+}
+
+func (t *transcriptState) applyTurnCompleted(evt daemon.StreamEvent, agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	if t.turn != nil {
+		t.turn.failed = t.turn.failed || evt.Outcome == daemon.OutcomeFailed
+		entries = append(entries, t.closeTurn(evt.Outcome == daemon.OutcomeInterrupted)...)
+	}
+	return entries
+}
+
+func (t *transcriptState) applyInterrupted(agentName string) []HistoryEntry {
+	entries := t.settle(agentName)
+	if t.turn != nil {
+		return append(entries, t.closeTurn(true)...)
+	}
+	return append(entries, HistoryEntry{Kind: EntryNote, Text: "stopped by you", Timestamp: time.Now().UnixMilli()})
 }
 
 func eventTime(evt daemon.StreamEvent) int64 {
@@ -427,6 +512,7 @@ func inputSpeaker(evt daemon.StreamEvent) string {
 	case daemon.SourceEvent:
 		// Named by its producer, such as discord.
 		return cmp.Or(evt.Speaker, "event")
+	case daemon.SourceChat, daemon.SourceWebhook, daemon.SourceJob, daemon.SourceContinue:
 	}
 	if evt.Source.FromPerson() {
 		return "You"

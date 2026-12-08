@@ -28,7 +28,7 @@ class ToolImagesTests(unittest.TestCase):
             return text("I see both images")
 
         provider = Provider(script)
-        self.addCleanup(provider.close)
+        self.addCleanup(provider.release)
         with Albedo(provider, protocol="responses") as app:
             session = app.session()
             cursor = app.stream_page(session)

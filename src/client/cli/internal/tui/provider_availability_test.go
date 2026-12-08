@@ -114,7 +114,13 @@ func showSetups(m *LoginModel) {
 	m.backToChoose()
 }
 
-// providersDaemon is loginWithDaemon for the per-group settings resource the
+// providerPatch is one providers settings PATCH the fake daemon saw.
+type providerPatch struct {
+	query string
+	body  map[string]any
+}
+
+// providersDaemon is a fake daemon for the per-group settings resource the
 // client patches: it records each PATCH /settings/providers and refuses it.
 func providersDaemon(t *testing.T) (LoginModel, <-chan providerPatch) {
 	t.Helper()

@@ -46,23 +46,24 @@ type SignIns struct {
 	Logins   []SignIn
 	Accounts []Account
 }
-type StartedSignIn struct{ ID, URL, ETag string }
-type SignInStatus struct {
-	State, Message, ETag, Instructions, URL, Provider string
-	Accounts                                          []Account
-}
+type (
+	StartedSignIn struct{ ID, URL, ETag string }
+	SignInStatus  struct {
+		State, Message, ETag, Instructions, URL, Provider string
+		Accounts                                          []Account
+	}
+)
 
 func accountValue(w protocol.Account) Account {
-	return Account{Provider: string(w.Provider), ID: string(w.ID), Label: w.Label, Detail: w.Detail, Kind: w.Kind, Source: w.Source, Endpoint: w.Endpoint, LimitedUntil: value(w.LimitedUntil), Email: value(w.Email), Plan: value(w.Plan), NeedsSignIn: w.NeedsSignIn, Disabled: w.Enabled != nil && !*w.Enabled, RotatedByProfiles: idsToStrings(w.RotatedByProfiles), Selected: len(w.SelectedByProfiles) > 0, SelectedByProfiles: idsToStrings(w.SelectedByProfiles)}
+	return Account{Provider: w.Provider, ID: w.ID, Label: w.Label, Detail: w.Detail, Kind: w.Kind, Source: w.Source, Endpoint: w.Endpoint, LimitedUntil: value(w.LimitedUntil), Email: value(w.Email), Plan: value(w.Plan), NeedsSignIn: w.NeedsSignIn, Disabled: w.Enabled != nil && !*w.Enabled, RotatedByProfiles: idsToStrings(w.RotatedByProfiles), Selected: len(w.SelectedByProfiles) > 0, SelectedByProfiles: idsToStrings(w.SelectedByProfiles)}
 }
+
 func idsToStrings(ids []protocol.ID) []string {
 	if len(ids) == 0 {
 		return nil
 	}
 	result := make([]string, len(ids))
-	for i, id := range ids {
-		result[i] = string(id)
-	}
+	copy(result, ids)
 	return result
 }
 
@@ -72,14 +73,14 @@ func PutKeyAccount(ctx context.Context, conn *Connection, provider, endpoint, ke
 	if err != nil {
 		return Account{}, err
 	}
-	body := protocol.KeyAccountRequest{Provider: protocol.ID(provider), APIKey: &key, Endpoint: endpoint, Label: optionalText(label)}
+	body := protocol.KeyAccountRequest{Provider: provider, APIKey: &key, Endpoint: endpoint, Label: optionalText(label)}
 	var result Account
 	err = executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "save API key", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPutKeyAccountRequestWithBody(base, protocol.UUIDv7(id), "application/json", body)
+		return protocol.NewPutKeyAccountRequestWithBody(base, id, "application/json", body)
 	}, Body: body, Policy: noRecovery}, []int{200, 201}, func(data []byte, _ int) error {
 		var wire protocol.Account
-		if err := decodeRequired(data, &wire); err != nil {
-			return err
+		if decodeErr := decodeRequired(data, &wire); decodeErr != nil {
+			return decodeErr
 		}
 		result = accountValue(wire)
 		return nil
@@ -145,6 +146,7 @@ func SignInList(ctx context.Context, conn *Connection) (SignIns, error) {
 	})
 	return result, err
 }
+
 func loginValue(w protocol.Login, etag string) (SignInStatus, error) {
 	if w.ID == "" || etag == "" || w.Accounts == nil {
 		return SignInStatus{}, fieldError("login")
@@ -190,15 +192,15 @@ func StartSignInWithID(ctx context.Context, conn *Connection, id, provider, flow
 	for attempt := range 2 {
 		err = executeMutation(ctx, conn, op, []int{201, 200}, func(data []byte, _ int) error {
 			var w protocol.Login
-			if err := json.Unmarshal(data, &w); err != nil {
-				return err
+			if decodeErr := json.Unmarshal(data, &w); decodeErr != nil {
+				return decodeErr
 			}
 			if w.ID != id || w.Provider != provider {
 				return fieldError("login identity")
 			}
-			status, err := loginValue(w, result.ETag)
-			if err != nil {
-				return err
+			status, loginErr := loginValue(w, result.ETag)
+			if loginErr != nil {
+				return loginErr
 			}
 			result.URL = status.URL
 			return nil
@@ -220,7 +222,7 @@ func StartSignInWithID(ctx context.Context, conn *Connection, id, provider, flow
 			result.URL, result.ETag = status.URL, status.ETag
 			return result, nil
 		}
-		if api, ok := errors.AsType[*APIError](lookupErr); ok && api.StatusCode == 410 {
+		if api, ok := errors.AsType[*APIError](lookupErr); ok && api.StatusCode == http.StatusGone {
 			return result, lookupErr
 		}
 		if attempt == 1 {
@@ -229,6 +231,7 @@ func StartSignInWithID(ctx context.Context, conn *Connection, id, provider, flow
 	}
 	panic("unreachable login retry budget")
 }
+
 func PollSignIn(ctx context.Context, conn *Connection, id string) (SignInStatus, error) {
 	var result SignInStatus
 	var etag string
@@ -246,6 +249,7 @@ func PollSignIn(ctx context.Context, conn *Connection, id string) (SignInStatus,
 	})
 	return result, err
 }
+
 func SignInInput(ctx context.Context, conn *Connection, id, input, etag string) error {
 	headers, err := observedHeaders(etag)
 	if err != nil {
@@ -263,11 +267,13 @@ func SignInInput(ctx context.Context, conn *Connection, id, input, etag string) 
 		return err
 	})
 }
+
 func CancelSignIn(ctx context.Context, conn *Connection, id string) error {
 	return executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "cancel provider login", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
 		return protocol.NewCancelLoginRequest(base, id)
 	}, Policy: noRecovery, Timeout: signInTimeout}, []int{204}, func([]byte, int) error { return nil })
 }
+
 func SelectProfileAccount(ctx context.Context, conn *Connection, profile string, account Account, profiles config.Profiles, clearKey bool) error {
 	saved, ok := profiles.Providers[profile]
 	if !ok || saved.Extension != account.Provider {
@@ -280,6 +286,7 @@ func SelectProfileAccount(ctx context.Context, conn *Connection, profile string,
 	}
 	return SaveProvider(ctx, conn, profile, saved, profiles.ETag)
 }
+
 func RemoveAccount(ctx context.Context, conn *Connection, id string) error {
 	return executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "remove provider account", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
 		return protocol.NewDeleteAccountRequest(base, id)

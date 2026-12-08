@@ -45,9 +45,9 @@ pub fn main() -> Nil {
   let _ = del_dir_r(home)
   io.println(
     "Memory index: "
-    <> int.to_string(string.byte_size(index))
+    <> int.to_string(string.code_unit_size(index))
     <> " index bytes for "
-    <> int.to_string(string.byte_size(original))
+    <> int.to_string(string.code_unit_size(original))
     <> " note bytes; full reads passed",
   )
 }

@@ -170,7 +170,7 @@ func vimOperatorRange(text []rune, pos int, input vimInput) (vimRange, bool) {
 	start, end := vimBounds(text, pos)
 	motionSpec := vimMotions[key]
 	linewise := key == operator || motionSpec.linewise
-	a, b := pos, pos
+	var a, b int
 	if key == operator {
 		a, b = start, end
 		for range count - 1 {

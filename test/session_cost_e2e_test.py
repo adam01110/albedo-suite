@@ -4,11 +4,10 @@ import json
 import os
 import unittest
 
-from harness import Albedo, Provider, Reply, error, exclusive, text
-from session_status_test import Stream
+from harness import Albedo, Provider, Reply, error, text
+from session_stream_support import Stream
 
 
-@exclusive
 class SessionCostTests(unittest.TestCase):
     def setUp(self):
         self.metered = True
@@ -18,7 +17,7 @@ class SessionCostTests(unittest.TestCase):
                 return error(400)
             return text("ok") if self.metered else Reply("text", "ok", usage=None)
         self.provider = Provider(reply)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
 
         def prepare(app):
             app.write_extensions({"models": {"refreshHours": 0}})

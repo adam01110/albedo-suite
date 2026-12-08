@@ -263,7 +263,7 @@ pub fn slug(workspace: String) -> String {
 /// most 255 bytes, which no hidden name such as `.v2` is.
 fn legacy_name(name: String) -> Bool {
   name != ""
-  && string.byte_size(name) <= 255
+  && string.code_unit_size(name) <= 255
   && bytes_all(<<name:utf8>>, fn(byte) {
     { byte >= 0x30 && byte <= 0x39 }
     || { byte >= 0x41 && byte <= 0x5a }
@@ -397,7 +397,7 @@ pub fn read(workspace: String) -> Result(String, String) {
 
 /// Replaces the curated memory atomically.
 pub fn save(workspace: String, text: String) -> Result(String, String) {
-  case string.byte_size(text) > max_file {
+  case string.code_unit_size(text) > max_file {
     True -> Error("memory.md cannot exceed 1 MiB")
     False -> {
       let path = join([root(workspace), "memory.md"])
@@ -416,7 +416,7 @@ pub fn append(workspace: String, note: String) -> Result(String, String) {
     "memory.md cannot exceed 1 MiB",
     fn(path) {
       use before <- result.map(text(path))
-      string.byte_size(before)
+      string.code_unit_size(before)
     },
     note,
   )
@@ -460,7 +460,7 @@ fn append_with_fallback(
     use _ <- result.try(recover_import(path))
     use size <- result.try(current_size(path))
     let added = entry(size, note)
-    case size + string.byte_size(added) > max_file {
+    case size + string.code_unit_size(added) > max_file {
       True -> Error(too_large)
       False -> write(path, added)
     }
@@ -605,7 +605,7 @@ fn adopted_files(legacy: String) -> Result(List(#(String, Entry)), String) {
 /// SHA-256 digest in hex.
 fn manifest_name(name: String) -> Result(String, Nil) {
   let lower = string.lowercase(name)
-  case string.byte_size(lower) == 64 && is_lower_hex(lower) {
+  case string.code_unit_size(lower) == 64 && is_lower_hex(lower) {
     True -> Ok(lower)
     False -> Error(Nil)
   }
@@ -818,13 +818,16 @@ fn collect(
       case text(path) {
         Ok("") | Error(_) -> collect(workspace, root, rest, budget, found)
         Ok(text) ->
-          case string.byte_size(text) > budget {
+          case string.code_unit_size(text) > budget {
             True -> Ok(Cut(found))
             False ->
-              collect(workspace, root, rest, budget - string.byte_size(text), [
-                #(workspace, relative, text),
-                ..found
-              ])
+              collect(
+                workspace,
+                root,
+                rest,
+                budget - string.code_unit_size(text),
+                [#(workspace, relative, text), ..found],
+              )
           }
       }
     }
@@ -895,11 +898,11 @@ fn snapshot_files(
       let path = join([dir, relative])
       use _ <- result.try(recover_import(path))
       use text <- result.try(text(path))
-      case text, string.byte_size(text) <= budget {
+      case text, string.code_unit_size(text) <= budget {
         "", _ if relative == "memory.md" ->
           snapshot_files(dir, rest, budget, found)
         _, True ->
-          snapshot_files(dir, rest, budget - string.byte_size(text), [
+          snapshot_files(dir, rest, budget - string.code_unit_size(text), [
             #(relative, text),
             ..found
           ])
@@ -973,7 +976,7 @@ fn validate_snapshot(
   case files {
     [] -> Ok(Nil)
     [#(relative, text), ..rest] -> {
-      let size = string.byte_size(text)
+      let size = string.code_unit_size(text)
       let valid_path =
         relative == "memory.md"
         || case relative {

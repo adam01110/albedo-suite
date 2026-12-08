@@ -50,5 +50,3 @@ Source: `apps/albedo/src/albedo/usage/usage_profile.gleam`, the
 overlays. Tests: `test/suite_usage_profile_test.gleam`,
 `test/suite_usage_profile_overflow_test.gleam`,
 `test/usage_profile_e2e_test.py`, `TestUsage*` and `TestGetUsageDecodesTheProfile`.
-The E2E runner patches upstream `e2e/usage_test.py` for the 371-day cap
-(`test/fixtures/usage-window-fixtures.json`).

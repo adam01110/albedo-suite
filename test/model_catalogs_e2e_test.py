@@ -8,8 +8,8 @@ is named rather than reported refreshed. Claude's picker shows whatever the
 Anthropic Models API listed, newest first, with the API's own limits and
 efforts, so a model released after albedo shipped is offered without an
 update. Every list is served on loopback or seeded on disk, so no live network
-is reached. The class writes the shared home's list caches and models
-settings, so it is exclusive and removes the caches again.
+is reached. Each scenario boots a private daemon, so writing list caches and
+models settings touches no other test.
 """
 
 import hashlib
@@ -19,7 +19,7 @@ import time
 import unittest
 import urllib.parse
 
-from harness import Albedo, Provider, exclusive, operation_id, text, wait_until
+from harness import Albedo, Provider, operation_id, text, wait_until
 
 MODELS_CATALOG = {
     "fixture": {
@@ -93,22 +93,20 @@ CLAUDE_MODELS = [
 ]
 
 
-# exclusive: writes global model caches/settings and reloads provider catalogs
-@exclusive
 class ModelCatalogReloadTests(unittest.TestCase):
     def setUp(self):
         self.provider = Provider(lambda _request: text("ok"), catalog=FIXTURE_MODELS)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.catalog = Provider(lambda _request: text("ok"), catalog=MODELS_CATALOG)
-        self.addCleanup(self.catalog.close)
+        self.addCleanup(self.catalog.release)
         self.opencode_go = Provider(
             lambda _request: text("ok"), catalog=OPENCODE_GO_MODELS
         )
-        self.addCleanup(self.opencode_go.close)
+        self.addCleanup(self.opencode_go.release)
         self.opencode_zen = Provider(
             lambda _request: text("ok"), catalog=OPENCODE_ZEN_MODELS
         )
-        self.addCleanup(self.opencode_zen.close)
+        self.addCleanup(self.opencode_zen.release)
 
         def prepare(app):
             (app.home / "claude-models.json").write_text(json.dumps(CLAUDE_MODELS))
@@ -213,7 +211,7 @@ class ModelCatalogReloadTests(unittest.TestCase):
 
     def test_generic_openai_endpoint_answers_from_its_saved_list(self):
         gateway = Provider(lambda _request: text("ok"), catalog=GATEWAY_MODELS)
-        self.addCleanup(gateway.close)
+        self.addCleanup(gateway.release)
 
         def listed(endpoint):
             return [item["id"] for item in self.listed("openai", endpoint)]
@@ -254,12 +252,10 @@ class ModelCatalogReloadTests(unittest.TestCase):
         self.assertEqual(small["efforts"], [])
 
 
-# exclusive: boots a fresh home whose settings name a loopback catalog
-@exclusive
 class ModelCatalogWarmTests(unittest.TestCase):
     def test_a_fresh_home_fetches_the_catalog_on_its_first_boot(self):
         catalog = Provider(lambda _request: text("ok"), catalog=MODELS_CATALOG)
-        self.addCleanup(catalog.close)
+        self.addCleanup(catalog.release)
 
         def prepare(app):
             app.write_extensions(
@@ -274,14 +270,12 @@ class ModelCatalogWarmTests(unittest.TestCase):
             )
 
 
-# exclusive: seeds global models catalog; several tests restart the daemon
-@exclusive
 class ModelCatalogSelectionTests(unittest.TestCase):
     """Disputed gateway facts must not borrow one provider's larger limits."""
 
     def setUp(self):
         self.provider = Provider(lambda _request: text("ok"))
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         catalog = {
             "openai": {
                 "api": "https://api.openai.example/v1",
@@ -432,14 +426,12 @@ class ModelCatalogSelectionTests(unittest.TestCase):
         self.assertEqual(model["efforts"], [])
 
 
-# exclusive: seeds global Codex catalog and restarts the daemon
-@exclusive
 class CodexCachedCatalogTests(unittest.TestCase):
     """Account caches keep picker precedence and facts across restart."""
 
     def test_cache_deduplicates_before_visibility_and_survives_restart(self):
         provider = Provider(lambda _request: text("ok"))
-        self.addCleanup(provider.close)
+        self.addCleanup(provider.release)
         # The list is fresh for the selected account's token, so nothing is
         # fetched; only the lists of accounts still signed in are offered.
         now = int(time.time() * 1000)

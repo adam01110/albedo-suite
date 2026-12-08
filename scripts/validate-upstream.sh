@@ -11,12 +11,14 @@ nix fmt --no-update-lock-file -- --fail-on-change
 nix build --no-update-lock-file .#albedo-defaults .#albedo-patched --no-link
 nix flake check --no-update-lock-file --keep-going
 package_path=$(nix build --no-update-lock-file .#albedo-defaults --no-link --print-out-paths)
-source_path=$(nix eval --no-update-lock-file --raw .#albedo-defaults.upstream.outPath)
+source_path=$(nix build --no-update-lock-file --no-link --print-out-paths .#albedo-defaults.source)
 cacert=$(nix eval --no-update-lock-file --raw --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).cacert.outPath')
 export ERL_AFLAGS="-public_key cacerts_path '\"$cacert/etc/ssl/certs/ca-bundle.crt\"'"
-# Upstream's E2E cases use Python 3.14 syntax, like the kernel runtime.
-python=$(nix build --no-update-lock-file --no-link --print-out-paths --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).python314')/bin/python3
-# Loopback SSH cases install the remote kernel environment with uv.
+# Upstream's E2E scenarios run under pytest-xdist on its kernel test environment.
+python=$(nix build --no-update-lock-file --no-link --print-out-paths .#albedo-defaults.testPython)/bin/python3
+# Loopback SSH cases install the remote kernel environment offline with uv.
+UV_TEST_WHEELS=$(nix build --no-update-lock-file --no-link --print-out-paths .#albedo-defaults.uvTestWheels)
+export UV_TEST_WHEELS
 uv=$(nix build --no-update-lock-file --no-link --print-out-paths --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).uv')
 export PATH="${python%/*}:$uv/bin:$PATH"
 # Cases the flake checks already ran against the same package are skipped.

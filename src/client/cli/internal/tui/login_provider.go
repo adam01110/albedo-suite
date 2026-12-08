@@ -1,11 +1,12 @@
 package tui
 
 import (
-	"albedo/cli/internal/config"
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"context"
 	"slices"
+
+	"albedo/cli/internal/config"
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -230,16 +231,16 @@ func customFor(extension string) (customProvider, bool) {
 
 // custom is the row for the draft's extension, since a draft does not
 // remember which row began it.
-func (m LoginModel) custom() (customProvider, bool) {
+func (m *LoginModel) custom() (customProvider, bool) {
 	return customFor(m.Draft.Extension)
 }
 
-func (m LoginModel) optionalKey() bool {
+func (m *LoginModel) optionalKey() bool {
 	p, _ := m.custom()
 	return p.Optional
 }
 
-func (m LoginModel) isFixedProtocol() bool {
+func (m *LoginModel) isFixedProtocol() bool {
 	p, ok := m.custom()
 	return ok && p.FixedProtocol != ""
 }
@@ -386,13 +387,14 @@ func hasKey(settings config.Settings) bool {
 	return settings.APIKey != "" || settings.HasKey
 }
 
-func (m LoginModel) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
+func (m *LoginModel) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
+	conn, ctx := m.Conn, m.readCtx
 	return func() tea.Msg {
 		note := ""
-		if m.Conn == nil {
+		if conn == nil {
 			return loginModelsLoadedMsg{Note: "Could not load the models.dev catalog. Enter a model ID manually.", Gen: gen}
 		}
-		models, err := daemon.ListModels(m.readCtx, m.Conn, ext, endpoint)
+		models, err := daemon.ListModels(ctx, conn, ext, endpoint)
 		names := make([]string, len(models))
 		for i, model := range models {
 			names[i] = model.ID
@@ -409,7 +411,8 @@ func (m LoginModel) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
 
 // saveProviderCmd saves the profile and optional key through the daemon and
 // makes it the default, or, editing, saves it as it is and lists again.
-func (m LoginModel) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
+func (m *LoginModel) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
+	conn, stale, etag, gen := m.Conn, m.profilesStale, m.Profiles.ETag, m.Generation
 	if m.Editing {
 		return m.reloadCmd(func(ctx context.Context) error {
 			validated, err := settings.Validate()
@@ -417,41 +420,42 @@ func (m LoginModel) saveProviderCmd(name string, settings config.Settings) tea.C
 				return err
 			}
 			if browserOnly(validated.Extension) {
-				return daemon.SaveSignedInProvider(ctx, m.Conn, name, validated, m.providersETag(ctx), false)
+				return daemon.SaveSignedInProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag), false)
 			}
-			return daemon.SaveProvider(ctx, m.Conn, name, validated, m.providersETag(ctx))
+			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag))
 		})
 	}
 	return func() tea.Msg {
 		validated, err := settings.Validate()
 		if err != nil {
-			return providerSavedMsg{Gen: m.Generation, Name: name, Settings: settings, Err: err}
+			return providerSavedMsg{Gen: gen, Name: name, Settings: settings, Err: err}
 		}
 		if validated.APIKey != "" && keyAccountExtensions[validated.Extension] {
-			account, saveErr := daemon.PutKeyAccount(context.Background(), m.Conn, validated.Extension, validated.BaseURL, validated.APIKey, name)
+			account, saveErr := daemon.PutKeyAccount(context.Background(), conn, validated.Extension, validated.BaseURL, validated.APIKey, name)
 			if saveErr != nil {
-				return providerSavedMsg{Gen: m.Generation, Name: name, Settings: validated, Err: saveErr}
+				return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: saveErr}
 			}
 			validated.AccountID = &account.ID
 			validated.APIKey = ""
 		}
+		current := resolveProvidersETag(context.Background(), conn, stale, etag)
 		if browserOnly(validated.Extension) {
-			err = daemon.SaveSignedInProvider(context.Background(), m.Conn, name, validated, m.providersETag(context.Background()), true)
+			err = daemon.SaveSignedInProvider(context.Background(), conn, name, validated, current, true)
 		} else {
-			err = daemon.SaveAndSelectProvider(context.Background(), m.Conn, name, validated, m.providersETag(context.Background()))
+			err = daemon.SaveAndSelectProvider(context.Background(), conn, name, validated, current)
 		}
-		return providerSavedMsg{Gen: m.Generation, Name: name, Settings: validated, Err: err}
+		return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
 	}
 }
 
-// providersETag is the profiles version a save names: the one this screen
+// resolveProvidersETag is the profiles version a save names: the one this screen
 // read, or, once that is known to be old, the daemon's current one. It runs
 // in the save's command.
-func (m LoginModel) providersETag(ctx context.Context) string {
-	if m.profilesStale {
-		if profiles, err := daemon.ProviderProfiles(ctx, m.Conn); err == nil {
+func resolveProvidersETag(ctx context.Context, conn *daemon.Connection, stale bool, etag string) string {
+	if stale {
+		if profiles, err := daemon.ProviderProfiles(ctx, conn); err == nil {
 			return profiles.ETag
 		}
 	}
-	return m.Profiles.ETag
+	return etag
 }

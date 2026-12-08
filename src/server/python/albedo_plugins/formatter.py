@@ -2,8 +2,8 @@
 
 import os
 
-from albedo_api import PythonApi
 import albedo_formatter
+from albedo_api import PythonApi
 
 
 async def setup(api: PythonApi) -> dict[str, object]:
@@ -11,6 +11,6 @@ async def setup(api: PythonApi) -> dict[str, object]:
         return {}
     config = await api.host("formatter.config", {})
     if not isinstance(config, dict):
-        raise ValueError("formatter.config must return an object")
+        raise TypeError("formatter.config must return an object")
     albedo_formatter.configure(config)
     return {}

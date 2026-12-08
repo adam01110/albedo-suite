@@ -37,10 +37,10 @@ func isolate(t *testing.T, url string) string {
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 func TestCurrencyConfigured(t *testing.T) {
-	for value, want := range map[string]string{"": "", "usd": "", " eur ": "EUR", "GBP": "GBP", "EURO": "", "E1R": "", "€": ""} {
-		t.Setenv("ALBEDO_CURRENCY", value)
-		if got := Configured(); got != want {
-			t.Fatalf("Configured(%q) = %q, want %q", value, got, want)
+	for _, c := range []struct{ value, want string }{{"", ""}, {"usd", ""}, {" eur ", "EUR"}, {"GBP", "GBP"}, {"EURO", ""}, {"E1R", ""}, {"€", ""}} {
+		t.Setenv("ALBEDO_CURRENCY", c.value)
+		if got := Configured(); got != c.want {
+			t.Fatalf("Configured(%q) = %q, want %q", c.value, got, c.want)
 		}
 	}
 }

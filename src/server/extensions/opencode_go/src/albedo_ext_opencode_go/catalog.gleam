@@ -1,8 +1,11 @@
 //// OpenCode Go catalog: model context limits, modalities, reasoning effort,
-//// and live /models entitlement discovery.
+//// live /models entitlement discovery, and the api each listed model is
+//// served on.
 
+import albedo_bytes/digest
 import albedo_ext_opencode_go/accounts
 import albedo_ext_opencode_go/routing
+import albedo_file
 import albedo_models_dev as models
 import albedo_openai/catalog as model_catalog
 import albedo_sdk/extension
@@ -10,7 +13,10 @@ import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/model_lists
 import albedo_sdk/settings
 import gleam/bool
+import gleam/dict.{type Dict}
+import gleam/dynamic/decode
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -106,9 +112,103 @@ fn models(
     10_000,
   ))
   case status {
-    200 -> model_catalog.ids(body, is_chat_model)
+    200 -> {
+      // A 200 that is not a list keeps the routes the last good fetch wrote;
+      // the ids are read first so a broken body can never reach the save.
+      use ids <- result.try(model_catalog.ids(body, is_chat_model))
+      // Keyed by the endpoint the list came from, which is the one a request
+      // resolves to: a listing asked for without an endpoint is answered for
+      // the profile's.
+      save_apis(home, url, apis(body))
+      Ok(ids)
+    }
     _ -> Error("endpoint returned HTTP " <> int.to_string(status))
   }
+}
+
+/// The API each listed model says it is served on, as the OpenCode gateway
+/// lists it: `recommended_api` when the row names one, otherwise the model's
+/// only `api` key. A row that names neither, or several apis without
+/// recommending one, is left out. The fields are the gateway's own extension
+/// of the OpenAI list shape — no other gateway sends them — so they are read
+/// here rather than in the shared `albedo_openai/catalog`.
+pub fn apis(body: BitArray) -> List(#(String, String)) {
+  let row = {
+    use id <- decode.field("id", decode.string)
+    use recommended <- decode.optional_field(
+      "recommended_api",
+      None,
+      decode.optional(decode.string),
+    )
+    use api <- decode.optional_field(
+      "api",
+      dict.new(),
+      decode.dict(decode.string, decode.dynamic),
+    )
+    decode.success(#(id, recommended, api))
+  }
+  json.parse_bits(body, decode.at(["data"], decode.list(decode.dynamic)))
+  |> result.unwrap([])
+  |> list.filter_map(fn(item) { decode.run(item, row) })
+  |> list.filter_map(fn(entry) {
+    let #(id, recommended, api) = entry
+    let named = case recommended {
+      Some(name) ->
+        case string.trim(name) {
+          "" -> None
+          trimmed -> Some(trimmed)
+        }
+      None -> None
+    }
+    let name = case named {
+      Some(name) -> Some(name)
+      None ->
+        case dict.keys(api) {
+          [only] -> Some(only)
+          _ -> None
+        }
+    }
+    case name {
+      Some(name) -> Ok(#(id, name))
+      None -> Error(Nil)
+    }
+  })
+}
+
+/// What the last fetch from `endpoint` said each model is served on, saved
+/// per endpoint so a route survives a restart; empty until one lands.
+pub fn saved_apis(home: String, endpoint: String) -> Dict(String, String) {
+  albedo_file.read(albedo_file.join(home, routes_file(endpoint)))
+  |> result.try(fn(bytes) {
+    json.parse_bits(bytes, decode.dict(decode.string, decode.string))
+    |> result.replace_error(Nil)
+  })
+  |> result.unwrap(dict.new())
+}
+
+/// Saves what the last fetch from `endpoint` said each model is served on.
+fn save_apis(
+  home: String,
+  endpoint: String,
+  apis: List(#(String, String)),
+) -> Nil {
+  let text =
+    json.object(list.map(apis, fn(entry) { #(entry.0, json.string(entry.1)) }))
+    |> json.to_string
+  let _ =
+    albedo_file.write_private(albedo_file.join(home, routes_file(endpoint)), <<
+      text:utf8,
+    >>)
+  Nil
+}
+
+/// The route table for `endpoint`, named by a hash of its root url like the
+/// other per-endpoint facts a /models fetch saves. One file per gateway, so
+/// two endpoints in one home never share an answer.
+fn routes_file(endpoint: String) -> String {
+  "opencode-go-routes-"
+  <> digest.hex(digest.sha256(<<model_catalog.root(endpoint):utf8>>))
+  <> ".json"
 }
 
 // Exclude image generation, TTS, audio, realtime, and speech routes.

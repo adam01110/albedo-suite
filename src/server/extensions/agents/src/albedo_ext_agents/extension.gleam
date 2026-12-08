@@ -439,7 +439,7 @@ fn assistant_name_arg(args: dynamic.Dynamic) -> Result(Option(String), String) {
   case name {
     None -> Ok(None)
     Some(value) ->
-      case string.trim(value), string.byte_size(value) <= 128 {
+      case string.trim(value), string.code_unit_size(value) <= 128 {
         "", _ -> Error("assistant_name must not be empty")
         _, False -> Error("assistant_name is at most 128 UTF-8 bytes")
         trimmed, True -> Ok(Some(trimmed))

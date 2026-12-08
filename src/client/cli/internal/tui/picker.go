@@ -65,7 +65,7 @@ func NewPickerModel(title string, items []PickerItem, withSearch bool, initialSe
 }
 
 // Highlighted returns the item under the cursor.
-func (m PickerModel) Highlighted() (PickerItem, bool) {
+func (m *PickerModel) Highlighted() (PickerItem, bool) {
 	if m.Cursor >= 0 && m.Cursor < len(m.Filtered) {
 		return m.Filtered[m.Cursor], true
 	}
@@ -144,36 +144,35 @@ func pickerRow(item PickerItem) string {
 	return line
 }
 
-func (m PickerModel) Init() tea.Cmd {
+func (m *PickerModel) Init() tea.Cmd {
 	if m.WithSearch {
 		return textinput.Blink
 	}
 	return nil
 }
 
-func (m PickerModel) Update(msg tea.Msg) (PickerModel, tea.Cmd) {
+func (m *PickerModel) Update(msg tea.Msg) (PickerModel, tea.Cmd) {
 	var cmd tea.Cmd
 
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
-		switch msg.String() {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
+		switch key.String() {
 		case "esc", "ctrl+c", "ctrl+d":
-			return m, func() tea.Msg { return PickerCancelMsg{} }
+			return *m, func() tea.Msg { return PickerCancelMsg{} }
 		case "enter":
 			if item, ok := m.Highlighted(); ok {
-				return m, func() tea.Msg { return PickerSelectMsg{ID: item.ID} }
+				return *m, func() tea.Msg { return PickerSelectMsg{ID: item.ID} }
 			}
-			return m, nil
+			return *m, nil
 		case "up", "ctrl+p":
 			if m.Cursor > 0 {
 				m.Cursor--
 			}
-			return m, nil
+			return *m, nil
 		case "down", "ctrl+n":
 			if m.Cursor < len(m.Filtered)-1 {
 				m.Cursor++
 			}
-			return m, nil
+			return *m, nil
 		}
 	}
 
@@ -184,14 +183,14 @@ func (m PickerModel) Update(msg tea.Msg) (PickerModel, tea.Cmd) {
 		cmd = tea.Batch(cmd, tiCmd)
 	}
 
-	return m, cmd
+	return *m, cmd
 }
 
-func (m PickerModel) View() string {
+func (m *PickerModel) View() string {
 	return m.ViewWithFooter(chrome.FooterLine)
 }
 
-func (m PickerModel) ViewWithFooter(render chrome.FooterRenderer) string {
+func (m *PickerModel) ViewWithFooter(render chrome.FooterRenderer) string {
 	var b strings.Builder
 	if m.Title != "" {
 		b.WriteString(m.Title)
@@ -212,6 +211,6 @@ func (m PickerModel) ViewWithFooter(render chrome.FooterRenderer) string {
 	return b.String()
 }
 
-func (m PickerModel) Keys(width int, render chrome.FooterRenderer) string {
+func (m *PickerModel) Keys(width int, render chrome.FooterRenderer) string {
 	return render(width, []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "choose"}, {Key: "esc", Does: "cancel"}}, "", false)
 }

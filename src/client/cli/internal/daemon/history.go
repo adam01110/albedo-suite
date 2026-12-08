@@ -161,62 +161,8 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 	}
 	var text strings.Builder
 	for _, part := range entry.parts {
-		switch part.Kind {
-		case "text":
-			text.WriteString(part.Text)
-		case "json":
-			switch part.Field {
-			case "arguments":
-				arguments, _ := dynamicValue(part.Value)
-				event.ToolArgs, _ = arguments.(map[string]any)
-			case "result":
-				var str string
-				if json.Unmarshal(part.Value, &str) == nil {
-					event.ToolResult = str
-				} else {
-					event.ToolResult = string(part.Value)
-				}
-			case "elapsed_ms":
-				_ = json.Unmarshal(part.Value, &event.ElapsedMs)
-			case "origin":
-				if err := json.Unmarshal(part.Value, &event.Origin); err != nil {
-					return StreamEvent{}, fieldError("history origin")
-				}
-			case "speaker":
-				if err := json.Unmarshal(part.Value, &event.Speaker); err != nil {
-					return StreamEvent{}, fieldError("history speaker")
-				}
-			case "skill":
-				var load SkillLoad
-				if json.Unmarshal(part.Value, &load) == nil && load.Name != "" {
-					event.Skill = &load
-				}
-			case "shell_command":
-				var command ShellCommand
-				if err := json.Unmarshal(part.Value, &command); err != nil {
-					return StreamEvent{}, fieldError("history shell command")
-				}
-				if err := validShellCommand(command); err != nil {
-					return StreamEvent{}, err
-				}
-				event.ShellCommand = &command
-			case "strategy":
-				_ = json.Unmarshal(part.Value, &event.Strategy)
-			case "evicted_entries":
-				_ = json.Unmarshal(part.Value, &event.Evicted)
-			}
-		case "image":
-			if part.Image != nil {
-				event.Images = append(event.Images, ImageMetadata{MimeType: ImageMimeType(part.Image.MimeType), Width: int(part.Image.Width), Height: int(part.Image.Height), Bytes: int(part.Image.OriginalBytes), Reference: part.Image.Reference.URL})
-			}
-		case "trace":
-			event.ToolTrace = ParseToolTrace(part.Trace)
-		case "reference":
-			if !strings.HasPrefix(part.Reference.Field, "image-") {
-				return StreamEvent{}, fieldError("unresolved history content")
-			}
-		default:
-			return StreamEvent{}, fieldError("history content kind")
+		if err := applyHistoryPart(&event, &text, part); err != nil {
+			return StreamEvent{}, err
 		}
 	}
 	event.Text = text.String()
@@ -225,28 +171,89 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 		event.MailKind = wire.Mail.Kind
 		event.SenderSessionID = value(wire.Mail.SenderSessionID)
 	}
+	keep, err := applyHistoryEntryKind(&event, wire)
+	if err != nil || !keep {
+		return StreamEvent{}, err
+	}
+	return event, nil
+}
+
+func applyHistoryPart(event *StreamEvent, text *strings.Builder, part historyPart) error {
+	switch part.Kind {
+	case "text":
+		text.WriteString(part.Text)
+	case "json":
+		return applyHistoryJSONPart(event, part)
+	case "image":
+		if part.Image != nil {
+			event.Images = append(event.Images, ImageMetadata{MimeType: ImageMimeType(part.Image.MimeType), Width: int(part.Image.Width), Height: int(part.Image.Height), Bytes: int(part.Image.OriginalBytes), Reference: part.Image.Reference.URL})
+		}
+	case "trace":
+		event.ToolTrace = ParseToolTrace(part.Trace)
+	case "reference":
+		if !strings.HasPrefix(part.Reference.Field, "image-") {
+			return fieldError("unresolved history content")
+		}
+	default:
+		return fieldError("history content kind")
+	}
+	return nil
+}
+
+func applyHistoryJSONPart(event *StreamEvent, part historyPart) error {
+	switch part.Field {
+	case "arguments":
+		arguments, _ := dynamicValue(part.Value)
+		event.ToolArgs, _ = arguments.(map[string]any)
+	case "result":
+		var str string
+		if json.Unmarshal(part.Value, &str) == nil {
+			event.ToolResult = str
+		} else {
+			event.ToolResult = string(part.Value)
+		}
+	case "elapsed_ms":
+		_ = json.Unmarshal(part.Value, &event.ElapsedMs)
+	case "origin":
+		if err := json.Unmarshal(part.Value, &event.Origin); err != nil {
+			return fieldError("history origin")
+		}
+	case "speaker":
+		if err := json.Unmarshal(part.Value, &event.Speaker); err != nil {
+			return fieldError("history speaker")
+		}
+	case "skill":
+		var load SkillLoad
+		if json.Unmarshal(part.Value, &load) == nil && load.Name != "" {
+			event.Skill = &load
+		}
+	case "shell_command":
+		var command ShellCommand
+		if err := json.Unmarshal(part.Value, &command); err != nil {
+			return fieldError("history shell command")
+		}
+		if err := validShellCommand(command); err != nil {
+			return err
+		}
+		event.ShellCommand = &command
+	case "strategy":
+		_ = json.Unmarshal(part.Value, &event.Strategy)
+	case "evicted_entries":
+		_ = json.Unmarshal(part.Value, &event.Evicted)
+	}
+	return nil
+}
+
+func applyHistoryEntryKind(event *StreamEvent, wire protocol.HistoryEntry) (bool, error) {
 	switch wire.Kind {
 	case "shell_command":
 		if event.ShellCommand == nil || event.ShellCommand.HistorySeq == nil || *event.ShellCommand.HistorySeq != wire.Position {
-			return StreamEvent{}, fieldError("history shell command identity")
+			return false, fieldError("history shell command identity")
 		}
 		event.Type = EventShellCommand
 	case "user":
 		event.Type = EventUser
-		switch event.TurnType {
-		case "agent":
-			event.Source = SourceMail
-		case "webhook":
-			event.Source = SourceWebhook
-		case "event":
-			event.Source = SourceEvent
-		case "scheduled":
-			event.Source = SourceJob
-		case "continue":
-			event.Source = SourceContinue
-		default:
-			event.Source = SourceChat
-		}
+		event.Source = historyTurnSource(event.TurnType)
 	case "assistant":
 		event.Type = EventMessage
 	case "thinking":
@@ -256,11 +263,11 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 			event.ElapsedObserved = true
 		}
 	case "tool_call":
-		return StreamEvent{}, nil
+		return false, nil
 	case "tool_result":
 		event.Type = EventTool
 		if wire.Tool == nil {
-			return StreamEvent{}, fieldError("history tool")
+			return false, fieldError("history tool")
 		}
 		event.ToolStatus = wire.Tool.Status
 		event.ToolName = wire.Tool.Name
@@ -279,9 +286,26 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 		event.Type = EventCompacted
 		event.Summary = event.Text
 	default:
-		return StreamEvent{}, fieldError("history entry kind")
+		return false, fieldError("history entry kind")
 	}
-	return event, nil
+	return true, nil
+}
+
+func historyTurnSource(turnType string) InputSource {
+	switch turnType {
+	case "agent":
+		return SourceMail
+	case "webhook":
+		return SourceWebhook
+	case "event":
+		return SourceEvent
+	case "scheduled":
+		return SourceJob
+	case "continue":
+		return SourceContinue
+	default:
+		return SourceChat
+	}
 }
 
 // ReadEntryContent reconstructs complete stored fields with verified byte offsets.

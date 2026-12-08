@@ -2,8 +2,8 @@
 
 import os
 
-from albedo_api import PythonApi
 import albedo_linter
+from albedo_api import PythonApi
 
 
 async def setup(api: PythonApi) -> dict[str, object]:
@@ -11,6 +11,6 @@ async def setup(api: PythonApi) -> dict[str, object]:
         return {}
     config = await api.host("linter.config", {})
     if not isinstance(config, dict):
-        raise ValueError("linter.config must return an object")
+        raise TypeError("linter.config must return an object")
     albedo_linter.configure(config)
     return {}

@@ -185,7 +185,7 @@ fn server_decoder() -> decode.Decoder(Server) {
     {
       False -> decode.failure(server, "positive MCP timeouts")
       True ->
-        case string.byte_size(description) <= lazy.max_description_bytes {
+        case string.code_unit_size(description) <= lazy.max_description_bytes {
           True -> decode.success(server)
           False -> decode.failure(server, "MCP server description")
         }

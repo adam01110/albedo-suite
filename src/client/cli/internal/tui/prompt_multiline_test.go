@@ -8,9 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"albedo/cli/internal/daemon"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
 )
 
 // composer sizes a chat like a small terminal.
@@ -29,13 +30,16 @@ func typePrompt(m ChatModel, text string) ChatModel {
 	return m
 }
 
-// frame checks the chat view is exactly height rows with the separator
+// frameHeight is the terminal height the prompt frame tests size the chat to.
+const frameHeight = 25
+
+// frame checks the chat view is exactly frameHeight rows with the separator
 // directly above the footer, and hands back the stripped rows.
-func frame(t *testing.T, m ChatModel, height int) []string {
+func frame(t *testing.T, m ChatModel) []string {
 	t.Helper()
 	lines := strings.Split(ansi.Strip(m.View()), "\n")
-	if len(lines) != height {
-		t.Fatalf("view is %d rows, want %d", len(lines), height)
+	if len(lines) != frameHeight {
+		t.Fatalf("view is %d rows, want %d", len(lines), frameHeight)
 	}
 	if !strings.Contains(lines[len(lines)-2], "─") {
 		t.Fatalf("expected the separator above the footer, got %q", lines[len(lines)-2])
@@ -56,14 +60,14 @@ func TestComposerScopePromptFrame(t *testing.T) {
 	if m.promptHeight() != 1 {
 		t.Fatalf("initial promptHeight %d, want 1", m.promptHeight())
 	}
-	frame(t, m, height)
+	frame(t, m)
 
 	long := "this is a very long prompt sentence that should definitely wrap across multiple lines in a sixty column terminal"
 	m = typePrompt(m, long)
 	if m.promptHeight() <= 1 {
 		t.Fatalf("promptHeight %d, want the long line wrapped", m.promptHeight())
 	}
-	lines := frame(t, m, height)
+	lines := frame(t, m)
 	if view := ansi.Strip(m.View()); !strings.Contains(view, "this is a very long prompt") {
 		t.Fatalf("the prompt's first row vanished from the view:\n%s", view)
 	}
@@ -87,7 +91,7 @@ func TestComposerScopePromptFrame(t *testing.T) {
 	if m.promptHeight() != 2 {
 		t.Fatalf("promptHeight %d after alt+enter, want 2", m.promptHeight())
 	}
-	frame(t, m, height)
+	frame(t, m)
 
 	// Past the cap the prompt scrolls inside six rows and keeps every character.
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -103,7 +107,7 @@ func TestComposerScopePromptFrame(t *testing.T) {
 	if m.promptHeight() != 6 {
 		t.Fatalf("promptHeight %d, want the six-row cap", m.promptHeight())
 	}
-	frame(t, m, height)
+	frame(t, m)
 	if view := ansi.Strip(m.View()); !strings.Contains(view, "line 10") {
 		t.Fatalf("line 10 is not visible in the scrolled view:\n%s", view)
 	}

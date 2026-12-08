@@ -48,19 +48,19 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
             },
             str(self.root),
         )
-        self.old_manager = lsp_plugin._manager
-        lsp_plugin._manager = None
+        self.old_manager = lsp_plugin._STATE.manager
+        lsp_plugin._STATE.manager = None
         self.managers = []
 
     async def asyncTearDown(self):
         for manager in self.managers:
             await manager.close()
-        lsp_plugin._manager = self.old_manager
-        formatter._root = None
-        formatter._pending.clear()
-        linter._root = None
-        linter._pending.clear()
-        formatter._versions.clear()
+        lsp_plugin._STATE.manager = self.old_manager
+        formatter._STATE.root = None
+        formatter._STATE.pending.clear()
+        linter._STATE.root = None
+        linter._STATE.pending.clear()
+        formatter._STATE.versions.clear()
         self.temp.cleanup()
 
     def write(self, name="a.py", content="lower\n"):
@@ -92,7 +92,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
             self.root,
         )
         self.managers.append(manager)
-        lsp_plugin._manager = manager
+        lsp_plugin._STATE.manager = manager
         return manager
 
     async def test_batch_edit_records_only_the_committed_result(self):
@@ -101,21 +101,21 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         path.write_text("one two\n")
         self.fs.edit(str(path), [("one", "three"), ("two", "four")])
         self.assertEqual(path.read_text(), "three four\n")
-        self.assertIn(path, formatter._pending)
+        self.assertIn(path, formatter._STATE.pending)
         self.assertIn(path, manager.pending)
         result = await self.fs.check()
         self.assertTrue(result["ok"], result)
         self.assertEqual(path.read_text(), "THREE FOUR\n")
-        self.assertNotIn(path, formatter._pending)
+        self.assertNotIn(path, formatter._STATE.pending)
         self.assertNotIn(path, manager.pending)
 
         other = self.write("other.py")
-        before = (dict(formatter._pending), dict(manager.pending))
+        before = (dict(formatter._STATE.pending), dict(manager.pending))
         with self.assertRaisesRegex(ValueError, "edit 2 of 2 failed"):
             self.fs.edit(str(path), [("THREE", "five"), ("missing", "six")])
         self.assertEqual(path.read_text(), "THREE FOUR\n")
-        self.assertEqual((formatter._pending, manager.pending), before)
-        self.assertIn(other, formatter._pending)
+        self.assertEqual((formatter._STATE.pending, manager.pending), before)
+        self.assertIn(other, formatter._STATE.pending)
 
     async def test_completed_manual_formatter_is_adopted(self):
         path = self.write()
@@ -169,7 +169,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         result = await self.fs.check()
         self.assertFalse(result["ok"])
         self.assertEqual(result["diagnostics"]["status"], "skipped")
-        self.assertIn(path, formatter._pending)
+        self.assertIn(path, formatter._STATE.pending)
         self.assertIn(path, manager.pending)
         self.assertFalse(self.log.exists())
         # The retained entry is retried without recording the path again.
@@ -177,7 +177,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         result = await self.fs.check()
         self.assertTrue(result["ok"], result)
         self.assertEqual(path.read_text(), "fixed")
-        self.assertFalse(formatter._pending)
+        self.assertFalse(formatter._STATE.pending)
         self.assertFalse(manager.pending)
 
     async def test_linting_reads_formatted_output_and_skips_failed_formatting(self):
@@ -212,7 +212,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["pending"]["linting"], [str(path)])
 
     async def test_disabled_remote_and_unmatched_do_not_fabricate_passes(self):
-        formatter._root = None
+        formatter._STATE.root = None
         result = await self.fs.check()
         self.assertEqual(result["status"], "disabled")
         self.assertIsNone(result["ok"])
@@ -236,7 +236,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
             result = await self.fs.check()
         self.assertFalse(result["ok"])
         self.assertEqual(path.read_text(), "USER EDIT")
-        self.assertIn(path, formatter._pending)
+        self.assertIn(path, formatter._STATE.pending)
         self.assertIn(str(path), result["conflicts"])
         self.assertFalse(list(self.root.glob("albedo-format-*")))
 
@@ -249,7 +249,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(formatter, "_run", record_again):
             result = await self.fs.check()
         self.assertFalse(result["ok"])
-        self.assertIn(path, formatter._pending)
+        self.assertIn(path, formatter._STATE.pending)
         self.assertIn("edited during", result["formatting"]["error"])
 
     async def test_two_files_instances_serialize_whole_batches(self):
@@ -286,9 +286,10 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
     async def test_lsp_only_rechecks_entire_batch_stability(self):
         for timing in ("after_first", "before_second"):
             with self.subTest(timing=timing):
-                formatter._root = None
+                formatter._STATE.root = None
                 manager = self.lsp()
-                first, second = self.write("a.py", "A"), self.write("b.py", "B")
+                self.write("a.py", "A")
+                self.write("b.py", "B")
                 order = list(manager.pending)
                 target = order[0] if timing == "after_first" else order[1]
 
@@ -324,24 +325,24 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         self.assertEqual(first.read_text(), "USER CHANGE")
-        self.assertIn(first, formatter._pending)
+        self.assertIn(first, formatter._STATE.pending)
         self.assertIn(first, manager.pending)
         self.assertIn(second, manager.pending)
-        self.assertTrue(set(formatter._versions) <= set(formatter._pending))
+        self.assertTrue(set(formatter._STATE.versions) <= set(formatter._STATE.pending))
 
     async def test_capacity_rejection_has_no_tracking_side_effects(self):
         path = self.root / "extra.py"
         path.write_text("extra")
         for index in range(1024):
-            formatter._pending[self.root / f"existing{index}.py"] = "pending"
-        before = dict(formatter._pending)
+            formatter._STATE.pending[self.root / f"existing{index}.py"] = "pending"
+        before = dict(formatter._STATE.pending)
         result = await self.fs.check(paths=[path])
         self.assertFalse(result["ok"])
         self.assertIn("capacity", result["error"])
-        self.assertEqual(formatter._pending, before)
-        self.assertFalse(formatter._overflow)
+        self.assertEqual(formatter._STATE.pending, before)
+        self.assertFalse(formatter._STATE.overflow)
 
-        formatter._root = None
+        formatter._STATE.root = None
         manager = self.lsp()
         for index in range(1024):
             manager.pending[self.root / f"existing{index}.py"] = index
@@ -406,17 +407,17 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.fs.edit(str(link), "alpha", "beta")
         self.assertEqual(real.read_text(), "beta\n")
         self.assertTrue(link.is_symlink())
-        self.assertEqual(set(formatter._pending), {real})
+        self.assertEqual(set(formatter._STATE.pending), {real})
         self.assertEqual(set(manager.pending), {real})
         result = await self.fs.check()
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["paths"], [str(real)])
         self.assertEqual(real.read_text(), "BETA\n")
-        self.assertFalse(formatter._pending)
+        self.assertFalse(formatter._STATE.pending)
         self.assertFalse(manager.pending)
         self.fs.write(str(link), "gamma\n")
         self.assertEqual(real.read_text(), "gamma\n")
-        self.assertEqual(set(formatter._pending), {real})
+        self.assertEqual(set(formatter._STATE.pending), {real})
         self.assertEqual(set(manager.pending), {real})
 
     async def test_symlink_escape_remains_visible_to_checks(self):
@@ -427,7 +428,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
             link = self.root / "escape.py"
             link.symlink_to(real)
             self.fs.write(str(link), "after\n")
-            self.assertIn(link, formatter._pending)
+            self.assertIn(link, formatter._STATE.pending)
             self.assertIn(link, manager.pending)
             result = await self.fs.check()
             self.assertFalse(result["ok"], result)
@@ -437,11 +438,11 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         path = self.write()
         link = self.root / "link.py"
         link.symlink_to(path)
-        before = dict(formatter._pending)
+        before = dict(formatter._STATE.pending)
         for scope in ([link], [self.root / "missing.py"], list(range(1025))):
             result = await self.fs.check(paths=scope)
             self.assertFalse(result["ok"])
-            self.assertEqual(formatter._pending, before)
+            self.assertEqual(formatter._STATE.pending, before)
 
 
 if __name__ == "__main__":

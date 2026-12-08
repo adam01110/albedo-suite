@@ -42,8 +42,8 @@ pub fn main() -> Nil {
     actual
     |> list.map(fn(item) { item.value.instructions })
     |> string.join("\n")
-    |> string.byte_size
-  let after = actual |> prompt_docs.instructions |> string.byte_size
+    |> string.code_unit_size
+  let after = actual |> prompt_docs.instructions |> string.code_unit_size
   assert after < before
   io.println(
     "Optional reference bytes: "

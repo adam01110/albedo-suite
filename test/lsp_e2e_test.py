@@ -10,10 +10,9 @@ import sys
 import time
 import unittest
 
-from harness import Albedo, Provider, alive, exclusive, python, text
+from harness import Albedo, Provider, alive, python, text
 
 
-@exclusive
 class LspE2ETests(unittest.TestCase):
     control: Path
 
@@ -30,7 +29,7 @@ class LspE2ETests(unittest.TestCase):
             return text("LSP_FINAL_OK")
 
         self.provider = Provider(script)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
 
         def prepare(app):
             self.control = app.root / "lsp-control"

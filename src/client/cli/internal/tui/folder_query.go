@@ -1,12 +1,13 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"path"
 	"slices"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/pickersearch"
 	"albedo/cli/internal/tui/chrome"
@@ -212,18 +213,18 @@ func fuzzyNames(segment string, names []string) []nameMatch {
 	return res
 }
 
-func (m FolderPicker) workspace() string { return m.session.Workspace }
+func (m *FolderPicker) workspace() string { return m.session.Workspace }
 
 // homed shortens p under its home to start with ~, led by its host's
 // label when it is remote.
-func (m FolderPicker) homed(p string) string {
+func (m *FolderPicker) homed(p string) string {
 	host, _ := daemon.SplitLocation(p)
 	return placeText(p, m.labelOf(host), m.homes[m.canonical(host)])
 }
 
 // canonical is the [user@]host a typed host turned out to be, or the one
 // that reads as it.
-func (m FolderPicker) canonical(host string) string {
+func (m *FolderPicker) canonical(host string) string {
 	if c, ok := m.aliases[host]; ok {
 		return c
 	}
@@ -235,13 +236,13 @@ func (m FolderPicker) canonical(host string) string {
 	return host
 }
 
-func (m FolderPicker) labelOf(host string) string {
+func (m *FolderPicker) labelOf(host string) string {
 	return cmp.Or(m.labels[m.canonical(host)], m.labels[host], host)
 }
 
 // known are the hosts to complete: the daemon's recent ones, then hosts of
 // the sessions here in case the daemon has no list, then its ssh config.
-func (m FolderPicker) known() []daemon.KnownHost {
+func (m *FolderPicker) known() []daemon.KnownHost {
 	seen := map[string]bool{}
 	var out []daemon.KnownHost
 	add := func(h daemon.KnownHost) {
@@ -278,7 +279,7 @@ func (m FolderPicker) known() []daemon.KnownHost {
 
 // probe is what is known of a host's reachability: its warm-up, else the
 // state the daemon's host list cached. Local folders have none.
-func (m FolderPicker) probe(host string) daemon.HostStatus {
+func (m *FolderPicker) probe(host string) daemon.HostStatus {
 	if host == "" {
 		return daemon.HostStatus{}
 	}
@@ -296,19 +297,19 @@ func (m FolderPicker) probe(host string) daemon.HostStatus {
 
 // reachable says a row's folder can be asked about now: it is local, or
 // its host answered ready.
-func (m FolderPicker) reachable(row folderRow) bool {
+func (m *FolderPicker) reachable(row folderRow) bool {
 	return row.hostKey == "" || m.probe(row.hostKey).State == "ready"
 }
 
 // listing is the typed folder's listing, once it has arrived without error.
-func (m FolderPicker) listing() (daemon.FolderList, bool) {
+func (m *FolderPicker) listing() (daemon.FolderList, bool) {
 	if l := m.listings[m.listed]; l != nil && l.Err == nil {
 		return l.List, true
 	}
 	return daemon.FolderList{}, false
 }
 
-func (m FolderPicker) highlighted() (folderRow, bool) {
+func (m *FolderPicker) highlighted() (folderRow, bool) {
 	if m.cursor >= 0 && m.cursor < len(m.rows) {
 		return m.rows[m.cursor], true
 	}
@@ -397,7 +398,7 @@ func (m *FolderPicker) learnHome(asked string, l daemon.FolderList) {
 
 // parentQuery is the folder above the one being listed, or above the
 // session's folder when nothing is typed.
-func (m FolderPicker) parentQuery() string {
+func (m *FolderPicker) parentQuery() string {
 	dir := m.workspace()
 	if m.listed != "" {
 		dir = m.listed
@@ -421,7 +422,7 @@ func (m FolderPicker) parentQuery() string {
 
 // target is the folder enter moves to: the highlighted row, or the typed
 // folder itself when it has nothing left to pick.
-func (m FolderPicker) target() string {
+func (m *FolderPicker) target() string {
 	if row, ok := m.highlighted(); ok {
 		return row.path
 	}

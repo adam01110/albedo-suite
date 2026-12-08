@@ -8,6 +8,8 @@ uses albedo_plugins.run.start, not the model-facing run entry point.
 
 import os
 import shutil
+from pathlib import Path
+from typing import Protocol
 
 # RTK src/main.rs trailing_var_arg CLI and the corresponding single-run handlers.
 # Global options / toolchain selectors are deliberately outside this grammar.
@@ -33,12 +35,63 @@ SUBCOMMANDS = {
 }
 
 
+def _ls(args: list[str], *, stdin: bool) -> bool:
+    # ls.rs regroups flags before paths and adds -l; flags with values or
+    # dash-prefixed operands cannot safely pass through this transformation.
+    flags = {"-l", "-a", "-A", "-la", "-al", "-lah", "-alh", "-lA"}
+    return not stdin and all(not arg.startswith("-") or arg in flags for arg in args)
+
+
+def _pytest(args: list[str], *, stdin: bool) -> bool:
+    # pytest_cmd.rs adds -q/--tb=short/-rxX, then cmd.arg forwards arguments.
+    # Unlike cargo/search, it does not restore clap's consumed delimiter.
+    return not stdin and "--" not in args
+
+
+def _rg(args: list[str], *, stdin: bool) -> bool:  # noqa: ARG001 -- rg reads stdin too.
+    # src/cmds/system/search.rs preserves flags, delimiters and readable stdin.
+    return bool(args)
+
+
+def _wc(args: list[str], *, stdin: bool) -> bool:  # noqa: ARG001 -- wc reads stdin too.
+    # wc's RTK stdin detector misclassifies the literal '-' operand and
+    # value-taking flags; limit this mapping to verified count flags/files.
+    if "-" in args:
+        return False
+    flags = {
+        "-l",
+        "-w",
+        "-c",
+        "-m",
+        "-L",
+        "--lines",
+        "--words",
+        "--bytes",
+        "--chars",
+        "--max-line-length",
+        "--",
+    }
+    return all(not arg.startswith("-") or arg in flags for arg in args)
+
+
+class _Check(Protocol):
+    def __call__(self, args: list[str], *, stdin: bool) -> bool: ...
+
+
+_PROGRAMS: dict[str, _Check] = {
+    "ls": _ls,
+    "pytest": _pytest,
+    "rg": _rg,
+    "wc": _wc,
+}
+
+
 def supported(argv: list[str], *, stdin: bool = False) -> bool:
     """Whether RTK can preserve this invocation's executable and input semantics."""
     if not argv:
         return False
     program, *args = argv
-    if program == "rtk" or os.path.basename(program) != program:
+    if program == "rtk" or Path(program).name != program:
         return False
     # RTK clap owns these options; do not substitute its help/global behavior
     # for native command behavior. Literal values with these spellings stay raw.
@@ -54,42 +107,10 @@ def supported(argv: list[str], *, stdin: bool = False) -> bool:
         for arg in args
     ):
         return False
-    if program == "ls":
-        # ls.rs regroups flags before paths and adds -l; flags with values or
-        # dash-prefixed operands cannot safely pass through this transformation.
-        flags = {"-l", "-a", "-A", "-la", "-al", "-lah", "-alh", "-lA"}
-        return not stdin and all(
-            not arg.startswith("-") or arg in flags for arg in args
-        )
-    if program == "pytest":
-        # pytest_cmd.rs adds -q/--tb=short/-rxX, then cmd.arg forwards arguments.
-        # Unlike cargo/search, it does not restore clap's consumed delimiter.
-        return not stdin and "--" not in args
-    if program == "rg":
-        # src/cmds/system/search.rs preserves flags, delimiters and readable stdin.
-        return bool(args)
-    if program == "wc":
-        # wc's RTK stdin detector misclassifies the literal '-' operand and
-        # value-taking flags; limit this mapping to verified count flags/files.
-        if "-" in args:
-            return False
-        flags = {
-            "-l",
-            "-w",
-            "-c",
-            "-m",
-            "-L",
-            "--lines",
-            "--words",
-            "--bytes",
-            "--chars",
-            "--max-line-length",
-            "--",
-        }
-        return all(not arg.startswith("-") or arg in flags for arg in args)
-    if stdin:
-        return False
-    return bool(args) and args[0] in SUBCOMMANDS.get(program, ())
+    check = _PROGRAMS.get(program)
+    if check is not None:
+        return check(args, stdin=stdin)
+    return not stdin and bool(args) and args[0] in SUBCOMMANDS.get(program, ())
 
 
 def route(
@@ -102,6 +123,7 @@ def route(
     )
     if executable is None:
         raise FileNotFoundError(
-            f"rtk is required for {argv[0]} on this execution host; install RTK or provide its PATH (no native fallback)"
+            f"rtk is required for {argv[0]} on this execution host; "
+            "install RTK or provide its PATH (no native fallback)"
         )
     return [executable, *argv]

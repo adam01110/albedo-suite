@@ -4,7 +4,6 @@ package tui
 // oracle for cell placement, cursor clamping, week sums and rendering bounds.
 
 import (
-	"albedo/cli/internal/daemon"
 	"fmt"
 	"math"
 	"math/rand"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -42,7 +43,7 @@ func usageRandomYear(r *rand.Rand) daemon.UsageSummary {
 		year.Profile = &daemon.UsageProfile{LifetimeTokens: total + int64(r.Intn(3))*int64(r.Intn(1e6)) - int64(r.Intn(2))*total/2, ActiveDays: int64(n), FirstDay: days[0].Start, PeakDay: days[n-1].Start, LongestTurn: time.Duration(r.Intn(1e4)) * time.Second}
 	}
 	for range r.Intn(5) {
-		year.Lines = append(year.Lines, daemon.UsageLine{Model: "model-" + strconv.Itoa(r.Intn(4)), UsageTotals: daemon.UsageTotals{InputTokens: int64(r.Intn(1e6))}})
+		year.Lines = append(year.Lines, daemon.UsageLine{Model: "model-" + strconv.Itoa(r.Intn(4)), InputTokens: int64(r.Intn(1e6))})
 	}
 	return year
 }
@@ -55,7 +56,7 @@ func TestPropUsageProfile(t *testing.T) {
 	overflow := map[string]string{}
 	widest := map[string]int{}
 	for seed := int64(1); seed <= int64(n); seed++ {
-		r := rand.New(rand.NewSource(seed))
+		r := propsSeed(seed)
 		year := usageRandomYear(r)
 		width := 1 + r.Intn(200)
 		height := 1 + r.Intn(45)
@@ -174,7 +175,7 @@ func TestPropUsageProfile(t *testing.T) {
 		}
 		// Months are whole three-letter names.
 		months := ansi.Strip(usageMonths(cal))
-		for _, f := range strings.Fields(months) {
+		for f := range strings.FieldsSeq(months) {
 			if _, err := time.Parse("Jan", f); err != nil || len(f) != 3 {
 				key := "month label"
 				if _, ok := overflow[key]; !ok {
@@ -204,7 +205,7 @@ func TestPropUsageProfile(t *testing.T) {
 }
 
 func TestPropUsageLevels(t *testing.T) {
-	r := rand.New(rand.NewSource(1))
+	r := propsSeed(1)
 	for range 5000 {
 		values := make([]int64, r.Intn(30))
 		for i := range values {

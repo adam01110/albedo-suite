@@ -1,11 +1,12 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"context"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -95,7 +96,7 @@ func moveCmd(src folderSource, id, workspace, input string, retry *WorkspaceRetr
 	}
 }
 
-func (m FolderPicker) loadHostsCmd() tea.Cmd {
+func (m *FolderPicker) loadHostsCmd() tea.Cmd {
 	src, ctx, gen := m.src, m.readCtx, m.sessionsGeneration
 	return func() tea.Msg {
 		hosts, err := src.Hosts(ctx)
@@ -103,7 +104,7 @@ func (m FolderPicker) loadHostsCmd() tea.Cmd {
 	}
 }
 
-func (m FolderPicker) loadSessionsCmd() tea.Cmd {
+func (m *FolderPicker) loadSessionsCmd() tea.Cmd {
 	src, ctx, gen := m.src, m.readCtx, m.sessionsGeneration
 	return func() tea.Msg {
 		sessions, err := src.Sessions(ctx)
@@ -139,7 +140,7 @@ func (m *FolderPicker) warm(host string) tea.Cmd {
 	}, pollHost(host, m.sessionsGeneration), m.tick())
 }
 
-func (m FolderPicker) warming() bool {
+func (m *FolderPicker) warming() bool {
 	for _, p := range m.probes {
 		if p.State == "warming" {
 			return true
@@ -232,7 +233,7 @@ func (m *FolderPicker) fetch() tea.Cmd {
 
 // previewCmd asks for the highlighted folder's preview after the same pause
 // as the sessions view, so scrolling past a row does not fetch it.
-func (m FolderPicker) previewCmd() tea.Cmd {
+func (m *FolderPicker) previewCmd() tea.Cmd {
 	row, ok := m.highlighted()
 	if !ok || row.hostRow || m.previews[row.path] != nil || !m.reachable(row) {
 		return nil

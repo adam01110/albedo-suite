@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/terminalui"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -342,7 +343,8 @@ func (p usageProfile) grid(cal usageCalendar) []string {
 		if p.mode == usageDaily {
 			label = usageWeekdays[row]
 		}
-		rows[row].WriteString(chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%-*s", usageGutter, label)))
+		line := &rows[row]
+		line.WriteString(chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%-*s", usageGutter, label)))
 	}
 	cursorCol := cal.weeks - 1 - (p.back-cal.lead+6)/7
 	if p.mode == usageDaily {
@@ -357,15 +359,16 @@ func (p usageProfile) grid(cal usageCalendar) []string {
 		level := usageLevels(values)
 		for col := range cal.weeks {
 			for row := range 7 {
+				line := &rows[row]
 				day, ok := cal.day(col, row)
 				switch {
 				case !ok:
-					rows[row].WriteString("  ")
+					line.WriteString("  ")
 				case cal.back(col, row) == p.back:
 					// The cursor keeps its level on the selection surface.
-					rows[row].WriteString(usageHeat(max(1, level(usageSize(day.UsageTotals)))).Inherit(chrome.DefaultStyles.Selected).Render(usageSquare) + " ")
+					line.WriteString(usageHeat(max(1, level(usageSize(day.UsageTotals)))).Inherit(chrome.DefaultStyles.Selected).Render(usageSquare) + " ")
 				default:
-					rows[row].WriteString(usageHeat(level(usageSize(day.UsageTotals))).Render(usageSquare) + " ")
+					line.WriteString(usageHeat(level(usageSize(day.UsageTotals))).Render(usageSquare) + " ")
 				}
 			}
 		}
@@ -390,7 +393,8 @@ func (p usageProfile) grid(cal usageCalendar) []string {
 						style = style.Inherit(chrome.DefaultStyles.Selected)
 					}
 				}
-				rows[row].WriteString(style.Render(glyph) + " ")
+				line := &rows[row]
+				line.WriteString(style.Render(glyph) + " ")
 			}
 		}
 	}
@@ -471,7 +475,7 @@ func (p usageProfile) detailLine(cal usageCalendar, w int) string {
 			squares[level] = usageHeat(level).Render(usageSquare)
 		}
 		legend = chrome.DefaultStyles.Faint.Render("less ") + strings.Join(squares, " ") + chrome.DefaultStyles.Faint.Render(" more")
-	default:
+	case usageWeekly, usageCumulative:
 		col := cal.weeks - 1 - (p.back-cal.lead+6)/7
 		tokens, calls, monday := cal.week(col)
 		if p.mode == usageWeekly {
@@ -597,7 +601,7 @@ func (p usageProfile) panels(cal usageCalendar, w, rows int) []string {
 }
 
 // tabsText names the screen's two views, the current one in bold.
-func (m UsageModel) tabsText() string {
+func (m *UsageModel) tabsText() string {
 	names := []string{"days", "profile"}
 	for i, name := range names {
 		if usageTab(i) == m.tab {
@@ -610,7 +614,7 @@ func (m UsageModel) tabsText() string {
 }
 
 // profileView is the profile tab in the frame every list screen shares.
-func (m UsageModel) profileView(render chrome.FooterRenderer, title string) terminalui.Page {
+func (m *UsageModel) profileView(render chrome.FooterRenderer, title string) terminalui.Page {
 	return terminalui.Page{
 		Title:  title,
 		Meta:   chrome.DefaultStyles.Faint.Render(m.stale()),
@@ -632,7 +636,7 @@ func (m UsageModel) profileView(render chrome.FooterRenderer, title string) term
 }
 
 // profileFooter is the profile tab's keys with its load state beside them.
-func (m UsageModel) profileFooter(render chrome.FooterRenderer, width int) string {
+func (m *UsageModel) profileFooter(render chrome.FooterRenderer, width int) string {
 	hints := []chrome.Hint{{Key: "tab", Does: "days"}, {Key: "hjkl", Does: "move"}, {Key: "d/w/c", Does: "view"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
 	status, urgent := "", false
 	switch {
@@ -653,9 +657,9 @@ type usageYearMsg struct {
 
 // withYear adds the year's read to cmd when the profile tab is up and has no
 // year yet, or always on a refresh, so the days tab never pays for it.
-func (m UsageModel) withYear(cmd tea.Cmd, refresh bool) (UsageModel, tea.Cmd) {
+func (m *UsageModel) withYear(cmd tea.Cmd, refresh bool) (UsageModel, tea.Cmd) {
 	if m.tab != usageProfileTab || (m.profile.loaded && !refresh) || (m.profile.loading && !refresh) {
-		return m, cmd
+		return *m, cmd
 	}
 	m.profile.loading = true
 	gen, conn := m.Generation, m.Conn
@@ -670,20 +674,20 @@ func (m UsageModel) withYear(cmd tea.Cmd, refresh bool) (UsageModel, tea.Cmd) {
 		}
 		return usageYearMsg{Year: year, Gen: gen}
 	}
-	return m, tea.Batch(cmd, read)
+	return *m, tea.Batch(cmd, read)
 }
 
 // settleYear takes the year's answer; a failed read keeps the year on screen
 // and says why in the footer.
-func (m UsageModel) settleYear(msg usageYearMsg) UsageModel {
+func (m *UsageModel) settleYear(msg usageYearMsg) UsageModel {
 	if msg.Gen != m.Generation {
-		return m
+		return *m
 	}
 	m.profile.loading = false
 	if msg.Err != nil {
 		m.Error = msg.Err.Error()
-		return m
+		return *m
 	}
 	m.profile.year, m.profile.loaded = msg.Year, true
-	return m
+	return *m
 }

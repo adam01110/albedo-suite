@@ -1,17 +1,19 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+
+	"albedo/cli/internal/daemon"
 )
 
 func TestActivityCountBeyondVisibleRows(t *testing.T) {
 	m := activityChat(t)
 	activityEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, Source: "chat", Text: "work"})
-	for i := 0; i < 20; i++ {
-		activityFinish(&m, fmt.Sprint(i), "same label", `{"status":"ok"}`)
+	for i := range 20 {
+		activityFinish(&m, strconv.Itoa(i), "same label", `{"status":"ok"}`)
 	}
 	activityEvent(&m, daemon.StreamEvent{Type: daemon.EventTurnCompleted})
 	if text := activityText(m); !strings.Contains(text, "activity · 20") {
@@ -75,8 +77,8 @@ func TestActivityCountRetentionAndFooter(t *testing.T) {
 	m := activityChat(t)
 	m.History.MaxEntries = 10
 	activityEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, Source: "chat", Text: "work"})
-	for i := 0; i < 30; i++ {
-		activityFinish(&m, fmt.Sprint(i), "same label", `{"status":"ok"}`)
+	for i := range 30 {
+		activityFinish(&m, strconv.Itoa(i), "same label", `{"status":"ok"}`)
 	}
 	if got := m.activityCount(); got != 31 { // Includes the current working phase.
 		t.Fatalf("live count: %d", got)

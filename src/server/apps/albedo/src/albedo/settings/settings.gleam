@@ -1102,7 +1102,7 @@ fn capabilities_candidate(
   )
   use _ <- result.try(
     ensure(
-      string.byte_size(encode(dynamic_of(updated)))
+      string.code_unit_size(encode(dynamic_of(updated)))
         <= settings_store.capability_bytes,
       #(
         409,
@@ -1632,7 +1632,7 @@ fn fields_of(value: Dynamic, allowed: List(String)) -> Result(Object, Refusal) {
 fn text(value: Dynamic, min: Int, max: Int) -> Result(String, Refusal) {
   case decode.run(value, decode.string) {
     Ok(text) -> {
-      let size = string.byte_size(text)
+      let size = string.code_unit_size(text)
       case size >= min && size <= max {
         True -> Ok(text)
         False -> Error(invalid())

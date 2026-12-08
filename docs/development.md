@@ -92,14 +92,19 @@ unchanged; only `cli/internal/tui/quota_view.go` inverts it for display.
 ## Daemon tests
 
 ```console
-python3 scripts/test-e2e.py --source /path/to/pinned/upstream --package /path/to/built/package
+python3 scripts/test-e2e.py --source /path/to/package/source --package /path/to/built/package
 ```
 
-Use the selected package's `upstream` source and actual built output, not an
-installed package from another pin. The runner copies the source into a
-writable temporary directory and uses the supplied binaries. `SUITE_CASES` and
-`UPSTREAM_CASES` in `scripts/test-e2e.py` are the authoritative case lists.
-Use `--case <name>` for focused work; omit it for the full upstream-update run.
+Use the selected package's `source` (pinned upstream plus the overlay, so
+scenarios read the suite's contract and kernel Python) and actual built output,
+not an installed package from another pin. The runner copies the source into a
+writable temporary directory and uses the supplied binaries. `SUITE_CASES` in
+`scripts/test-e2e.py` lists the suite's cases; every upstream scenario in `e2e/`
+and `extensions/*/e2e/` runs beside them, except the `UNSUPPORTED` ones, which
+need upstream's checkout or development shell (gleam, git, acp-tck), the
+unshipped iMessage bridge, or contradict the suite's reduced prompt reference.
+Use `--case <basename>` for focused work; omit it for the full upstream-update
+run.
 
 Tests use fake providers, temporary homes and local servers. They do not
 activate your configuration, read your credentials or contact live providers.
@@ -267,9 +272,11 @@ required by either layer; their settings are additive public configuration.
 
 ## Provider and web integration
 
-For OpenCode Go, the suite-only `albedo_ext_opencode_go/routing.gleam` and the
-wire/catalog replacements let cached models.dev SDK metadata choose the protocol
-before the documented defaults. Package checks exercise all four wire routes.
+For OpenCode Go, upstream routes each model by the api the gateway lists; the
+suite-only `albedo_ext_opencode_go/routing.gleam` and the catalog replacement
+let endpoints an `opencode-go` profile names own their catalog, and the wire
+replacement drops Claude effort for other Messages models. Package checks
+exercise all four wire routes.
 The native Responses bridge replaces the old local adapter; its narrow
 reasoning-detail extension preserves encrypted items in both existing histories
 and new turns, without changing native sparse tool-call indices.
@@ -363,23 +370,19 @@ upstream path changed between the pins, for changelog and retirement review.
 After a successful local update, run `bash scripts/validate-upstream.sh`. This
 rejects leftover conflict markers, then runs updater fixtures, formatting
 verification, both builds, all flake checks, and the isolated E2E case set using
-the candidate package's `upstream` source and built output. Cases that a flake
+the candidate package's `source` and built output. Cases that a flake
 check already ran against the same package (`--case` in `nix/modules/checks.nix`)
 are skipped. Extra arguments go to `scripts/test-e2e.py`, for example
-`--case usage_test.py` to repeat one case. It sets Erlang's explicit CA bundle as
-required by the existing checks, and runs the cases on the locked nixpkgs
-Python 3.14 with `uv` on `PATH`: upstream's cases and the kernels of copied
-bundles use 3.14 syntax, and loopback SSH cases install the remote kernel with
-`uv`. No live providers or personal credentials are used.
+`--case python_test.py` to repeat one case. It sets Erlang's explicit CA bundle as
+required by the existing checks, and runs the cases on upstream's Python 3.15 kernel test environment (pytest,
+xdist, hypothesis) with `uv` on `PATH`: loopback SSH cases install the remote
+kernel with `uv`. No live providers or personal credentials are used.
 
-`scripts/test-e2e.py` passes all selected cases to one upstream `run.py`
-invocation, so they share daemon boots and its duration-ordered scheduler.
-`-j`/`--jobs` and `-x`/`--exclusive-jobs`, or upstream's
-`ALBEDO_TEST_EXCLUSIVE_JOBS`, set its shared and private lanes. Without either
-exclusive choice the runner widens upstream's private daemons to the spare cores
-its memory budget allows, keeping two cores free. Failed tests are rerun once,
-serially; a pass there is printed as `FLAKY` and the run succeeds. `--no-retry`
-keeps the first result.
+`scripts/test-e2e.py` passes all selected cases to one pytest-xdist run, as
+upstream's `e2e/run.sh` does, with one private daemon per scenario; `-j`/`--jobs`
+sets how many run at once (default 2). Failed tests are rerun once, serially,
+with pytest's `--lf`; a pass there is printed as `FLAKY` and the run succeeds.
+`--no-retry` keeps the first result.
 
 Two helpers shorten the merge loop. `scripts/regen-api.sh` reruns upstream's
 `cli/tools/apigen` on the pinned source with the suite's

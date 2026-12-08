@@ -39,51 +39,54 @@ type CreateSessionRequest struct {
 	// ContextWindow is the tokens a new session compacts against; zero keeps the model's window.
 	ContextWindow int64
 }
-type ForkRequest struct{ Checkpoint string }
-type Session struct {
-	ID               string                   `json:"id"`
-	Title            string                   `json:"name"`
-	AutomaticTitle   string                   `json:"-"`
-	LastAssistantAt  *int64                   `json:"activity_at"` // Unix seconds, when observed.
-	CreatedAt        *int64                   `json:"-"`           // Unix milliseconds.
-	ActivityAt       *int64                   `json:"-"`           // Unix milliseconds: a turn's start or end.
-	TranscriptCount  int                      `json:"-"`
-	Workspace        string                   `json:"workspace"`
-	Location         *Location                `json:"-"`
-	Cursor           *Cursor                  `json:"-"`
-	Model            string                   `json:"model"`
-	AssistantName    string                   `json:"assistant_name,omitempty"`
-	Prompts          *protocol.PromptMetadata `json:"prompts,omitempty"`
-	CyberAccess      string                   `json:"cyber_access,omitempty"`
-	Effort           string                   `json:"effort"`
-	Fast             bool                     `json:"fast"`
-	ContextWindow    *int64                   `json:"context_window,omitempty"`
-	Protocol         string                   `json:"-"`
-	Provider         string                   `json:"provider_profile"`
-	ETag             string                   `json:"-"`
-	FamilyRevision   string                   `json:"family_revision"`
-	ParentID         *string                  `json:"parent_id"`
-	RootID           string                   `json:"root_id"`
-	Depth            int                      `json:"depth"`
-	Closed           bool                     `json:"closed"`
-	Pinned, Archived bool
-	Opens            int
-	Status           AgentStatus
-	Glances          []PageGlance `json:"-"`
-	// Moved is set once the session moved to another daemon; it then refuses
-	// input here.
-	Moved *SessionMoved `json:"-"`
-	// MovePending is set while the session's move waits in checklist.
-	MovePending *SessionMovePending `json:"-"`
-	// SessionCostUSD is the daemon's estimate; nil when it cannot price the session.
-	SessionCostUSD *float64 `json:"-"`
-	// SessionToolCalls counts the whole session's tool results, history the
-	// client never loaded included; nil when the daemon cannot say.
-	SessionToolCalls *int `json:"-"`
-	// SideQuestion is the session's latest side question exchange, if any.
-	SideQuestion *SideQuestion `json:"-"`
-	wire         protocol.Session
-}
+type (
+	ForkRequest struct{ Checkpoint string }
+	Session     struct {
+		ID               string                   `json:"id"`
+		Title            string                   `json:"name"`
+		AutomaticTitle   string                   `json:"-"`
+		LastAssistantAt  *int64                   `json:"activity_at"` // Unix seconds, when observed.
+		CreatedAt        *int64                   `json:"-"`           // Unix milliseconds.
+		ActivityAt       *int64                   `json:"-"`           // Unix milliseconds: a turn's start or end.
+		TranscriptCount  int                      `json:"-"`
+		Workspace        string                   `json:"workspace"`
+		Location         *Location                `json:"-"`
+		Cursor           *Cursor                  `json:"-"`
+		Model            string                   `json:"model"`
+		AssistantName    string                   `json:"assistant_name,omitempty"`
+		Prompts          *protocol.PromptMetadata `json:"prompts,omitempty"`
+		CyberAccess      string                   `json:"cyber_access,omitempty"`
+		Effort           string                   `json:"effort"`
+		Fast             bool                     `json:"fast"`
+		ContextWindow    *int64                   `json:"context_window,omitempty"`
+		Protocol         string                   `json:"-"`
+		Provider         string                   `json:"provider_profile"`
+		ETag             string                   `json:"-"`
+		FamilyRevision   string                   `json:"family_revision"`
+		ParentID         *string                  `json:"parent_id"`
+		RootID           string                   `json:"root_id"`
+		Depth            int                      `json:"depth"`
+		Closed           bool                     `json:"closed"`
+		Pinned, Archived bool
+		Opens            int
+		Status           AgentStatus
+		Glances          []PageGlance `json:"-"`
+		// Moved is set once the session moved to another daemon; it then refuses
+		// input here.
+		Moved *SessionMoved `json:"-"`
+		// MovePending is set while the session's move waits in checklist.
+		MovePending *SessionMovePending `json:"-"`
+		// SessionCostUSD is the daemon's estimate; nil when it cannot price the session.
+		SessionCostUSD *float64 `json:"-"`
+		// SessionToolCalls counts the whole session's tool results, history the
+		// client never loaded included; nil when the daemon cannot say.
+		SessionToolCalls *int `json:"-"`
+		// SideQuestion is the session's latest side question exchange, if any.
+		SideQuestion *SideQuestion `json:"-"`
+		wire         protocol.Session
+	}
+)
+
 type Location struct {
 	Host  *string `json:"host"`
 	User  *string `json:"user"`
@@ -101,7 +104,7 @@ func (s Session) HasPromptSource(persona Persona) bool {
 		if source.ID == nil || *source.ID != persona.ID || source.Revision == nil || *source.Revision != persona.Revision {
 			continue
 		}
-		if value(source.Workspace) == string(persona.Workspace) {
+		if value(source.Workspace) == persona.Workspace {
 			return true
 		}
 	}
@@ -165,6 +168,7 @@ func glanceOrder(title string) string {
 	}
 	return title
 }
+
 func decodeSession(data []byte) (Session, error) {
 	var wire protocol.Session
 	if err := decodeRequired(data, &wire); err != nil {
@@ -175,6 +179,7 @@ func decodeSession(data []byte) (Session, error) {
 	}
 	return sessionValue(wire), nil
 }
+
 func validateSession(wire protocol.Session) error {
 	if wire.ID == "" || wire.RootID == "" || wire.Cursor == nil || !validGeneration(wire.Cursor.Generation) || wire.Cursor.Sequence < 0 || wire.ConfigurationResource.ETag == "" || wire.History.Items == nil || wire.ActiveOutput == nil {
 		return fieldError("session")
@@ -189,6 +194,7 @@ func validateSession(wire protocol.Session) error {
 	}
 	return validateSessionStatus(wire.Status)
 }
+
 func CreateSession(ctx context.Context, conn *Connection, request CreateSessionRequest) (Session, error) {
 	handle, err := NewCreation(request)
 	if err != nil {
@@ -196,6 +202,7 @@ func CreateSession(ctx context.Context, conn *Connection, request CreateSessionR
 	}
 	return CreateSessionOperation(ctx, conn, handle)
 }
+
 func CreateSessionOperation(ctx context.Context, conn *Connection, handle *OperationHandle) (Session, error) {
 	return executeReceipt(ctx, conn, handle, []int{201}, func(body []byte, _ int) (Session, error) {
 		result, err := decodeSession(body)
@@ -208,6 +215,7 @@ func CreateSessionOperation(ctx context.Context, conn *Connection, handle *Opera
 		return result, err == nil, err
 	})
 }
+
 func GetSession(ctx context.Context, conn *Connection, id string) (Session, error) {
 	var result Session
 	err := executeRead(ctx, conn, operation{Name: "read session", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
@@ -223,12 +231,14 @@ func GetSession(ctx context.Context, conn *Connection, id string) (Session, erro
 	return result, err
 }
 
-type SessionCondition struct{ ETag, FamilyRevision string }
-type SessionConfiguration struct {
-	Value       protocol.SessionConfiguration
-	ETag        string
-	Application *protocol.ConfigurationApplication
-}
+type (
+	SessionCondition     struct{ ETag, FamilyRevision string }
+	SessionConfiguration struct {
+		Value       protocol.SessionConfiguration
+		ETag        string
+		Application *protocol.ConfigurationApplication
+	}
+)
 
 func GetSessionConfiguration(ctx context.Context, conn *Connection, id string) (SessionConfiguration, error) {
 	var result SessionConfiguration
@@ -245,6 +255,7 @@ func GetSessionConfiguration(ctx context.Context, conn *Connection, id string) (
 	})
 	return result, err
 }
+
 func patchSession(ctx context.Context, conn *Connection, id, etag string, body any) (SessionConfiguration, error) {
 	headers, err := observedHeaders(etag)
 	if err != nil {
@@ -271,6 +282,7 @@ func patchSessionWithHeaders(ctx context.Context, conn *Connection, id string, h
 	})
 	return result, err
 }
+
 func RenameSession(ctx context.Context, conn *Connection, id, name, etag string) (SessionConfiguration, error) {
 	return patchSession(ctx, conn, id, etag, protocol.SessionPatch{Name: protocol.SetNullablePatch(name)})
 }
@@ -287,6 +299,7 @@ func SetContextWindow(ctx context.Context, conn *Connection, id, etag string, to
 	}
 	return patchSession(ctx, conn, id, etag, protocol.SessionPatch{ContextWindow: nullablePatch(tokens)})
 }
+
 func ForkSession(ctx context.Context, conn *Connection, id string, body ForkRequest) (Session, error) {
 	return CreateSession(ctx, conn, CreateSessionRequest{Kind: "fork", SourceSessionID: id, CheckpointID: body.Checkpoint})
 }
@@ -304,7 +317,7 @@ type RewindOutcome struct {
 // RewindSession cuts a session back to before the user message at checkpointID.
 // A summary waits on a model call, so it gets a longer deadline.
 func RewindSession(ctx context.Context, conn *Connection, sessionID, checkpointID string, summarize bool) (RewindOutcome, error) {
-	body := protocol.RewindRequest{CheckpointID: protocol.ID(checkpointID)}
+	body := protocol.RewindRequest{CheckpointID: checkpointID}
 	if summarize {
 		body.Summary = &struct {
 			Instructions *string `json:"instructions,omitempty" nullable:"true"`
@@ -312,7 +325,7 @@ func RewindSession(ctx context.Context, conn *Connection, sessionID, checkpointI
 	}
 	var result RewindOutcome
 	op := operation{Capability: "history_rewind", Name: "rewind session", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewRewindSessionRequest(base, protocol.ID(sessionID), body)
+		return protocol.NewRewindSessionRequest(base, sessionID, body)
 	}, Body: body, Policy: authRecovery}
 	if summarize {
 		op.Timeout = 5 * time.Minute
@@ -325,7 +338,7 @@ func RewindSession(ctx context.Context, conn *Connection, sessionID, checkpointI
 		if wire.ArchiveSessionID == "" {
 			return fieldError("archive_session_id")
 		}
-		result.ArchiveSessionID = string(wire.ArchiveSessionID)
+		result.ArchiveSessionID = wire.ArchiveSessionID
 		if wire.Input != nil {
 			result.Input, result.HasInput = *wire.Input, true
 		}
@@ -355,8 +368,8 @@ func DeleteSession(ctx context.Context, conn *Connection, id string, tree bool, 
 		return protocol.NewDeleteSessionRequest(base, id, &params)
 	}, Headers: headers, Policy: authRecovery}, []int{200}, func(data []byte, _ int) error {
 		var wire protocol.SessionDeletion
-		if err := decodeRequired(data, &wire); err != nil {
-			return err
+		if decodeErr := decodeRequired(data, &wire); decodeErr != nil {
+			return decodeErr
 		}
 		if wire.DeletedCount < 0 || wire.RemainingCount < 0 || wire.State != "complete" && wire.State != "partial" || wire.State == "complete" && wire.RemainingCount != 0 {
 			return fieldError("deletion counts")
@@ -372,6 +385,7 @@ func DeleteSession(ctx context.Context, conn *Connection, id string, tree bool, 
 	})
 	return result, err
 }
+
 func ListSessions(ctx context.Context, conn *Connection) ([]Session, error) {
 	return listSessions(ctx, conn, protocol.ListSessionsParams{Scope: new("roots")})
 }
@@ -397,6 +411,7 @@ func ListSessionsUnderWithTotal(ctx context.Context, conn *Connection, filter Se
 	}
 	return sessions, total, nil
 }
+
 func listSessions(ctx context.Context, conn *Connection, query protocol.ListSessionsParams) ([]Session, error) {
 	result := []Session{}
 	total, _ := ctx.Value(totalSink{}).(**TotalCost)
@@ -448,17 +463,6 @@ func GetSessionPreview(ctx context.Context, conn *Connection, id string, limit i
 	return SessionPreview{Items: items, Session: &session}, err
 }
 
-// PreviewHistory reads a session's newest entries from its stored history.
-// Unlike GetSessionPreview it never loads the session in the daemon.
-func PreviewHistory(ctx context.Context, conn *Connection, id string, limit int) (SessionPreview, error) {
-	wire, err := readHistory(ctx, conn, id, protocol.GetHistoryParams{Limit: new(int64(min(200, max(1, limit))))})
-	if err != nil {
-		return SessionPreview{}, err
-	}
-	items, err := previewItems(ctx, conn, id, wire.Items)
-	return SessionPreview{Items: items}, err
-}
-
 func previewItems(ctx context.Context, conn *Connection, id string, entries []protocol.HistoryEntry) ([]PreviewItem, error) {
 	// Long tool results arrive as references, read in full like the chat's.
 	decoded, err := decodeHistoryEntries(entries)
@@ -489,6 +493,7 @@ func summaryValue(row protocol.SessionSummary) Session {
 	session.ETag = value(row.ConfigurationEtag)
 	return session
 }
+
 func ListAllSessions(ctx context.Context, conn *Connection) ([]Session, error) {
 	return listSessions(ctx, conn, protocol.ListSessionsParams{Scope: new("all")})
 }

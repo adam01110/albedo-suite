@@ -63,7 +63,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["changed"])
         self.assertEqual(path.read_text(), "LOWER\n")
         self.assertEqual(path.stat().st_mode & 0o777, 0o751)
-        self.assertFalse(formatter._pending)
+        self.assertFalse(formatter._STATE.pending)
 
     async def test_outside_workspace_paths_are_ignored(self):
         with tempfile.TemporaryDirectory() as outside:
@@ -71,7 +71,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
             self.fs.write(str(path), "outside")
             result = await formatter.finish()
             self.assertTrue(result["ok"])
-            self.assertFalse(formatter._pending)
+            self.assertFalse(formatter._STATE.pending)
             self.assertEqual(path.read_text(), "outside")
 
     async def test_replaced_original_identity_rejected(self):
@@ -85,7 +85,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(formatter, "MAX_FILES", 1):
             self.write()
             self.write("other.py")
-            self.assertEqual(len(formatter._pending), 1)
+            self.assertEqual(len(formatter._STATE.pending), 1)
             self.assertFalse((await formatter.finish())["ok"])
             self.assertFalse((await formatter.finish())["ok"])
         formatter.configure(self.config, str(self.root))
@@ -118,7 +118,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["changed"])
         self.assertEqual(first.read_text(), "done")
         self.assertEqual(second.read_text(), "lower\n")
-        self.assertIn(second, formatter._pending)
+        self.assertIn(second, formatter._STATE.pending)
         self.assertFalse(list(self.root.glob("albedo-format-*")))
 
     async def test_cancellation_kills_group_and_preserves_original(self):
@@ -136,7 +136,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, signal.SIGCONT)
         self.assertEqual(path.read_text(), "lower\n")
-        self.assertIn(path, formatter._pending)
+        self.assertIn(path, formatter._STATE.pending)
         self.assertFalse(list(self.root.glob("albedo-format-*")))
 
     async def test_project_scope_treefmt_and_flake(self):
@@ -200,7 +200,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(path.read_text(), "context-formatted\n")
         self.assertEqual(excluded.read_text(), "lower\n")
         self.assertEqual(unrelated.read_text(), "unrelated dirty\n")
-        self.assertFalse(formatter._pending)
+        self.assertFalse(formatter._STATE.pending)
         # A successful no-op for an already formatted file is accepted.
         formatter.record(path)
         self.assertFalse((await formatter.finish())["changed"])
@@ -224,7 +224,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertIn("concurrent", result["error"])
         self.assertEqual(first.read_text(), "user change")
-        self.assertIn(first, formatter._pending)
+        self.assertIn(first, formatter._STATE.pending)
 
     async def test_project_staged_symlink_is_never_published(self):
         (self.root / "treefmt.toml").write_text("")
@@ -247,7 +247,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("symlink", result["error"])
                 self.assertEqual(first.read_text(), "lower\n")
                 self.assertEqual(second.read_text(), "lower\n")
-                self.assertIn(target, formatter._pending)
+                self.assertIn(target, formatter._STATE.pending)
 
     async def test_project_snapshot_limits_and_config_symlink_escape(self):
         (self.root / "treefmt.toml").write_text("")
@@ -255,7 +255,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(formatter, "MAX_CONTEXT_FILES", 1):
             self.assertIn("context exceeds", (await formatter.finish())["error"])
         self.assertEqual(path.read_text(), "lower\n")
-        self.assertIn(path, formatter._pending)
+        self.assertIn(path, formatter._STATE.pending)
         with tempfile.TemporaryDirectory() as outside:
             external = Path(outside) / "treefmt.toml"
             external.write_text("")
@@ -269,7 +269,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         other = asyncio.create_task(asyncio.sleep(20))
         try:
             self.assertTrue((await formatter.finish())["changed"])
-            self.assertFalse(formatter._pending)
+            self.assertFalse(formatter._STATE.pending)
         finally:
             other.cancel()
             with self.assertRaises(asyncio.CancelledError):

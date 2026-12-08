@@ -104,7 +104,9 @@ fn nonempty(value: Dynamic) -> Dynamic {
 pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
   let text = {
     use text <- decode.then(decode.string)
-    case string.byte_size(text) >= 1 && string.byte_size(text) <= 512 {
+    case
+      string.code_unit_size(text) >= 1 && string.code_unit_size(text) <= 512
+    {
       True -> decode.success(text)
       False -> decode.failure("", "notice identifier")
     }

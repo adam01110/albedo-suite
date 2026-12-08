@@ -9,10 +9,9 @@ from pathlib import Path
 import sys
 import unittest
 
-from harness import Albedo, Provider, exclusive, python, text
+from harness import Albedo, Provider, python, text
 
 
-@exclusive
 class FormatterE2ETests(unittest.TestCase):
     control: Path
     log: Path
@@ -27,7 +26,7 @@ class FormatterE2ETests(unittest.TestCase):
             return self.replies[min(index, len(self.replies) - 1)]
 
         self.provider = Provider(script, chunk_size=5)
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
 
         def prepare(app):
             self.control = app.root / "formatter-control"

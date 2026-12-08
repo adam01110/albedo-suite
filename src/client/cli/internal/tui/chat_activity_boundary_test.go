@@ -1,9 +1,10 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"strings"
 	"testing"
+
+	"albedo/cli/internal/daemon"
 )
 
 func TestActivityMailTurnBoundaries(t *testing.T) {

@@ -1,8 +1,9 @@
 package tui
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 type vimCommand func(*ChatModel, vimInput, vimSnapshot, tea.KeyPressMsg) tea.Cmd
@@ -20,23 +21,27 @@ func vimInsertHere(m *ChatModel, input vimInput, before vimSnapshot, msg tea.Key
 	m.vimBeginInsert(before)
 	return nil
 }
+
 func vimInsertAfter(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	_, end := vimBounds([]rune(before.text), before.pos)
 	m.vimPosition(min(end, before.pos+1))
 	m.vimBeginInsert(before)
 	return nil
 }
+
 func vimInsertFirst(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	m.vimPosition(vimFirstNonblank([]rune(before.text), before.pos))
 	m.vimBeginInsert(before)
 	return nil
 }
+
 func vimInsertEnd(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	_, end := vimBounds([]rune(before.text), before.pos)
 	m.vimPosition(end)
 	m.vimBeginInsert(before)
 	return nil
 }
+
 func vimOpenLine(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	start, end := vimBounds([]rune(before.text), before.pos)
 	at := end
@@ -52,10 +57,12 @@ func vimOpenLine(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPr
 	m.vimBeginInsert(before)
 	return nil
 }
+
 func vimStartOperator(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	m.vim.pending, m.vim.operatorCount = input.key, input.rawCount
 	return nil
 }
+
 func vimDeleteCharacter(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	start, end := vimBounds([]rune(before.text), before.pos)
 	a, b := before.pos, min(end, before.pos+input.count)
@@ -66,6 +73,7 @@ func vimDeleteCharacter(m *ChatModel, input vimInput, before vimSnapshot, msg te
 	m.vimRemember(before)
 	return cmd
 }
+
 func vimDeleteToEnd(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	text := []rune(before.text)
 	target, _ := vimMotion(text, before.pos, "$", input.count)
@@ -78,6 +86,7 @@ func vimDeleteToEnd(m *ChatModel, input vimInput, before vimSnapshot, msg tea.Ke
 	}
 	return cmd
 }
+
 func vimPaste(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	if m.vim.register == "" && !m.vim.linewise {
 		return nil
@@ -108,16 +117,19 @@ func vimPaste(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPress
 	m.syncLayout()
 	return nil
 }
+
 func vimUndo(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	m.vimHistory(input.count, false)
 	return nil
 }
+
 func vimCommandMenu(m *ChatModel, input vimInput, before vimSnapshot, msg tea.KeyPressMsg) tea.Cmd {
 	m.vimBeginInsert(before)
 	m.TextArea.InsertString("/")
 	m.syncLayout()
 	return nil
 }
+
 func (m *ChatModel) vimRemember(s vimSnapshot) {
 	if s.text == m.TextArea.Value() {
 		return
@@ -159,7 +171,7 @@ func (m *ChatModel) vimDelete(start, end int) tea.Cmd {
 	}
 	text := []rune(m.TextArea.Value())
 	offset := 0
-	for _, line := range strings.Split(string(text), "\n") {
+	for line := range strings.SplitSeq(string(text), "\n") {
 		for _, span := range anyMarker.FindAllStringIndex(line, -1) {
 			a := offset + len([]rune(line[:span[0]]))
 			b := offset + len([]rune(line[:span[1]]))

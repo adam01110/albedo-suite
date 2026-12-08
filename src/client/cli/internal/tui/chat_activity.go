@@ -1,10 +1,11 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"cmp"
 	"encoding/json"
 	"fmt"
+
+	"albedo/cli/internal/daemon"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -19,10 +20,11 @@ func activityLabel(name, title string) string {
 	return ansi.Truncate(label, 160, "…")
 }
 
-func (m ChatModel) activityRows() []PageRow {
+func (m *ChatModel) activityRows() []PageRow {
 	var rows []PageRow
 	live := m.Status.Running && !m.Status.Idle && !m.Stopped && !m.TurnFailed && !m.activityEnded
-	if live {
+	switch {
+	case live:
 		// Reserve history space, and account explicitly for every concurrent call.
 		shown := min(len(m.progressOrder), 3)
 		for i := len(m.progressOrder) - 1; i >= len(m.progressOrder)-shown; i-- {
@@ -39,9 +41,9 @@ func (m ChatModel) activityRows() []PageRow {
 			}
 			rows = append(rows, PageRow{Text: activityLabel(phase, ""), Tone: ToneActive})
 		}
-	} else if m.activityRemainder.Text != "" {
+	case m.activityRemainder.Text != "":
 		rows = append(rows, m.activityRemainder)
-	} else if len(m.progressOrder) > 0 {
+	case len(m.progressOrder) > 0:
 		rows = append(rows, PageRow{Text: fmt.Sprintf("unknown · %d unfinished calls", len(m.progressOrder)), Tone: ToneWarning})
 	}
 	if m.History == nil {
@@ -66,7 +68,7 @@ func (m ChatModel) activityRows() []PageRow {
 // activityCount totals the session's tool calls, so turn boundaries, history
 // eviction, re-entry and the six-row display limit do not change the counter.
 // Without the daemon's count it falls back to the calls in loaded history.
-func (m ChatModel) activityCount() int {
+func (m *ChatModel) activityCount() int {
 	completed := m.activityTools
 	if m.sessionTools != nil {
 		completed = *m.sessionTools
@@ -139,6 +141,11 @@ func (m *ChatModel) observeActivity(evt daemon.StreamEvent) {
 			// A failed ledger read still adds this call to the known total.
 			m.sessionTools = new(*m.sessionTools + 1)
 		}
+	case daemon.EventRetry, daemon.EventText, daemon.EventError, daemon.EventInterrupted, daemon.EventMessage,
+		daemon.EventUser, daemon.EventTurnMembership, daemon.EventTurnCompleted, daemon.EventThinking,
+		daemon.EventNote, daemon.EventCompacted, daemon.EventToolProgress, daemon.EventUsage, daemon.EventKernel,
+		daemon.EventGlances, daemon.EventInvalidate, daemon.EventCommitted, daemon.EventShellCommand,
+		daemon.EventSideQuestion:
 	}
 	if evt.Replayed && evt.Type != daemon.EventReset {
 		return
@@ -166,5 +173,8 @@ func (m *ChatModel) observeActivity(evt daemon.StreamEvent) {
 			}
 			m.activityRemainder = PageRow{Text: fmt.Sprintf("%s · %d unfinished calls", state, n), Tone: ToneWarning}
 		}
+	case daemon.EventMessage, daemon.EventTurnMembership, daemon.EventNote, daemon.EventCompacted,
+		daemon.EventTool, daemon.EventUsage, daemon.EventKernel, daemon.EventGlances, daemon.EventInvalidate,
+		daemon.EventCommitted, daemon.EventShellCommand, daemon.EventSideQuestion:
 	}
 }

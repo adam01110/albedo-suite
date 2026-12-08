@@ -439,8 +439,7 @@ fn trim(providers: Dict(String, Dynamic)) -> String {
     Ok(#(
       entry.0,
       json.object(
-        // The provider's SDK package routes OpenCode Go protocols.
-        list.append(retained(fields, ["api", "env", "npm"]), [
+        list.append(retained(fields, ["api", "env"]), [
           #("models", json.object(models)),
         ]),
       ),
@@ -461,9 +460,8 @@ fn trim_model(model: Dict(String, Dynamic)) -> json.Json {
       }
     })
   json.object(list.append(
-    // A model's own SDK override and price serve protocol routing and
-    // session cost.
-    retained(model, ["id", "name", "provider", "cost", "reasoning_options"]),
+    // A model's price serves session cost.
+    retained(model, ["id", "name", "cost", "reasoning_options"]),
     nested,
   ))
 }

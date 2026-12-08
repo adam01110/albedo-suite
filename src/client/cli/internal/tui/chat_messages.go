@@ -1,8 +1,9 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"time"
+
+	"albedo/cli/internal/daemon"
 )
 
 type ChatBackToSessionsMsg struct{}
@@ -59,8 +60,10 @@ type ChatOpenModelPickerMsg struct{}
 
 type ChatOpenExtensionPickerMsg struct{}
 
-type ChatOpenTreePickerMsg struct{}
-type ChatOpenForkPickerMsg struct{}
+type (
+	ChatOpenTreePickerMsg struct{}
+	ChatOpenForkPickerMsg struct{}
+)
 
 type ChatOpenQuotaMsg struct{}
 

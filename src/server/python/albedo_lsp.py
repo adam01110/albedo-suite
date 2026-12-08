@@ -1,18 +1,19 @@
 """Temporary, explicit local stdio LSP support. Server output is untrusted data."""
 
-from __future__ import annotations
-
 import asyncio
 import atexit
-from collections import OrderedDict
+import contextlib
 import fnmatch
 import hashlib
 import json
 import os
-from pathlib import Path
 import signal
 import stat
-import sys
+from collections import OrderedDict
+from collections.abc import Coroutine
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_RESULT = 1024 * 1024
@@ -21,36 +22,92 @@ MAX_OPERATIONS = 4
 IDLE_SECONDS = 60
 _PROCESSES: set[int] = set()
 
+# Untrusted server JSON, checked where each field is read.
+type Message = dict[str, Any]  # noqa: AL021
+
+
+# A validated server entry, read by key.
+type Config = dict[str, Any]  # noqa: AL021
+
 
 class LspError(RuntimeError):
     pass
 
 
-def _kill(pid):
-    try:
+def _kill(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
 
 
-@atexit.register
-def _shutdown():
+def _shutdown() -> None:
     for pid in tuple(_PROCESSES):
         _kill(pid)
 
 
-def _json(value, limit=MAX_RESULT):
+atexit.register(_shutdown)
+
+
+def _json(value: object, limit: int = MAX_RESULT) -> bytes:
     data = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(data) > limit:
         raise LspError("LSP data exceeds byte limit")
     return data
 
 
-def _string(value):
+def _string(value: object) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 4096 and "\0" not in value
 
 
-def validate(config):
+def _object(value: object, message: str) -> dict[str, Any]:  # noqa: AL021
+    """`value` as a JSON object, or a ValueError naming what it should be."""
+    match value:
+        case dict():
+            return value
+        case _:
+            raise ValueError(message)
+
+
+def _validate_server(raw: object, ids: set[object]) -> Config:
+    item = dict(_object(raw, "LSP server must be an object"))
+    for key in ("id", "bin"):
+        if not _string(item.get(key)):
+            raise ValueError(f"invalid LSP {key}")
+    if item["id"] in ids:
+        raise ValueError("duplicate LSP server id")
+    ids.add(item["id"])
+    for key, default in (("args", []), ("include", ["**/*"]), ("rootMarkers", [])):
+        value = item.setdefault(key, default)
+        if (
+            not isinstance(value, list)
+            or len(value) > 128
+            or not all(_string(v) for v in value)
+        ):
+            raise ValueError(f"invalid LSP {key}")
+    if any(Path(v).is_absolute() or ".." in Path(v).parts for v in item["rootMarkers"]):
+        raise ValueError("rootMarkers must be relative without traversal")
+    if type(item.setdefault("enabled", True)) is not bool:
+        raise ValueError("enabled must be boolean")
+    if not _string(item.setdefault("cwd", "{root}")):
+        raise ValueError("invalid cwd")
+    for key, default, maximum in (
+        ("startupTimeoutMs", 45000, 120000),
+        ("requestTimeoutMs", 30000, 120000),
+        ("diagnosticsWaitMs", 2000, 30000),
+    ):
+        value = item.setdefault(key, default)
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ValueError(f"invalid {key}")
+    for key in ("initializationOptions", "settings", "languageIdByExtension"):
+        _json(_object(item.setdefault(key, {}), f"{key} must be an object"))
+    if not all(
+        _string(k) and k.startswith(".") and _string(v)
+        for k, v in item["languageIdByExtension"].items()
+    ):
+        raise ValueError("invalid languageIdByExtension")
+    return item
+
+
+def validate(config: object) -> list[Config]:
     if (
         not isinstance(config, dict)
         or type(config.get("version", 1)) is not int
@@ -65,58 +122,22 @@ def validate(config):
         servers = json.loads(_json(servers))
     except (TypeError, ValueError, LspError) as error:
         raise ValueError("invalid or oversized LSP configuration") from error
-    result = []
-    ids = set()
-    for raw in servers:
-        if not isinstance(raw, dict):
-            raise ValueError("LSP server must be an object")
-        item = dict(raw)
-        for key in ("id", "bin"):
-            if not _string(item.get(key)):
-                raise ValueError(f"invalid LSP {key}")
-        if item["id"] in ids:
-            raise ValueError("duplicate LSP server id")
-        ids.add(item["id"])
-        for key, default in (("args", []), ("include", ["**/*"]), ("rootMarkers", [])):
-            value = item.setdefault(key, default)
-            if (
-                not isinstance(value, list)
-                or len(value) > 128
-                or not all(_string(v) for v in value)
-            ):
-                raise ValueError(f"invalid LSP {key}")
-        if any(
-            Path(v).is_absolute() or ".." in Path(v).parts for v in item["rootMarkers"]
-        ):
-            raise ValueError("rootMarkers must be relative without traversal")
-        if type(item.setdefault("enabled", True)) is not bool:
-            raise ValueError("enabled must be boolean")
-        if not _string(item.setdefault("cwd", "{root}")):
-            raise ValueError("invalid cwd")
-        for key, default, maximum in (
-            ("startupTimeoutMs", 45000, 120000),
-            ("requestTimeoutMs", 30000, 120000),
-            ("diagnosticsWaitMs", 2000, 30000),
-        ):
-            value = item.setdefault(key, default)
-            if type(value) is not int or not 1 <= value <= maximum:
-                raise ValueError(f"invalid {key}")
-        for key in ("initializationOptions", "settings", "languageIdByExtension"):
-            value = item.setdefault(key, {})
-            if not isinstance(value, dict):
-                raise ValueError(f"{key} must be an object")
-            _json(value)
-        if not all(
-            _string(k) and k.startswith(".") and _string(v)
-            for k, v in item["languageIdByExtension"].items()
-        ):
-            raise ValueError("invalid languageIdByExtension")
-        result.append(item)
+    ids: set[object] = set()
+    result = [_validate_server(raw, ids) for raw in servers]
     _json(result)
     return result
 
 
-async def _finish_cleanup(operation):
+def _includes(config: Config, relative: str) -> bool:
+    """Whether a server's include globs name a workspace-relative path."""
+    return any(
+        fnmatch.fnmatchcase(relative, pattern)
+        or (pattern.startswith("**/") and fnmatch.fnmatchcase(relative, pattern[3:]))
+        for pattern in config["include"]
+    )
+
+
+async def _finish_cleanup[T](operation: Coroutine[object, object, T]) -> T:
     task = asyncio.create_task(operation)
     try:
         return await asyncio.shield(task)
@@ -133,22 +154,23 @@ async def _finish_cleanup(operation):
 
 
 class _Client:
-    def __init__(self, config, root, cwd):
+    def __init__(self, config: Config, root: Path, cwd: Path) -> None:
         self.config, self.root, self.cwd = config, root, cwd
         self.lock = asyncio.Lock()
-        self.proc = None
-        self.reader = self.stderr_task = None
-        self.pending = {}
+        self.proc: asyncio.subprocess.Process | None = None
+        self.reader: asyncio.Task[None] | None = None
+        self.stderr_task: asyncio.Task[None] | None = None
+        self.pending: dict[int, asyncio.Future[object]] = {}
         self.next_id = 0
         self.doc_version = 0
-        self.docs = OrderedDict()
-        self.diagnostics = {}
+        self.docs: OrderedDict[str, tuple[int, bytes]] = OrderedDict()
+        self.diagnostics: dict[str, tuple[int, list[object]]] = {}
         self.changed = asyncio.Event()
-        self.failure = None
-        self.capabilities = {}
+        self.failure: str | None = None
+        self.capabilities: dict[str, object] = {}
         self.stderr = bytearray()
 
-    async def send(self, value):
+    async def send(self, value: Message) -> None:
         if self.failure:
             raise LspError(self.failure)
         data = _json({"jsonrpc": "2.0", **value}, MAX_BYTES)
@@ -159,13 +181,15 @@ class _Client:
         async with asyncio.timeout(REQUEST_SECONDS):
             await stdin.drain()
 
-    async def request(self, method, params, timeout=REQUEST_SECONDS):
+    async def request(
+        self, method: str, params: object, seconds: float = REQUEST_SECONDS
+    ) -> object:
         self.next_id += 1
         ident = self.next_id
         future = asyncio.get_running_loop().create_future()
         self.pending[ident] = future
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(seconds):
                 await self.send({"id": ident, "method": method, "params": params})
                 return await future
         except TimeoutError as error:
@@ -173,7 +197,7 @@ class _Client:
         finally:
             self.pending.pop(ident, None)
 
-    async def start(self):
+    async def start(self) -> None:
         self.proc = await asyncio.create_subprocess_exec(
             self.config["bin"],
             *self.config["args"],
@@ -219,86 +243,95 @@ class _Client:
             }
         )
 
-    async def drain_stderr(self):
+    async def drain_stderr(self) -> None:
         assert self.proc is not None and self.proc.stderr is not None
         while data := await self.proc.stderr.read(4096):
             self.stderr.extend(data)
             del self.stderr[:-16384]
 
-    async def read(self):
+    async def frame(self) -> Message:
+        """One framed JSON-RPC message from the server."""
         assert self.proc is not None and self.proc.stdout is not None
+        length = None
+        total = 0
+        while True:
+            line = await self.proc.stdout.readline()
+            total += len(line)
+            if not line:
+                raise LspError("LSP stdout closed (EOF)")
+            if total > 16384:
+                raise LspError("LSP header exceeds 16 KiB")
+            if line == b"\r\n":
+                break
+            key, sep, value = line.partition(b":")
+            if not sep:
+                raise LspError("malformed LSP header")
+            if key.lower() == b"content-length":
+                if length is not None:
+                    raise LspError("duplicate Content-Length")
+                length = int(value.strip())
+        if length is None or not 0 < length <= MAX_BYTES:
+            raise LspError("invalid LSP frame size")
+        message = json.loads(await self.proc.stdout.readexactly(length))
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+            raise LspError("invalid LSP message")
+        return message
+
+    def publish(self, params: Message) -> None:
+        """Keep a diagnostics publication for the open document version it names."""
+        uri = params.get("uri")
+        doc = self.docs.get(uri) if isinstance(uri, str) else None
+        version = params.get("version")
+        if not doc or (
+            version is not None and (type(version) is not int or version != doc[0])
+        ):
+            return
+        diagnostics = params.get("diagnostics")
+        if not isinstance(diagnostics, list):
+            raise LspError("invalid diagnostics")
+        _json(diagnostics)
+        # Bound aggregate retained diagnostics across open documents.
+        projected = sum(
+            len(_json(item[1])) for key, item in self.diagnostics.items() if key != uri
+        ) + len(_json(diagnostics))
+        if projected > 4 * MAX_RESULT:
+            raise LspError("retained diagnostics exceed 4 MiB")
+        self.diagnostics[str(uri)] = (doc[0], diagnostics)
+        self.changed.set()
+
+    def respond(self, message: Message) -> None:
+        """Settle the pending request a response answers."""
+        ident = message.get("id")
+        future = self.pending.get(ident) if type(ident) is int else None
+        if future is None or future.done():
+            return
+        if "error" in message:
+            future.set_exception(
+                LspError("LSP server error: " + _json(message["error"]).decode()[:2000])
+            )
+        elif "result" in message:
+            _json(message["result"])
+            future.set_result(message["result"])
+        else:
+            raise LspError("response missing result/error")
+
+    async def dispatch(self, message: Message) -> None:
+        if "method" not in message:
+            self.respond(message)
+        elif "id" in message:
+            await self.server_request(message)
+        elif message["method"] == "textDocument/publishDiagnostics":
+            self.publish(message.get("params", {}))
+
+    async def read(self) -> None:
+        assert self.proc is not None
         try:
             while True:
-                length = None
-                total = 0
-                while True:
-                    line = await self.proc.stdout.readline()
-                    total += len(line)
-                    if not line:
-                        raise LspError("LSP stdout closed (EOF)")
-                    if total > 16384:
-                        raise LspError("LSP header exceeds 16 KiB")
-                    if line == b"\r\n":
-                        break
-                    key, sep, value = line.partition(b":")
-                    if not sep:
-                        raise LspError("malformed LSP header")
-                    if key.lower() == b"content-length":
-                        if length is not None:
-                            raise LspError("duplicate Content-Length")
-                        length = int(value.strip())
-                if length is None or not 0 < length <= MAX_BYTES:
-                    raise LspError("invalid LSP frame size")
-                message = json.loads(await self.proc.stdout.readexactly(length))
-                if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-                    raise LspError("invalid LSP message")
-                if "method" in message:
-                    if "id" in message:
-                        await self.server_request(message)
-                    elif message["method"] == "textDocument/publishDiagnostics":
-                        params = message.get("params", {})
-                        uri = params.get("uri")
-                        doc = self.docs.get(uri)
-                        version = params.get("version")
-                        if doc and (
-                            version is None
-                            or type(version) is int
-                            and version == doc[0]
-                        ):
-                            diagnostics = params.get("diagnostics")
-                            if not isinstance(diagnostics, list):
-                                raise LspError("invalid diagnostics")
-                            _json(diagnostics)
-                            # Bound aggregate retained diagnostics across open documents.
-                            projected = sum(
-                                len(_json(item[1]))
-                                for key, item in self.diagnostics.items()
-                                if key != uri
-                            ) + len(_json(diagnostics))
-                            if projected > 4 * MAX_RESULT:
-                                raise LspError("retained diagnostics exceed 4 MiB")
-                            self.diagnostics[uri] = (doc[0], diagnostics)
-                            self.changed.set()
-                else:
-                    ident = message.get("id")
-                    if type(ident) is int and ident in self.pending:
-                        future = self.pending[ident]
-                        if not future.done():
-                            if "error" in message:
-                                future.set_exception(
-                                    LspError(
-                                        "LSP server error: "
-                                        + _json(message["error"]).decode()[:2000]
-                                    )
-                                )
-                            elif "result" in message:
-                                _json(message["result"])
-                                future.set_result(message["result"])
-                            else:
-                                raise LspError("response missing result/error")
+                await self.dispatch(await self.frame())
         except asyncio.CancelledError:
             raise
-        except Exception as error:
+        # Every transport failure is terminal.
+        except Exception as error:  # noqa: BLE001
             if self.failure is None:
                 self.failure = f"LSP transport failed: {error}"
             for future in self.pending.values():
@@ -307,10 +340,10 @@ class _Client:
             self.changed.set()
             _kill(self.proc.pid)
 
-    async def server_request(self, message):
+    async def server_request(self, message: Message) -> None:
         method = message["method"]
         params = message.get("params", {})
-        reply = {"id": message["id"]}
+        reply: Message = {"id": message["id"]}
         if method == "workspace/configuration":
             items = params.get("items", [])
             if not isinstance(items, list) or len(items) > 128:
@@ -337,7 +370,7 @@ class _Client:
             reply["error"] = {"code": -32601, "message": "unsupported client method"}
         await self.send(reply)
 
-    async def sync(self, path, text):
+    async def sync(self, path: Path, text: str) -> int:
         uri = path.as_uri()
         previous = self.docs.get(uri)
         digest = hashlib.sha256(text.encode("utf-8")).digest()
@@ -382,10 +415,10 @@ class _Client:
         await self.send({"method": method, "params": params})
         return version
 
-    async def stop(self):
+    async def stop(self) -> None:
         await _finish_cleanup(self._stop())
 
-    async def _stop(self):
+    async def _stop(self) -> None:
         if not self.proc:
             return
         for future in self.pending.values():
@@ -407,6 +440,22 @@ class _Client:
             self.diagnostics.clear()
 
 
+type Paths = str | os.PathLike[str]
+
+
+@dataclass
+class _Batch:
+    """What one finish() checked."""
+
+    feedback: str = ""
+    checked: list[str] = field(default_factory=list)
+    unmatched: list[str] = field(default_factory=list)
+    versions: dict[Path, int] = field(default_factory=dict)
+
+
+type Report = dict[str, object]
+
+
 class Lsp:
     """One session. Explicit operations start servers; close permits a fresh start.
 
@@ -414,25 +463,25 @@ class Lsp:
     No remote operations, automatic diagnostics, or edits are provided.
     """
 
-    def __init__(self, config, cwd=None):
+    def __init__(self, config: object, cwd: str | None = None) -> None:
         self.config = validate(config)
-        self.cwd = Path(cwd or os.getcwd()).resolve()
-        self.clients = {}
+        self.cwd = (Path(cwd) if cwd else Path.cwd()).resolve()
+        self.clients: dict[str, _Client] = {}
         self.guard = asyncio.Lock()
         self.active_operations = 0
-        self.pending = {}
+        self.pending: dict[Path, int] = {}
         self.edit_version = 0
         self.overflow = False
         self.finish_lock = asyncio.Lock()
-        self.idle_timer = None
-        self.idle_tasks = set()
+        self.idle_timer: asyncio.TimerHandle | None = None
+        self.idle_tasks: set[asyncio.Task[None]] = set()
 
-    def cancel_idle(self):
+    def cancel_idle(self) -> None:
         if self.idle_timer is not None:
             self.idle_timer.cancel()
             self.idle_timer = None
 
-    def arm_idle(self):
+    def arm_idle(self) -> None:
         self.cancel_idle()
         if not self.active_operations and any(
             not client.failure for client in self.clients.values()
@@ -441,22 +490,23 @@ class Lsp:
                 IDLE_SECONDS, self.expire_idle
             )
 
-    def expire_idle(self):
+    def expire_idle(self) -> None:
         self.idle_timer = None
         task = asyncio.create_task(self._close(None, idle=True))
         self.idle_tasks.add(task)
         task.add_done_callback(self.idle_done)
 
-    def idle_done(self, task):
+    def idle_done(self, task: asyncio.Task[None]) -> None:
         self.idle_tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:
             asyncio.get_running_loop().call_exception_handler(
                 {"message": "LSP idle shutdown failed", "exception": task.exception()}
             )
 
-    def record(self, path):
+    def record(self, path: Paths) -> None:
         """Queue an edit without reading text or starting servers."""
-        path = Path(os.path.abspath(Path(path).expanduser()))
+        # Lexically absolute, so a symlink inside the workspace still counts.
+        path = Path(os.path.normpath(Path.cwd() / Path(path).expanduser()))
         if not path.is_relative_to(self.cwd):
             return
         resolved = path.resolve()
@@ -469,103 +519,86 @@ class Lsp:
         self.edit_version += 1
         self.pending[path] = self.edit_version
 
-    async def finish(self, paths=None, *, details=False):
+    def _servers_for(self, path: Path) -> list[Config]:
+        relative = path.relative_to(self.cwd).as_posix()
+        return [c for c in self.config if c["enabled"] and _includes(c, relative)]
+
+    async def _check(
+        self, path: Path, edit: int, servers: list[Config], room: int
+    ) -> str:
+        """Diagnostics of every matching server for one pending snapshot, at
+        most `room` characters of them."""
+        before = self.snapshot(path, "diagnostics", None, None)[0]
+        reports = ""
+        for config in servers:
+            report = await self.diagnostics(path, server=config["id"])
+            if report["diagnostics"] and len(reports) < room:
+                text = json.dumps(report, ensure_ascii=True)
+                reports += text[: room - len(reports)] + "\n"
+        if (
+            self.pending.get(path) != edit
+            or self.snapshot(path, "diagnostics", None, None)[0] != before
+        ):
+            raise LspError(f"LSP file changed during check: {path}")
+        return reports
+
+    async def _finish(self, paths: set[Path] | None, batch: _Batch) -> None:
+        if self.overflow:
+            raise LspError("LSP tracking exceeds 1024 files")
+        for path, edit in list(self.pending.items()):
+            if paths is not None and path not in paths:
+                continue
+            servers = self._servers_for(path)
+            if servers:
+                room = 16384 - len(batch.feedback)
+                reports = await self._check(path, edit, servers, room)
+                batch.feedback = (batch.feedback + reports)[:16384]
+            (batch.checked if servers else batch.unmatched).append(str(path))
+            batch.versions[path] = edit
+            del self.pending[path]
+
+    async def finish(
+        self, paths: set[Path] | None = None, *, details: bool = False
+    ) -> Report:
         """Report diagnostics once per edited snapshot, retaining failed checks."""
-        result = {"ok": True, "error": "", "feedback": ""}
-        feedback = ""
-        checked = []
-        unmatched = []
-        versions = {}
+        result: Report = {"ok": True, "error": "", "feedback": ""}
+        batch = _Batch()
         async with self.finish_lock:
             try:
                 async with asyncio.timeout(45):
-                    if self.overflow:
-                        raise LspError("LSP tracking exceeds 1024 files")
-                    for path, edit in list(self.pending.items()):
-                        if paths is not None and path not in paths:
-                            continue
-                        relative = path.relative_to(self.cwd).as_posix()
-                        servers = [
-                            c
-                            for c in self.config
-                            if c["enabled"]
-                            and any(
-                                fnmatch.fnmatchcase(relative, pattern)
-                                or pattern.startswith("**/")
-                                and fnmatch.fnmatchcase(relative, pattern[3:])
-                                for pattern in c["include"]
-                            )
-                        ]
-                        if servers:
-                            before = self.snapshot(path, "diagnostics", None, None)[0]
-                            reports = ""
-                            for config in servers:
-                                report = await self.diagnostics(
-                                    path, server=config["id"]
-                                )
-                                if report["diagnostics"]:
-                                    if len(feedback) + len(reports) < 16384:
-                                        reports += (
-                                            json.dumps(report, ensure_ascii=True)[
-                                                : 16384 - len(feedback) - len(reports)
-                                            ]
-                                            + "\n"
-                                        )
-                            if (
-                                self.pending.get(path) != edit
-                                or self.snapshot(path, "diagnostics", None, None)[0]
-                                != before
-                            ):
-                                raise LspError(f"LSP file changed during check: {path}")
-                            feedback = (feedback + reports)[:16384]
-                        (checked if servers else unmatched).append(str(path))
-                        versions[path] = edit
-                        del self.pending[path]
+                    await self._finish(paths, batch)
             except (OSError, ValueError, LspError, TimeoutError) as error:
                 result["ok"] = False
                 result["error"] = (str(error) or "LSP check timed out")[:16384]
+        feedback = batch.feedback
         if feedback:
             result["feedback"] = feedback + (
                 " [truncated]" if len(feedback) == 16384 else ""
             )
         if details:
-            result["checked"] = checked
-            result["unmatched"] = unmatched
-            result["_versions"] = versions
+            result["checked"] = batch.checked
+            result["unmatched"] = batch.unmatched
+            result["_versions"] = batch.versions
         return result
 
-    def servers(self):
+    def servers(self) -> list[dict[str, object]]:
+        def state(ident: object) -> str:
+            client = self.clients.get(ident) if isinstance(ident, str) else None
+            if client is None:
+                return "unloaded"
+            return "failed" if client.failure else "loaded"
+
         return [
-            {
-                "id": c["id"],
-                "enabled": c["enabled"],
-                "state": (
-                    "failed"
-                    if c["id"] in self.clients and self.clients[c["id"]].failure
-                    else "loaded"
-                    if c["id"] in self.clients
-                    else "unloaded"
-                ),
-            }
+            {"id": c["id"], "enabled": c["enabled"], "state": state(c["id"])}
             for c in self.config
         ]
 
-    def select(self, path, server):
+    def select(self, path: Paths, server: str | None) -> tuple[Path, Config]:
         path = (self.cwd / path).resolve(strict=True)
         if not path.is_relative_to(self.cwd) or not path.is_file():
             raise LspError("LSP path must be a regular file inside the workspace")
-        relative = path.relative_to(self.cwd).as_posix()
         matches = [
-            c
-            for c in self.config
-            if c["enabled"]
-            and (server is None or c["id"] == server)
-            and any(
-                fnmatch.fnmatchcase(relative, pattern)
-                or pattern.startswith("**/")
-                and fnmatch.fnmatchcase(relative, pattern[3:])
-                for pattern in c["include"]
-            )
+            c for c in self._servers_for(path) if server is None or c["id"] == server
         ]
         if len(matches) != 1:
             raise LspError(
@@ -575,7 +608,7 @@ class Lsp:
             )
         return path, matches[0]
 
-    async def client(self, config, path):
+    async def client(self, config: Config, path: Path) -> _Client:
         async with self.guard:
             ident = config["id"]
             root = self.cwd
@@ -589,7 +622,8 @@ class Lsp:
                     break
             if ident in self.clients and self.clients[ident].root != root:
                 raise LspError(
-                    "server is attached to a different project root; close(server) first"
+                    "server is attached to a different project root; "
+                    "close(server) first"
                 )
             if ident not in self.clients:
                 if len(self.clients) >= 8:
@@ -603,7 +637,9 @@ class Lsp:
                 self.clients[ident] = _Client(config, root, cwd)
             return self.clients[ident]
 
-    def snapshot(self, path, method, line, character):
+    def snapshot(
+        self, path: Path, method: str, line: object, character: object
+    ) -> tuple[str, dict[str, int] | None]:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as handle:
             opened = Path(f"/proc/self/fd/{handle.fileno()}").resolve(strict=True)
@@ -615,47 +651,49 @@ class Lsp:
         if len(data) > MAX_BYTES:
             raise LspError("LSP file exceeds 8 MiB")
         text = data.decode("utf-8")
-        position = None
-        if method in ("hover", "definition", "references"):
-            if type(line) is not int or type(character) is not int:
-                raise ValueError("line and character must be UTF-16 integers")
-        if line is not None or character is not None:
-            lines = text.split("\n")
-            if (
-                type(line) is not int
-                or type(character) is not int
-                or not 0 <= line < len(lines)
-                or character < 0
-            ):
-                raise ValueError("invalid zero-based UTF-16 position")
-            units = 0
-            for ch in lines[line].rstrip("\r"):
-                units += 2 if ord(ch) > 0xFFFF else 1
-                if units >= character:
-                    break
-            if character != 0 and character != units:
-                raise ValueError(
-                    "UTF-16 position outside line or splitting surrogate pair"
-                )
-            position = {"line": line, "character": character}
-        return text, position
+        positioned = method in ("hover", "definition", "references")
+        if positioned and (type(line) is not int or type(character) is not int):
+            raise ValueError("line and character must be UTF-16 integers")
+        if line is None and character is None:
+            return text, None
+        lines = text.split("\n")
+        if (
+            type(line) is not int
+            or type(character) is not int
+            or not 0 <= line < len(lines)
+            or character < 0
+        ):
+            raise ValueError("invalid zero-based UTF-16 position")
+        units = 0
+        for ch in lines[line].rstrip("\r"):
+            units += 2 if ord(ch) > 0xFFFF else 1
+            if units >= character:
+                break
+        if character not in {0, units}:
+            raise ValueError("UTF-16 position outside line or splitting surrogate pair")
+        return text, {"line": line, "character": character}
 
     async def operation(
         self,
-        path,
-        method,
-        server=None,
-        line=None,
-        character=None,
-        include_declaration=True,
-    ):
+        path: Paths,
+        method: str,
+        *,
+        server: str | None = None,
+        line: int | None = None,
+        character: int | None = None,
+        include_declaration: object = True,
+    ) -> Report:
         if self.active_operations >= MAX_OPERATIONS:
             raise LspError("LSP operation limit (4); await pending calls first")
         self.cancel_idle()
         self.active_operations += 1
         try:
             return await self._operation(
-                path, method, server, line, character, include_declaration
+                path,
+                method,
+                server=server,
+                position=(line, character),
+                include_declaration=include_declaration,
             )
         finally:
             self.active_operations -= 1
@@ -663,113 +701,158 @@ class Lsp:
 
     async def _operation(
         self,
-        path,
-        method,
-        server=None,
-        line=None,
-        character=None,
-        include_declaration=True,
-    ):
+        path: Paths,
+        method: str,
+        *,
+        server: str | None,
+        position: tuple[int | None, int | None],
+        include_declaration: object,
+    ) -> Report:
         # Reject caller arguments before startup, which is terminal on failure.
         if method == "references" and type(include_declaration) is not bool:
             raise ValueError("include_declaration must be boolean")
-        path, config = self.select(path, server)
+        target, config = self.select(path, server)
         # Validate before startup without retaining file text in the wait queue.
-        self.snapshot(path, method, line, character)
-        client = await self.client(config, path)
+        self.snapshot(target, method, *position)
+        client = await self.client(config, target)
         async with client.lock:
             if client.failure:
                 raise LspError(
-                    f"LSP server {config['id']!r} for {path}: {client.failure}; "
+                    f"LSP server {config['id']!r} for {target}: {client.failure}; "
                     f"close explicitly with await lsp.close({config['id']!r}) "
                     "before restarting"
                 )
             try:
-                if client.proc is None:
-                    await client.start()
-                capability = {
-                    "hover": "hoverProvider",
-                    "definition": "definitionProvider",
-                    "references": "referencesProvider",
-                    "documentSymbol": "documentSymbolProvider",
-                }.get(method)
-                if capability and client.capabilities.get(capability) in (None, False):
-                    raise LspError(f"server does not support {method}")
-                text, position = self.snapshot(path, method, line, character)
-                version = await client.sync(path, text)
-                if method == "diagnostics":
-
-                    async def wait():
-                        while True:
-                            if client.failure:
-                                raise LspError(client.failure)
-                            found = client.diagnostics.get(path.as_uri())
-                            if found and found[0] == version:
-                                return found[1]
-                            client.changed.clear()
-                            await client.changed.wait()
-
-                    try:
-                        result = await asyncio.wait_for(
-                            wait(), config["diagnosticsWaitMs"] / 1000
-                        )
-                    except TimeoutError as error:
-                        raise LspError(
-                            "no fresh diagnostics publication before timeout"
-                        ) from error
-                else:
-                    params = {"textDocument": {"uri": path.as_uri()}}
-                    if position is not None:
-                        params["position"] = position
-                    if method == "references":
-                        params["context"] = {"includeDeclaration": include_declaration}
-                    result = await client.request(
-                        "textDocument/" + method,
-                        params,
-                        config["requestTimeoutMs"] / 1000,
-                    )
-                return {
-                    "server": config["id"],
-                    "path": str(path),
-                    "version": version,
-                    "diagnostics" if method == "diagnostics" else "result": result,
-                }
+                return await self._served(
+                    client,
+                    config,
+                    target,
+                    method,
+                    position=position,
+                    include_declaration=include_declaration,
+                )
             except BaseException as error:
-                # Failure is terminal: there is no implicit reconnect or replay.
-                if client.failure is None:
-                    client.failure = f"{type(error).__name__}: {error}"
-                await client.stop()
-                if isinstance(error, Exception):
-                    stderr = client.stderr.decode("utf-8", errors="replace")[-4096:]
-                    detail = f"\nServer stderr (untrusted): {stderr}" if stderr else ""
-                    raise LspError(
-                        f"LSP server {config['id']!r} for {path}: "
-                        f"{client.failure}{detail}; "
-                        f"close explicitly with await lsp.close({config['id']!r}) "
-                        "before restarting"
-                    ) from error
+                await self._fail(client, config, target, error)
                 raise
 
-    async def diagnostics(self, path, server=None):
-        return await self.operation(path, "diagnostics", server)
+    async def _served(
+        self,
+        client: _Client,
+        config: Config,
+        path: Path,
+        method: str,
+        *,
+        position: tuple[int | None, int | None],
+        include_declaration: object,
+    ) -> Report:
+        if client.proc is None:
+            await client.start()
+        capability = {
+            "hover": "hoverProvider",
+            "definition": "definitionProvider",
+            "references": "referencesProvider",
+            "documentSymbol": "documentSymbolProvider",
+        }.get(method)
+        if capability and client.capabilities.get(capability) in (None, False):
+            raise LspError(f"server does not support {method}")
+        text, place = self.snapshot(path, method, *position)
+        version = await client.sync(path, text)
+        if method == "diagnostics":
+            result = await self._published(client, config, path, version)
+        else:
+            params: dict[str, object] = {"textDocument": {"uri": path.as_uri()}}
+            if place is not None:
+                params["position"] = place
+            if method == "references":
+                params["context"] = {"includeDeclaration": include_declaration}
+            result = await client.request(
+                "textDocument/" + method, params, config["requestTimeoutMs"] / 1000
+            )
+        return {
+            "server": config["id"],
+            "path": str(path),
+            "version": version,
+            "diagnostics" if method == "diagnostics" else "result": result,
+        }
 
-    async def hover(self, path, line, character, server=None):
-        return await self.operation(path, "hover", server, line, character)
+    @staticmethod
+    async def _published(
+        client: _Client, config: Config, path: Path, version: int
+    ) -> list[object]:
+        """The diagnostics the server publishes for this document version."""
 
-    async def definition(self, path, line, character, server=None):
-        return await self.operation(path, "definition", server, line, character)
+        async def wait() -> list[object]:
+            while True:
+                if client.failure:
+                    raise LspError(client.failure)
+                found = client.diagnostics.get(path.as_uri())
+                if found and found[0] == version:
+                    return found[1]
+                client.changed.clear()
+                await client.changed.wait()
 
-    async def references(
-        self, path, line, character, server=None, include_declaration=True
-    ):
+        try:
+            return await asyncio.wait_for(wait(), config["diagnosticsWaitMs"] / 1000)
+        except TimeoutError as error:
+            raise LspError("no fresh diagnostics publication before timeout") from error
+
+    @staticmethod
+    async def _fail(
+        client: _Client, config: Config, path: Path, error: BaseException
+    ) -> None:
+        """Failure is terminal: there is no implicit reconnect or replay."""
+        if client.failure is None:
+            client.failure = f"{type(error).__name__}: {error}"
+        await client.stop()
+        if isinstance(error, Exception):
+            stderr = client.stderr.decode("utf-8", errors="replace")[-4096:]
+            detail = f"\nServer stderr (untrusted): {stderr}" if stderr else ""
+            raise LspError(
+                f"LSP server {config['id']!r} for {path}: "
+                f"{client.failure}{detail}; "
+                f"close explicitly with await lsp.close({config['id']!r}) "
+                "before restarting"
+            ) from error
+
+    async def diagnostics(self, path: Paths, server: str | None = None) -> Report:
+        return await self.operation(path, "diagnostics", server=server)
+
+    async def hover(
+        self, path: Paths, line: int, character: int, server: str | None = None
+    ) -> Report:
         return await self.operation(
-            path, "references", server, line, character, include_declaration
+            path, "hover", server=server, line=line, character=character
         )
 
-    async def symbols(self, path, server=None):
-        return await self.operation(path, "documentSymbol", server)
+    async def definition(
+        self, path: Paths, line: int, character: int, server: str | None = None
+    ) -> Report:
+        return await self.operation(
+            path, "definition", server=server, line=line, character=character
+        )
 
-    async def close(self, server=None):
+    async def references(
+        self,
+        path: Paths,
+        line: int,
+        character: int,
+        server: str | None = None,
+        *,
+        include_declaration: bool = True,
+    ) -> Report:
+        return await self.operation(
+            path,
+            "references",
+            server=server,
+            line=line,
+            character=character,
+            include_declaration=include_declaration,
+        )
+
+    async def symbols(self, path: Paths, server: str | None = None) -> Report:
+        return await self.operation(path, "documentSymbol", server=server)
+
+    async def close(self, server: str | None = None) -> None:
         self.cancel_idle()
         try:
             await _finish_cleanup(self._close(server))
@@ -779,28 +862,33 @@ class Lsp:
             # A rejected close must not disarm shutdown for the clients it kept.
             self.arm_idle()
 
-    async def _close(self, server, *, idle=False):
+    @staticmethod
+    async def _goodbye(client: _Client) -> None:
+        """Bounded graceful shutdown for an idle healthy client."""
+        if not client.proc or client.lock.locked() or client.failure:
+            return
+        async with client.lock:
+            # A server that cannot shut down gracefully is killed next anyway.
+            with contextlib.suppress(OSError, LspError, TimeoutError):
+                async with asyncio.timeout(2):
+                    await client.request("shutdown", None, seconds=1)
+                    await client.send({"method": "exit"})
+
+    async def _close(self, server: str | None, *, idle: bool = False) -> None:
         async with self.guard:
             if idle and (self.active_operations or self.idle_timer is not None):
                 return
             if server is not None and not any(c["id"] == server for c in self.config):
                 raise LspError("unknown LSP server")
             for ident in list(self.clients):
-                if server is None or ident == server:
-                    client = self.clients[ident]
-                    if idle and client.failure:
-                        continue
-                    # An idle healthy client receives bounded graceful shutdown.
-                    if client.proc and not client.lock.locked() and not client.failure:
-                        async with client.lock:
-                            try:
-                                async with asyncio.timeout(2):
-                                    await client.request("shutdown", None, timeout=1)
-                                    await client.send({"method": "exit"})
-                            except Exception:
-                                pass
-                    # Abort in-flight work before waiting for its operation lock.
-                    client.failure = "LSP server explicitly closed"
-                    await client.stop()
-                    async with client.lock:
-                        self.clients.pop(ident, None)
+                client = self.clients[ident]
+                if (server is not None and ident != server) or (
+                    idle and client.failure
+                ):
+                    continue
+                await self._goodbye(client)
+                # Abort in-flight work before waiting for its operation lock.
+                client.failure = "LSP server explicitly closed"
+                await client.stop()
+                async with client.lock:
+                    self.clients.pop(ident, None)

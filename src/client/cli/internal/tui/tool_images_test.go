@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"bytes"
 	"encoding/binary"
 	"fmt"
@@ -13,8 +12,11 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -77,8 +79,10 @@ func TestToolImagesEncodeSafeDistinctPlaceholdersAndTmux(t *testing.T) {
 func TestToolImagesInlineFoldWidthAndCopy(t *testing.T) {
 	mockToolGraphics(t, true)
 	preview, _ := prepareToolPreview(toolPreviewPNG(t), graphics{supported: true}, 72)
-	entry := HistoryEntry{Kind: EntryTool, ID: "42", ToolName: "python", Timestamp: 42, ToolResult: "attached image",
-		Images: []daemon.ImageMetadata{{Reference: "/sessions/s/history/42/image-0", Width: 120, Height: 80, MimeType: daemon.ImagePNG}}}
+	entry := HistoryEntry{
+		Kind: EntryTool, ID: "42", ToolName: "python", Timestamp: 42, ToolResult: "attached image",
+		Images: []daemon.ImageMetadata{{Reference: "/sessions/s/history/42/image-0", Width: 120, Height: 80, MimeType: daemon.ImagePNG}},
+	}
 	for _, flags := range []DisplayFlags{{}, {Tools: true}} {
 		m := newTestChatModel(t, &daemon.Session{ID: "s"})
 		m.SetSize(90, 40)
@@ -153,12 +157,12 @@ func TestToolImagesFetchSeriallyCacheBoundReplayAndStaleResults(t *testing.T) {
 	m := NewChatModel(&daemon.Session{ID: "s"}, client)
 	t.Cleanup(m.Close)
 	m.SetSize(90, 40)
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		kind := EntryTool
 		if i%2 == 0 {
 			kind = EntryUser
 		}
-		m.appendSettledEntry(HistoryEntry{Kind: kind, ID: fmt.Sprint(i), Timestamp: int64(i + 1), ToolName: "python", Images: []daemon.ImageMetadata{{Reference: fmt.Sprintf("/sessions/s/history/%d/image-0", i), Bytes: len(data), Width: 120, Height: 80, MimeType: daemon.ImagePNG}}})
+		m.appendSettledEntry(HistoryEntry{Kind: kind, ID: strconv.Itoa(i), Timestamp: int64(i + 1), ToolName: "python", Images: []daemon.ImageMetadata{{Reference: fmt.Sprintf("/sessions/s/history/%d/image-0", i), Bytes: len(data), Width: 120, Height: 80, MimeType: daemon.ImagePNG}}})
 	}
 	queue := []tea.Cmd{m.loadToolImage()}
 	steps := 0
@@ -184,7 +188,7 @@ func TestToolImagesFetchSeriallyCacheBoundReplayAndStaleResults(t *testing.T) {
 		}
 		commands := reflect.ValueOf(msg)
 		if commands.Kind() == reflect.Slice {
-			for i := 0; i < commands.Len(); i++ {
+			for i := range commands.Len() {
 				queue = append(queue, commands.Index(i).Interface().(tea.Cmd))
 			}
 		}
@@ -258,7 +262,7 @@ func TestToolImagesCloseFreesPlacementsBeforeQuit(t *testing.T) {
 	walk = func(msg tea.Msg) {
 		commands := reflect.ValueOf(msg)
 		if commands.Kind() == reflect.Slice {
-			for i := 0; i < commands.Len(); i++ {
+			for i := range commands.Len() {
 				walk(commands.Index(i).Interface().(tea.Cmd)())
 			}
 		}
@@ -281,8 +285,10 @@ func TestToolImagesSentUserAttachmentsKeepLiveReplayAndFoldPreview(t *testing.T)
 	m.SetSize(90, 40)
 	ref := "/sessions/s/history/42/image-0"
 	preview, _ := prepareToolPreview(toolPreviewPNG(t), graphics{supported: true}, 72)
-	event := daemon.StreamEvent{Type: daemon.EventUser, EntryID: "42", Source: "chat", Text: "Inspect this [Image #1]",
-		Images: []daemon.ImageMetadata{{Reference: ref, Width: 120, Height: 80, MimeType: daemon.ImagePNG}}}
+	event := daemon.StreamEvent{
+		Type: daemon.EventUser, EntryID: "42", Source: "chat", Text: "Inspect this [Image #1]",
+		Images: []daemon.ImageMetadata{{Reference: ref, Width: 120, Height: 80, MimeType: daemon.ImagePNG}},
+	}
 	m.handleStreamEvent(event)
 	if m.History.Len() != 1 || len(m.History.Entries()[0].Images) != 1 {
 		t.Fatal("sent image metadata lost")

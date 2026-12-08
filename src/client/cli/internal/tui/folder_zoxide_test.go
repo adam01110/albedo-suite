@@ -26,7 +26,7 @@ func isolatedZoxide(t *testing.T) string {
 func TestZoxideQueryAndMove(t *testing.T) {
 	root := isolatedZoxide(t)
 	dir := filepath.Join(root, "parent words", "project")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	moved := moveCmd(&fakeFolders{}, "id", root, dir, nil)().(FolderMovedMsg)
@@ -48,6 +48,7 @@ func TestZoxideQueryAndMove(t *testing.T) {
 
 type zoxideSource struct {
 	fakeFolders
+
 	remote bool
 	fail   bool
 }
@@ -110,7 +111,7 @@ func TestZoxidePicker(t *testing.T) {
 func TestZoxideDirectShortcut(t *testing.T) {
 	root := isolatedZoxide(t)
 	destination := filepath.Join(root, "elsewhere", "shortcut")
-	if err := os.MkdirAll(destination, 0700); err != nil {
+	if err := os.MkdirAll(destination, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	recordZoxide(destination)
@@ -119,7 +120,7 @@ func TestZoxideDirectShortcut(t *testing.T) {
 		t.Fatalf("shortcut = %+v", msg)
 	}
 	local := filepath.Join(root, "shortcut")
-	if err := os.Mkdir(local, 0700); err != nil {
+	if err := os.Mkdir(local, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if got := zoxideTarget(root, "shortcut"); got != "shortcut" {

@@ -346,7 +346,7 @@ class Machine:
         assert result["clean"] == wanted_clean, (
             f"clean diverged: {result['clean']} != {wanted_clean} ({context})"
         )
-        stale = set(formatter._versions) - set(formatter._pending)
+        stale = set(formatter._STATE.versions) - set(formatter._STATE.pending)
         assert not stale, (
             f"version entries leaked for unchecked paths: {sorted(map(str, stale))}"
         )
@@ -458,11 +458,11 @@ def replay(operations, project=False):
         finally:
             loop.close()
     finally:
-        formatter._root = None
-        formatter._pending.clear()
-        formatter._versions.clear()
-        formatter._overflow = ""
-        formatter._generation = 0
+        formatter._STATE.root = None
+        formatter._STATE.pending.clear()
+        formatter._STATE.versions.clear()
+        formatter._STATE.overflow = ""
+        formatter._STATE.generation = 0
         temporary.cleanup()
 
 

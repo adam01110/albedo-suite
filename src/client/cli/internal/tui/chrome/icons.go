@@ -87,19 +87,27 @@ var arrowKeys = strings.NewReplacer()
 // HintKey is a hint's key as drawn.
 func HintKey(key string) string { return arrowKeys.Replace(key) }
 
+// overrideFile is the file the environment variable names, else name in the
+// config directory's albedo folder, or empty without a config directory.
+// explicit reports that the environment chose it, so it must exist.
+func overrideFile(env, name string) (path string, explicit bool) {
+	if path = os.Getenv(env); path != "" {
+		return path, true
+	}
+	if dir, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(dir, "albedo", name), false
+	}
+	return "", false
+}
+
 // loadIcons reads $ALBEDO_ICONS_FILE, else the config directory's
 // albedo/icons.json when it exists, over the defaults.
 func loadIcons() error {
-	path := os.Getenv("ALBEDO_ICONS_FILE")
-	explicit := path != ""
-	if !explicit {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			return nil
-		}
-		path = filepath.Join(dir, "albedo", "icons.json")
+	path, explicit := overrideFile("ALBEDO_ICONS_FILE", "icons.json")
+	if path == "" {
+		return nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: operator-chosen icons file
 	if !explicit && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -108,7 +116,7 @@ func loadIcons() error {
 	}
 	icons, err := parseIcons(data)
 	if err != nil {
-		return fmt.Errorf("Albedo icons %s: %w", path, err)
+		return fmt.Errorf("parse Albedo icons %s: %w", path, err)
 	}
 	UseIcons(icons)
 	return nil

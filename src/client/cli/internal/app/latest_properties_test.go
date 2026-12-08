@@ -1,8 +1,6 @@
 package app
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/testwire"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,10 +10,14 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/quick"
 	"time"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/testwire"
 )
 
 // Discovery suite: `resume` without an ID picks the session with the newest
@@ -62,7 +64,7 @@ func (g generatedWorld) String() string {
 	for _, session := range g.Sessions {
 		activity := "nil"
 		if session.Activity != nil {
-			activity = fmt.Sprint(*session.Activity)
+			activity = strconv.FormatInt(*session.Activity, 10)
 		}
 		parts = append(parts, fmt.Sprintf("{%q archived=%v activity=%s}", session.Workspace, session.Archived, activity))
 	}

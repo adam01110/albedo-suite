@@ -1,13 +1,15 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/tui/chrome"
-	"github.com/charmbracelet/x/ansi"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chrome"
 )
 
 // The cost rides with the context stat, which the footer drops before the
@@ -38,8 +40,13 @@ func TestVimFooterCostFormatting(t *testing.T) {
 		cost float64
 		want string
 	}{
-		{0, "$0.00"}, {0.001, "$<0.01"}, {0.01, "$0.01"}, {1234.567, "$1234.57"},
-		{-1, "cost n/a"}, {math.NaN(), "cost n/a"}, {math.Inf(1), "cost n/a"},
+		{0, "$0.00"},
+		{0.001, "$<0.01"},
+		{0.01, "$0.01"},
+		{1234.567, "$1234.57"},
+		{-1, "cost n/a"},
+		{math.NaN(), "cost n/a"},
+		{math.Inf(1), "cost n/a"},
 	} {
 		m.Usage = &daemon.Usage{SessionCostUSD: &tc.cost}
 		if got := m.costStat(); got != tc.want {
@@ -52,7 +59,7 @@ func TestSessionViewerTotalCostTopRight(t *testing.T) {
 	m := viewerAt(time.Date(2026, 9, 23, 12, 0, 0, 0, time.Local))
 	m.SetSize(100, 24)
 	m.SetSessions(nil, nil)
-	if first := strings.Split(ansi.Strip(m.View()), "\n")[0]; strings.Contains(first, "total") {
+	if first, _, _ := strings.Cut(ansi.Strip(m.View()), "\n"); strings.Contains(first, "total") {
 		t.Fatalf("unknown total shown: %q", first)
 	}
 	for _, tc := range []struct {

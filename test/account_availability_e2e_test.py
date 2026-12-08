@@ -4,14 +4,13 @@ import json
 import unittest
 import urllib.error
 
-from harness import Albedo, Provider, exclusive, operation_id, text
+from harness import Albedo, Provider, operation_id, text
 
 
-@exclusive
 class AccountAvailabilityTests(unittest.TestCase):
     def setUp(self):
         self.provider = Provider(lambda _request: text("ok"))
-        self.addCleanup(self.provider.close)
+        self.addCleanup(self.provider.release)
         self.app = Albedo(
             self.provider,
             providers={

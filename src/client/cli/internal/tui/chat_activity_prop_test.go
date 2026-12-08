@@ -5,17 +5,19 @@ package tui
 // independent reference model of tool calls.
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/daemon/protocol"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/quick"
 	"time"
 	"unicode"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -262,9 +264,11 @@ func replay(m *ChatModel, st *activityState, intent activityIntent, index int, r
 }
 
 func finishEvent(call int, entryID, label string) daemon.StreamEvent {
-	return daemon.StreamEvent{Type: daemon.EventTool, EntryID: entryID,
+	return daemon.StreamEvent{
+		Type: daemon.EventTool, EntryID: entryID,
 		ProgressCallID: fmt.Sprint("call", call), ToolName: "python", ToolTitle: label,
-		ToolResult: `{"status":"ok"}`}
+		ToolResult: `{"status":"ok"}`,
+	}
 }
 
 // playStream replays a generated stream and returns the resulting model beside
@@ -273,7 +277,7 @@ func playStream(t *testing.T, stream activityStream) (ChatModel, *activityState)
 	t.Helper()
 	m := propModel(t)
 	st := newActivityState()
-	rnd := rand.New(rand.NewSource(99))
+	rnd := propsSeed(99)
 	for index, intent := range stream {
 		replay(&m, st, intent, index, rnd)
 	}
@@ -353,7 +357,7 @@ func TestPropActivityLiveRowsMatchReference(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: rand.New(rand.NewSource(7))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: propsSeed(7)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -385,7 +389,7 @@ func TestPropActivityCountMatchesReference(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: rand.New(rand.NewSource(11))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: propsSeed(11)}); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("excluded %d streams at the known turn-boundary gap", excluded)
@@ -401,7 +405,7 @@ func TestPropActivityRowsAreSafe(t *testing.T) {
 			stream = stream[:40]
 		}
 		st := newActivityState()
-		rnd := rand.New(rand.NewSource(17))
+		rnd := propsSeed(17)
 		for index, intent := range stream {
 			replay(&m, st, intent, index, rnd)
 		}
@@ -426,7 +430,7 @@ func TestPropActivityRowsAreSafe(t *testing.T) {
 		_ = m.View()
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: rand.New(rand.NewSource(13))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: propsSeed(13)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -490,8 +494,10 @@ func TestPropActivitySettledRowsMatchReference(t *testing.T) {
 		propEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, EntryID: "user", Source: "chat", Text: "work"})
 		for i, index := range stream {
 			c := resultCases[index]
-			propToolEvent(&m, daemon.StreamEvent{Type: daemon.EventTool, EntryID: fmt.Sprint("entry", i),
-				ToolName: c.Name, ToolTitle: c.Title, ToolResult: c.Result, ToolStatus: c.Status})
+			propToolEvent(&m, daemon.StreamEvent{
+				Type: daemon.EventTool, EntryID: fmt.Sprint("entry", i),
+				ToolName: c.Name, ToolTitle: c.Title, ToolResult: c.Result, ToolStatus: c.Status,
+			})
 		}
 		propEvent(&m, daemon.StreamEvent{Type: daemon.EventTurnCompleted})
 		rows := m.activityRows()
@@ -510,7 +516,7 @@ func TestPropActivitySettledRowsMatchReference(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: rand.New(rand.NewSource(19))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: propsSeed(19)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -518,7 +524,7 @@ func TestPropActivitySettledRowsMatchReference(t *testing.T) {
 // TestPropActivityUnfinishedRowReportsLiveCalls checks the row a turn boundary
 // leaves: it names the turn's outcome and counts every call left in flight.
 func TestPropActivityUnfinishedRowReportsLiveCalls(t *testing.T) {
-	check := func(kind uint8, count uint8, again bool) bool {
+	check := func(kind, count uint8, again bool) bool {
 		m := propModel(t)
 		live := int(count%5) + 1
 		for i := range live {
@@ -557,7 +563,7 @@ func TestPropActivityUnfinishedRowReportsLiveCalls(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: rand.New(rand.NewSource(23))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: propsSeed(23)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -565,7 +571,7 @@ func TestPropActivityUnfinishedRowReportsLiveCalls(t *testing.T) {
 // TestPropActivityOlderPageCountedOnce checks that paging older history counts
 // the calls it reveals once, whatever the page repeats.
 func TestPropActivityOlderPageCountedOnce(t *testing.T) {
-	check := func(pageLen uint8, duplicate uint8) bool {
+	check := func(pageLen, duplicate uint8) bool {
 		m := propModel(t)
 		propEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, EntryID: "user", Source: "chat", Text: "work"})
 		propToolEvent(&m, daemon.StreamEvent{Type: daemon.EventTool, EntryID: "entry-live", ToolName: "python", ToolTitle: "live", ToolResult: `{"status":"ok"}`})
@@ -581,8 +587,10 @@ func TestPropActivityOlderPageCountedOnce(t *testing.T) {
 		for range inner {
 			events = append(events, daemon.StreamEvent{Type: daemon.EventTool, EntryID: "entry-live", ToolName: "python", Replayed: true})
 		}
-		page := ChatOlderLoadedMsg{SessionID: m.SessionID, Generation: m.Generation,
-			Page: &daemon.HistoryPage{Events: events}}
+		page := ChatOlderLoadedMsg{
+			SessionID: m.SessionID, Generation: m.Generation,
+			Page: &daemon.HistoryPage{Events: events},
+		}
 		m.loadingOlder = true
 		m, _ = m.Update(page)
 		if got, want := m.activityCount(), before+fresh; got != want {
@@ -596,7 +604,7 @@ func TestPropActivityOlderPageCountedOnce(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 100, Rand: rand.New(rand.NewSource(29))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 100, Rand: propsSeed(29)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -606,13 +614,15 @@ func TestPropActivityOlderPageCountedOnce(t *testing.T) {
 func TestPropActivityDaemonTotalWins(t *testing.T) {
 	check := func(totals []uint8, unread uint8) bool {
 		m := propModel(t)
-		rnd := rand.New(rand.NewSource(31))
+		rnd := propsSeed(31)
 		_ = rnd
 		total := 0
 		for i, want := range totals {
 			total = int(want % 40)
-			propEvent(&m, daemon.StreamEvent{Type: daemon.EventTool, EntryID: fmt.Sprint("entry", i),
-				ToolName: "python", ToolResult: `{"status":"ok"}`, SessionToolCalls: new(total)})
+			propEvent(&m, daemon.StreamEvent{
+				Type: daemon.EventTool, EntryID: fmt.Sprint("entry", i),
+				ToolName: "python", ToolResult: `{"status":"ok"}`, SessionToolCalls: new(total),
+			})
 		}
 		for i := range int(unread % 4) {
 			total++
@@ -624,7 +634,7 @@ func TestPropActivityDaemonTotalWins(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 100, Rand: rand.New(rand.NewSource(37))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 100, Rand: propsSeed(37)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -638,7 +648,7 @@ func TestPropActivitySidebarCacheMatchesBuild(t *testing.T) {
 		width, height := int(size%180)+30, int(size/180%40)+4
 		m.SetSize(width, height)
 		st := newActivityState()
-		rnd := rand.New(rand.NewSource(41))
+		rnd := propsSeed(41)
 		if len(stream) > 40 {
 			stream = stream[:40]
 		}
@@ -656,7 +666,7 @@ func TestPropActivitySidebarCacheMatchesBuild(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 120, Rand: rand.New(rand.NewSource(43))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 120, Rand: propsSeed(43)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -669,8 +679,10 @@ func TestPropActivityLiveRowsPrecedeHistory(t *testing.T) {
 		m := propModel(t)
 		settled := int(settledCount % 8)
 		for i := range settled {
-			propToolEvent(&m, daemon.StreamEvent{Type: daemon.EventTool, EntryID: fmt.Sprint("old", i),
-				ToolName: "python", ToolTitle: fmt.Sprint("old ", i), ToolResult: `{"status":"ok"}`})
+			propToolEvent(&m, daemon.StreamEvent{
+				Type: daemon.EventTool, EntryID: fmt.Sprint("old", i),
+				ToolName: "python", ToolTitle: fmt.Sprint("old ", i), ToolResult: `{"status":"ok"}`,
+			})
 		}
 		live := int(liveCount % 6)
 		for i := range live {
@@ -715,7 +727,7 @@ func TestPropActivityLiveRowsPrecedeHistory(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: rand.New(rand.NewSource(47))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: propsSeed(47)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -728,7 +740,7 @@ func TestPropActivityFooterCountCarriesOmittedActivity(t *testing.T) {
 		m := propModel(t)
 		m.SetSize(int(size%160)+20, int(size/160%24)+4)
 		st := newActivityState()
-		rnd := rand.New(rand.NewSource(53))
+		rnd := propsSeed(53)
 		if len(stream) > 30 {
 			stream = stream[:30]
 		}
@@ -764,7 +776,7 @@ func TestPropActivityFooterCountCarriesOmittedActivity(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 150, Rand: rand.New(rand.NewSource(59))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 150, Rand: propsSeed(59)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -836,7 +848,7 @@ func TestPropActivityArbitraryEvents(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 120, Rand: rand.New(rand.NewSource(61))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 120, Rand: propsSeed(61)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -844,7 +856,7 @@ func TestPropActivityArbitraryEvents(t *testing.T) {
 // TestPropActivitySectionOrder checks the sidebar's documented order: the
 // extensions' glances, background jobs, the agents glance, then activity.
 func TestPropActivitySectionOrder(t *testing.T) {
-	check := func(extensions uint8, jobs uint8, activity uint8) bool {
+	check := func(extensions, jobs, activity uint8) bool {
 		m := propModel(t)
 		var want []string
 		names := []string{"pulls", "queue", "tests", "agents"}
@@ -868,8 +880,10 @@ func TestPropActivitySectionOrder(t *testing.T) {
 			}
 		}
 		for i := range int(activity % 4) {
-			propToolEvent(&m, daemon.StreamEvent{Type: daemon.EventTool, EntryID: fmt.Sprint("entry", i),
-				ToolName: "python", ToolTitle: fmt.Sprint("work ", i), ToolResult: `{"status":"ok"}`})
+			propToolEvent(&m, daemon.StreamEvent{
+				Type: daemon.EventTool, EntryID: fmt.Sprint("entry", i),
+				ToolName: "python", ToolTitle: fmt.Sprint("work ", i), ToolResult: `{"status":"ok"}`,
+			})
 		}
 		if activity%4 > 0 {
 			want = append(want, "activity")
@@ -886,18 +900,13 @@ func TestPropActivitySectionOrder(t *testing.T) {
 		}
 		return true
 	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: rand.New(rand.NewSource(67))}); err != nil {
+	if err := quick.Check(check, &quick.Config{MaxCount: 200, Rand: propsSeed(67)}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func slicesHasText(list []string, text string) bool {
-	for _, item := range list {
-		if item == text {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, text)
 }
 
 func slicesDeleteText(list []string, text string) []string {

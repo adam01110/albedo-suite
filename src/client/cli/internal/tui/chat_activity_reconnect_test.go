@@ -1,8 +1,9 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
 	"testing"
+
+	"albedo/cli/internal/daemon"
 )
 
 // A reconnect reports an idle session: a call that outlived its turn and

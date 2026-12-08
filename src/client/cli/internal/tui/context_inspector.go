@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/terminalui"
 	"cmp"
 	"context"
 	"errors"
@@ -11,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -230,12 +231,13 @@ const pendingRetry = time.Second
 // ContextInspectorModel lists the sections of the prepared request beside
 // the highlighted section's facts. Enter reads a section's content.
 type ContextInspectorModel struct {
+	pageStatus
+	listView
+
 	Conn      *daemon.Connection
 	SessionID string
 	Snapshot  *daemon.ContextSnapshot
 	Detail    *ContextDetail
-	pageStatus
-	listView
 }
 
 func NewContextInspectorModel(conn *daemon.Connection, sessionID string) ContextInspectorModel {
@@ -252,7 +254,7 @@ func (m *ContextInspectorModel) SetSize(width, height int) {
 	m.setSize(width, height)
 }
 
-func (m ContextInspectorModel) Init() tea.Cmd {
+func (m *ContextInspectorModel) Init() tea.Cmd {
 	return m.loadSnapshotCmd(m.Generation)
 }
 
@@ -265,18 +267,21 @@ func compactionStatusLabel(status daemon.CompactionStatus) string {
 		return "not needed"
 	case daemon.CompactionApplied:
 		return "applied"
+	case daemon.CompactionUnknown:
+		return "state unavailable"
 	default:
 		return "state unavailable"
 	}
 }
 
-func (m ContextInspectorModel) loadSnapshotCmd(gen int) tea.Cmd {
+func (m *ContextInspectorModel) loadSnapshotCmd(gen int) tea.Cmd {
+	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if m.Conn == nil {
+		if conn == nil {
 			return contextSnapshotLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
 		}
 
-		snapshot, err := daemon.GetContextSnapshot(context.Background(), m.Conn, m.SessionID)
+		snapshot, err := daemon.GetContextSnapshot(context.Background(), conn, sessionID)
 		if err != nil {
 			return contextSnapshotLoadedMsg{Err: err, Gen: gen}
 		}
@@ -286,13 +291,17 @@ func (m ContextInspectorModel) loadSnapshotCmd(gen int) tea.Cmd {
 
 // loadPageCmd reads one page of a section. A local daemon serves each in
 // about a millisecond; the reader asks for the next as each arrives.
-func (m ContextInspectorModel) loadPageCmd(sec daemon.ContextSection, page, gen int) tea.Cmd {
-	conn, session, snapshot := m.Conn, m.SessionID, m.Snapshot.SnapshotID
+func (m *ContextInspectorModel) loadPageCmd(sec daemon.ContextSection, page, gen int) tea.Cmd {
+	conn, sessionID := m.Conn, m.SessionID
+	var snapshotID string
+	if m.Snapshot != nil {
+		snapshotID = m.Snapshot.SnapshotID
+	}
 	return func() tea.Msg {
 		if conn == nil {
 			return contextPageLoadedMsg{SectionID: sec.ID, Page: page, Err: errors.New("daemon connection unavailable"), Gen: gen}
 		}
-		data, err := daemon.GetContextPage(context.Background(), conn, session, snapshot, sec.ID, page)
+		data, err := daemon.GetContextPage(context.Background(), conn, sessionID, snapshotID, sec.ID, page)
 		if err != nil {
 			err = fmt.Errorf("page %d of %d: %w", page+1, max(1, sec.Pages), err)
 			return contextPageLoadedMsg{SectionID: sec.ID, Page: page, Err: err, Gen: gen}
@@ -310,7 +319,7 @@ func (d *ContextDetail) appendPage(page daemon.ContextPage) {
 	} else {
 		d.Value.Content += page.Content
 		d.Value.Pages = page.Pages
-		for _, reason := range strings.Split(page.Omitted, "; ") {
+		for reason := range strings.SplitSeq(page.Omitted, "; ") {
 			if reason != "" && !strings.Contains(d.Value.Omitted, reason) {
 				d.Value.Omitted = strings.TrimPrefix(d.Value.Omitted+"; "+reason, "; ")
 			}
@@ -324,7 +333,7 @@ func retryCmd(gen int) tea.Cmd {
 }
 
 // current is the section under the cursor.
-func (m ContextInspectorModel) current() (daemon.ContextSection, bool) {
+func (m *ContextInspectorModel) current() (daemon.ContextSection, bool) {
 	row, ok := m.highlighted()
 	if !ok || m.Snapshot == nil {
 		return daemon.ContextSection{}, false
@@ -385,7 +394,7 @@ func sectionDetails(sec daemon.ContextSection, width int) []string {
 
 // requestFacts is the prepared request's standing, drawn above the sections
 // so it reads without opening one.
-func (m ContextInspectorModel) requestFacts(width int) []string {
+func (m *ContextInspectorModel) requestFacts(width int) []string {
 	snap := m.Snapshot
 	if snap == nil {
 		return nil
@@ -475,7 +484,7 @@ func correctionText(c daemon.SizeCorrection) string {
 }
 
 // emptyText says why there are no section rows.
-func (m ContextInspectorModel) emptyText() string {
+func (m *ContextInspectorModel) emptyText() string {
 	switch {
 	case m.Loading && m.Snapshot == nil:
 		return "loading prepared request snapshot…"
@@ -489,7 +498,7 @@ func (m ContextInspectorModel) emptyText() string {
 
 // list draws how the request fills its window, its standing, then the
 // sections, at exactly width × height.
-func (m ContextInspectorModel) list(width, height int) []string {
+func (m *ContextInspectorModel) list(width, height int) []string {
 	// The window's bar comes first and keeps at least six rows for the
 	// sections; the facts and note fit in what is left. A rule like the
 	// pane's separates each part (albedo-suite).
@@ -505,12 +514,13 @@ func (m ContextInspectorModel) list(width, height int) []string {
 	head := m.requestFacts(width - 2)
 	// The note and the facts give up their rows, in that order, to the
 	// sections when the list is short, as it is with the pane stacked below.
-	if height >= len(head)+8 {
+	switch {
+	case height >= len(head)+8:
 		head = append(head, paneNote("read-only", width-2)...)
 		head = append(head, rule)
-	} else if height >= len(head)+5 {
+	case height >= len(head)+5:
 		head = append(head, rule)
-	} else {
+	default:
 		head = nil
 	}
 	head = append(block, head...)
@@ -525,7 +535,7 @@ func (m ContextInspectorModel) list(width, height int) []string {
 	return append(head, lv.list(width, max(1, full-len(head)))...)
 }
 
-func (m ContextInspectorModel) footer(render chrome.FooterRenderer, width int) string {
+func (m *ContextInspectorModel) footer(render chrome.FooterRenderer, width int) string {
 	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "inspect"}, {Key: "ctrl+r", Does: "refresh"}, {Key: "esc", Does: "back"}}
 	var status string
 	urgent := true
@@ -545,43 +555,43 @@ func readerFooter(render chrome.FooterRenderer, width int) string {
 	return render(width, []chrome.Hint{{Key: chrome.VerticalKeys, Does: "scroll"}, {Key: chrome.PageKeys, Does: "jump"}, {Key: "home", Label: "home/end", Does: "ends"}, {Key: "r", Does: "raw/formatted"}, {Key: "esc", Does: "back"}}, "", false)
 }
 
-func (m ContextInspectorModel) Update(msg tea.Msg) (ContextInspectorModel, tea.Cmd) {
+func (m *ContextInspectorModel) Update(msg tea.Msg) (ContextInspectorModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case contextSnapshotLoadedMsg:
 		if !m.settle(msg.Gen, msg.Err, &m.Loading) {
-			return m, nil
+			return *m, nil
 		}
 		m.Snapshot, m.Error = msg.Snapshot, ""
 		m.setSections()
 		if m.Snapshot != nil && m.Snapshot.State == "pending" {
-			return m, retryCmd(m.Generation)
+			return *m, retryCmd(m.Generation)
 		}
-		return m, nil
+		return *m, nil
 
 	case contextRetryMsg:
 		if msg.Gen != m.Generation || m.Detail != nil || m.Loading || m.Snapshot == nil || m.Snapshot.State != "pending" {
-			return m, nil
+			return *m, nil
 		}
 		m.Loading = true
-		return m, m.loadSnapshotCmd(m.Generation)
+		return *m, m.loadSnapshotCmd(m.Generation)
 
 	case contextPageLoadedMsg:
 		if msg.Gen != m.Generation || m.Detail == nil || m.Detail.Section.ID != msg.SectionID {
-			return m, nil
+			return *m, nil
 		}
 		d := m.Detail
 		if msg.Err != nil {
 			d.Error = msg.Err.Error()
-			return m, nil
+			return *m, nil
 		}
 		if msg.Page != d.loaded || msg.Data == nil {
-			return m, nil
+			return *m, nil
 		}
 		d.appendPage(*msg.Data)
 		if !d.complete() {
-			return m, m.loadPageCmd(d.Section, d.loaded, m.Generation)
+			return *m, m.loadPageCmd(d.Section, d.loaded, m.Generation)
 		}
-		return m, nil
+		return *m, nil
 
 	case tea.KeyPressMsg:
 		if m.Detail != nil {
@@ -590,12 +600,12 @@ func (m ContextInspectorModel) Update(msg tea.Msg) (ContextInspectorModel, tea.C
 		return m.sectionsKey(msg)
 	}
 	cmd := m.update(msg)
-	return m, cmd
+	return *m, cmd
 }
 
 // readerKey scrolls through a section's content; esc returns to the
 // sections.
-func (m ContextInspectorModel) readerKey(msg tea.KeyPressMsg) (ContextInspectorModel, tea.Cmd) {
+func (m *ContextInspectorModel) readerKey(msg tea.KeyPressMsg) (ContextInspectorModel, tea.Cmd) {
 	d := m.Detail
 	switch msg.String() {
 	case "esc", "ctrl+c", "ctrl+d":
@@ -620,28 +630,28 @@ func (m ContextInspectorModel) readerKey(msg tea.KeyPressMsg) (ContextInspectorM
 			d.scroll(len(d.wrapped))
 		}
 	}
-	return m, nil
+	return *m, nil
 }
 
-func (m ContextInspectorModel) sectionsKey(msg tea.KeyPressMsg) (ContextInspectorModel, tea.Cmd) {
+func (m *ContextInspectorModel) sectionsKey(msg tea.KeyPressMsg) (ContextInspectorModel, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "ctrl+c", "ctrl+d":
-		return m, func() tea.Msg { return ContextDoneMsg{} }
+		return *m, func() tea.Msg { return ContextDoneMsg{} }
 	case "enter":
 		if sec, ok := m.current(); ok && sec.Pages > 0 {
 			m.Detail = &ContextDetail{Section: sec}
 			m.Generation = nextPageGeneration()
-			return m, m.loadPageCmd(sec, 0, m.Generation)
+			return *m, m.loadPageCmd(sec, 0, m.Generation)
 		}
-		return m, nil
+		return *m, nil
 	case "ctrl+r":
 		m.Loading, m.Snapshot, m.Error = true, nil, ""
 		m.setSections()
 		m.Generation = nextPageGeneration()
-		return m, m.loadSnapshotCmd(m.Generation)
+		return *m, m.loadSnapshotCmd(m.Generation)
 	}
 	cmd := m.update(msg)
-	return m, cmd
+	return *m, cmd
 }
 
 func wrapContextContent(content string, width int) []string {
@@ -659,7 +669,7 @@ func contextCount(n int, unit string) string {
 }
 
 // reader is the section's content as a list with no filter and no pane.
-func (m ContextInspectorModel) reader(render chrome.FooterRenderer) terminalui.Page {
+func (m *ContextInspectorModel) reader(render chrome.FooterRenderer) terminalui.Page {
 	title := chrome.Brand("albedo") + " " + chrome.DefaultStyles.Muted.Render("/context")
 	return terminalui.Page{
 		Title:  title,
@@ -669,11 +679,11 @@ func (m ContextInspectorModel) reader(render chrome.FooterRenderer) terminalui.P
 	}
 }
 
-func (m ContextInspectorModel) Page() terminalui.Page {
+func (m *ContextInspectorModel) Page() terminalui.Page {
 	return m.PageWithFooter(chrome.FooterLine)
 }
 
-func (m ContextInspectorModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
+func (m *ContextInspectorModel) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	if m.Detail != nil {
 		return m.reader(render)
 	}
@@ -684,7 +694,7 @@ func (m ContextInspectorModel) PageWithFooter(render chrome.FooterRenderer) term
 	return f
 }
 
-func (m ContextInspectorModel) Keys(width int, render chrome.FooterRenderer) string {
+func (m *ContextInspectorModel) Keys(width int, render chrome.FooterRenderer) string {
 	if m.Detail != nil {
 		return readerFooter(render, width)
 	}

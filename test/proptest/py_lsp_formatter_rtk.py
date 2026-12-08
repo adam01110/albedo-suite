@@ -652,12 +652,12 @@ class FormatterAdoptTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result["ok"], result["error"])
             self.assertIn(str(path), result["reconciled"])
             self.assertEqual(path.read_text(), second.upper())
-            self.assertFalse(albedo_formatter._pending)
+            self.assertFalse(albedo_formatter._STATE.pending)
         else:
             self.assertFalse(result["ok"])
             self.assertIn("concurrent change", result["error"])
             self.assertEqual(path.read_text(), second)
-            self.assertIn(path, albedo_formatter._pending)
+            self.assertIn(path, albedo_formatter._STATE.pending)
 
 
 class FormatterRecordScopeTests(unittest.TestCase):
@@ -692,7 +692,7 @@ class FormatterRecordScopeTests(unittest.TestCase):
             albedo_formatter.record(spelling)
         finally:
             os.chdir(previous)
-        self.assertEqual(list(albedo_formatter._pending), [absolute])
+        self.assertEqual(list(albedo_formatter._STATE.pending), [absolute])
         self.assertEqual(absolute.read_text(), "written\n")
 
 
@@ -738,7 +738,7 @@ class FormatterReadRaceTests(unittest.IsolatedAsyncioTestCase):
 
         with self.race(rewrite):
             albedo_formatter.record(path)
-        stored = albedo_formatter._pending[path]
+        stored = albedo_formatter._STATE.pending[path]
         self.assertIs(type(stored), str, f"record accepted a racing read: {stored!r}")
         self.assertIn("changed while reading", str(stored))
         result = asyncio.run(albedo_formatter.finish())
@@ -756,7 +756,7 @@ class FormatterReadRaceTests(unittest.IsolatedAsyncioTestCase):
 
         with self.race(replace):
             albedo_formatter.record(path)
-        stored = albedo_formatter._pending[path]
+        stored = albedo_formatter._STATE.pending[path]
         self.assertIs(type(stored), str, f"record accepted a replaced inode: {stored!r}")
         self.assertIn("changed while reading", str(stored))
 
@@ -953,13 +953,13 @@ class FormatterSnapshotTests(unittest.TestCase):
             path = workspace / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"sibling")
-        previous = self.formatter._root
+        previous = self.formatter._STATE.root
         try:
             self.formatter.configure({"timeoutMs": 1000}, str(workspace))
             selected = [workspace / name for name in targets]
             self.formatter._snapshot(staged, selected)
         finally:
-            self.formatter._root = previous
+            self.formatter._STATE.root = previous
         for index, name in enumerate(targets):
             copy = staged / name
             self.assertFalse(copy.is_symlink(), f"staged target {name} must be a copy")
@@ -1139,7 +1139,7 @@ class FormatterFinishTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result["ok"], result["error"])
             self.assertEqual(result["changed"], changed, result)
         self.assertEqual({path: path.read_text() for path in paths}, predicted)
-        self.assertEqual(set(remaining), set(self.formatter._pending))
+        self.assertEqual(set(remaining), set(self.formatter._STATE.pending))
         self.expected_runs += runs
         actual_runs = (
             len(self.log.read_text().splitlines()) if self.log.exists() else 0

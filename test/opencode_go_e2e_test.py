@@ -6,7 +6,7 @@ import time
 import unittest
 from urllib.parse import quote
 
-from harness import Albedo, Provider, error, exclusive, text, wait_until
+from harness import Albedo, Provider, error, text, wait_until
 
 
 def saved_list(home, owner, endpoint):
@@ -50,11 +50,12 @@ class GoProvider(Provider):
             super()._get(self)
 
 
-@exclusive
 class OpenCodeGoE2ETests(unittest.TestCase):
-    def start(self, model, script=None, key="go-test-key", metadata=None, providers=None, effort=None):
+    def start(self, model, script=None, key="go-test-key", metadata=None, providers=None, effort=None, catalog=None):
         provider = GoProvider(script or (lambda _: text("go-reply")))
-        self.addCleanup(provider.close)
+        self.addCleanup(provider.release)
+        if catalog is not None:
+            provider.catalog = catalog
 
         def prepare(app):
             if metadata is not None:
@@ -143,15 +144,18 @@ class OpenCodeGoE2ETests(unittest.TestCase):
         self.assertNotIn("thinking", record["request"])
         self.assertNotIn("output_config", record["request"])
 
-    def test_per_model_sdk_overrides_documented_route(self):
+    def test_gateway_listed_api_routes_over_models_dev_metadata(self):
+        # The gateway's own list names the api; cached models.dev SDK metadata
+        # no longer chooses the route.
         metadata = {
             "opencode-go": {
                 "name": "OpenCode Go",
                 "npm": "@ai-sdk/openai-compatible",
-                "models": {"glm-test": {"provider": {"npm": "@ai-sdk/anthropic"}}},
+                "models": {"glm-test": {"provider": {"npm": "@ai-sdk/google"}}},
             }
         }
-        session = self.start("glm-test", metadata=metadata)
+        catalog = {"data": [{"id": "glm-test", "recommended_api": "messages"}]}
+        session = self.start("glm-test", metadata=metadata, catalog=catalog)
         self.assertIn("go-reply", self.turn(session))
         self.assertTrue(self.provider.requests[-1]["path"].endswith("/messages"))
 
@@ -172,10 +176,10 @@ class OpenCodeGoE2ETests(unittest.TestCase):
         # Each endpoint keeps its own list, and only a profile's own endpoint
         # may spend its key: an endpoint no profile names is fetched keyless.
         other = GoProvider(lambda _: text("go-reply"))
-        self.addCleanup(other.close)
+        self.addCleanup(other.release)
         other.catalog = {"data": [{"id": "custom-model"}]}
         stranger = GoProvider(lambda _: text("go-reply"))
-        self.addCleanup(stranger.close)
+        self.addCleanup(stranger.release)
         stranger.catalog = {"data": [{"id": "other-model"}]}
         self.start(
             "glm-5.2",

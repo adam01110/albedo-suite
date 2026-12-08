@@ -4,7 +4,8 @@ package config
 
 import (
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -12,46 +13,46 @@ import (
 // TestPropValidatePreservesProfile checks field-wise preservation: validation
 // may normalize the extension, model and endpoint, and must change nothing else.
 func TestPropValidatePreservesProfile(t *testing.T) {
-	r := rand.New(rand.NewSource(6))
+	r := rand.New(rand.NewPCG(6, 6)) //nolint:gosec // G404: deterministic PRNG for reproducible property tests
 	endpoints := []string{"https://api.example.com", "https://api.example.com/", " http://localhost:8080/v1/ ", "https://host.example/v1//"}
-	for i := 0; i < 300; i++ {
+	for i := range 300 {
 		settings := Settings{
-			ProfileName: fmt.Sprintf("profile-%d", r.Intn(100)),
-			Model:       fmt.Sprintf(" model-%d ", r.Intn(1000)),
-			Protocol:    []string{"responses", "chat_completions"}[r.Intn(2)],
-			Extension:   []string{"", "openai", "anthropic-api", "bedrock"}[r.Intn(4)],
-			BaseURL:     endpoints[r.Intn(len(endpoints))],
-			APIKey:      fmt.Sprintf("key-%d", r.Intn(1000)),
-			Rotation:    []string{"", "failover", "spread", "first"}[r.Intn(4)],
+			ProfileName: fmt.Sprintf("profile-%d", r.IntN(100)),
+			Model:       fmt.Sprintf(" model-%d ", r.IntN(1000)),
+			Protocol:    []string{"responses", "chat_completions"}[r.IntN(2)],
+			Extension:   []string{"", "openai", "anthropic-api", "bedrock"}[r.IntN(4)],
+			BaseURL:     endpoints[r.IntN(len(endpoints))],
+			APIKey:      fmt.Sprintf("key-%d", r.IntN(1000)),
+			Rotation:    []string{"", "failover", "spread", "first"}[r.IntN(4)],
 		}
-		if r.Intn(2) == 0 {
-			enabled := r.Intn(2) == 0
+		if r.IntN(2) == 0 {
+			enabled := r.IntN(2) == 0
 			settings.Enabled = &enabled
 		}
-		if r.Intn(2) == 0 {
-			effort := []string{"low", "medium", "high"}[r.Intn(3)]
+		if r.IntN(2) == 0 {
+			effort := []string{"low", "medium", "high"}[r.IntN(3)]
 			settings.Effort = &effort
 		}
-		if r.Intn(2) == 0 {
-			edge := r.Intn(2048)
+		if r.IntN(2) == 0 {
+			edge := r.IntN(2048)
 			settings.ImageEdge = &edge
 		}
-		if r.Intn(2) == 0 {
-			account := fmt.Sprintf("account-%d", r.Intn(100))
+		if r.IntN(2) == 0 {
+			account := fmt.Sprintf("account-%d", r.IntN(100))
 			settings.AccountID = &account
 		}
-		if r.Intn(3) == 0 {
-			settings.AccountIDs = []string{fmt.Sprintf("a-%d", r.Intn(10)), fmt.Sprintf("a-%d", r.Intn(10))}
+		if r.IntN(3) == 0 {
+			settings.AccountIDs = []string{fmt.Sprintf("a-%d", r.IntN(10)), fmt.Sprintf("a-%d", r.IntN(10))}
 		}
-		if r.Intn(2) == 0 {
-			project := fmt.Sprintf("project-%d", r.Intn(10))
+		if r.IntN(2) == 0 {
+			project := fmt.Sprintf("project-%d", r.IntN(10))
 			settings.Project = &project
 		}
-		if r.Intn(2) == 0 {
-			location := fmt.Sprintf("location-%d", r.Intn(10))
+		if r.IntN(2) == 0 {
+			location := fmt.Sprintf("location-%d", r.IntN(10))
 			settings.Location = &location
 		}
-		settings.HasKey = r.Intn(2) == 0
+		settings.HasKey = r.IntN(2) == 0
 
 		validated, err := settings.Validate()
 		if err != nil {
@@ -116,5 +117,5 @@ func showBool(value *bool) string {
 	if value == nil {
 		return "unset"
 	}
-	return fmt.Sprint(*value)
+	return strconv.FormatBool(*value)
 }

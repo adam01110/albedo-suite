@@ -33,6 +33,7 @@ import tempfile
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn, NotRequired, TypedDict, cast, override
 
@@ -58,6 +59,15 @@ from albedo_api import (
 )
 from albedo_output import JobOutput, plain, read_window
 
+
+@dataclass
+class _State:
+    announcer: asyncio.Task[None] | None = None
+    current_cell: Callable[[], str | None] | None = None
+
+
+_STATE = _State()
+
 loop: asyncio.AbstractEventLoop
 capture_factory: Callable[[str], OutputCapture]
 preview_limit: int  # internal file searches use the kernel preview budget
@@ -65,13 +75,11 @@ jobs: dict[str, Job] = {}  # every handle the session can address
 active: dict[str, Job] = {}  # unfinished work: the bounded resource
 retained: OrderedDict[str, Job] = OrderedDict()  # finished handles, completion order
 owed: dict[str, Job] = {}  # finished with results unread, not yet announced
-announcer: asyncio.Task[None] | None = None
 notices = albedo_notices.Notices("jobs")
 send: Send
 host: Host | None = None
 watch_output: Callable[[str, Callable[[], None]], None] | None = None
 forget_output: Callable[[str], None] | None = None
-current_cell: Callable[[], str | None] | None = None
 
 ACTIVE_LIMIT = 64  # active jobs in one kernel
 MAX_LISTED = 100  # jobs one `job_list` names, newest first
@@ -180,11 +188,12 @@ class Command(asyncio.SubprocessProtocol):
 
     @override
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self.transport = cast("asyncio.SubprocessTransport", transport)
+        assert isinstance(transport, asyncio.SubprocessTransport)
+        self.transport = transport
         self.pid = self.transport.get_pid()
-        self.outlet.reading = cast(
-            "asyncio.ReadTransport", self.transport.get_pipe_transport(1)
-        )
+        pipe = self.transport.get_pipe_transport(1)
+        assert isinstance(pipe, asyncio.ReadTransport)
+        self.outlet.reading = pipe
 
     @property
     def returncode(self) -> int | None:
@@ -266,14 +275,13 @@ async def spawn(
             start_new_session=True,
             preexec_fn=_lower_priority,
         )
-    pipe = cast(
-        "asyncio.WriteTransport | None", process.transport.get_pipe_transport(0)
-    )
-    if pipe is not None and feed is not None:
-        feed.connect(pipe)
-    elif pipe is not None and isinstance(stdin, (str, bytes)):
-        pipe.write(stdin.encode() if isinstance(stdin, str) else stdin)
-        pipe.close()
+    pipe = process.transport.get_pipe_transport(0)
+    if isinstance(pipe, asyncio.WriteTransport):
+        if feed is not None:
+            feed.connect(pipe)
+        elif isinstance(stdin, (str, bytes)):
+            pipe.write(stdin.encode() if isinstance(stdin, str) else stdin)
+            pipe.close()
     return process
 
 
@@ -385,13 +393,18 @@ class Job(JobOutput):
         traced: bool = True,
         service: bool = False,
         requested_argv: list[str] | None = None,
+        hooked: hook.Call | None = None,
     ) -> None:
         self.service = service  # expected to run on; its end is not what we wait for
         self.traced = traced  # a plugin's own job is not the session's to list
         self.source: Job | None = (
             stdin if isinstance(stdin, Job) else None
         )  # whose output is our stdin
-        self.feed = self.source._reader() if self.source is not None else None
+        self.feed = (
+            self.source._reader()  # noqa: SLF001  # same-class pipeline handoff
+            if self.source is not None
+            else None
+        )
         self.outlet = Outlet()
         self.id: str = secrets.token_hex(16)
         self.requested_argv = list(argv if requested_argv is None else requested_argv)
@@ -405,8 +418,10 @@ class Job(JobOutput):
         self.exit_code: int | None = None
         self.timed_out: bool = False
         self.timeout = timeout
-        self.cell = current_cell() if current_cell else None  # the cell that started it
-        self._hooked: hook.Call | None = None  # set by run()
+        self.cell = (
+            _STATE.current_cell() if _STATE.current_cell else None
+        )  # the cell that started it
+        self._hooked: hook.Call | None = hooked  # set by run()
         self.started: float = loop.time()
         self.duration: float | None = None  # seconds it ran, once it ended
         self.termination: albedo_proc.Termination | None = None
@@ -527,7 +542,10 @@ class Job(JobOutput):
             source = source.source
         upstream.reverse()
         stages = (*upstream, self)
-        if any(job._stages_unavailable for job in stages):
+        if any(
+            job._stages_unavailable  # noqa: SLF001  # same-class pipeline stages
+            for job in stages
+        ):
             raise LookupError(
                 "pipeline stage history is unavailable after kernel release"
             )
@@ -856,12 +874,9 @@ class Job(JobOutput):
         """A finished job as a later kernel restores it, or None when its
         output cannot be kept."""
         # Older capture implementations may not support snapshotting.
-        persist = cast(
-            "Callable[[], dict[str, object] | None] | None",
-            getattr(self.capture, "persist", None),
-        )
-        output = persist() if persist is not None else None
-        if output is None or self.duration is None:
+        persist = getattr(self.capture, "persist", None)
+        output = persist() if callable(persist) else None
+        if not isinstance(output, dict) or self.duration is None:
             return None
         return {
             "id": self.id,
@@ -879,37 +894,40 @@ class Job(JobOutput):
             "timeout": self.timeout,
         }
 
+    def _init_restored(self, saved: _SavedJob, capture: OutputCapture) -> None:
+        self.service, self.traced = bool(saved["service"]), bool(saved["traced"])
+        self.source, self.feed, self.outlet = None, None, Outlet()
+        self._stages_unavailable = True
+        self.outlet.close()
+        self.id, self.capture = str(saved["id"]), capture
+        self.cell = saved.get("cell")
+        self.argv, self.command = (
+            list(saved["argv"]),
+            str(saved["command"]),
+        )
+        # Nothing is left to route: the process went with the old kernel.
+        self.requested_argv = list(self.argv)
+        self.requested_command, self._executed_argv = self.command, list(self.argv)
+        self._routed = False
+        self.process, self.group, self._hooked = None, None, None
+        self.exit_code = saved["exit_code"]
+        self.timed_out = bool(saved["timed_out"])
+        self.timeout = float(saved.get("timeout", 300))
+        self.duration = float(saved["duration"])
+        self.started = loop.time() - (time.time() - float(saved["started"]))
+        self.termination = albedo_proc.Termination(None, (), gone=True)
+        self.ending, self._done, self._remote = None, None, None
+        self._awaited, self._waiters, self._starting = True, 0, False
+        self._read = bool(saved["read"])
+        self.task = loop.create_future()
+        self.task.set_result(self)
+
     @classmethod
     def _restored(cls, saved: _SavedJob, capture: OutputCapture) -> Job:
         """A finished job from before the kernel was released: how it ended,
         with its output read back from disk."""
         job = cls.__new__(cls)
-        job.service, job.traced = bool(saved["service"]), bool(saved["traced"])
-        job.source, job.feed, job.outlet = None, None, Outlet()
-        job._stages_unavailable = True
-        job.outlet.close()
-        job.id, job.capture = str(saved["id"]), capture
-        job.cell = saved.get("cell")
-        job.argv, job.command = (
-            list(saved["argv"]),
-            str(saved["command"]),
-        )
-        # Nothing is left to route: the process went with the old kernel.
-        job.requested_argv = list(job.argv)
-        job.requested_command, job._executed_argv = job.command, list(job.argv)
-        job._routed = False
-        job.process, job.group, job._hooked = None, None, None
-        job.exit_code = saved["exit_code"]
-        job.timed_out = bool(saved["timed_out"])
-        job.timeout = float(saved.get("timeout", 300))
-        job.duration = float(saved["duration"])
-        job.started = loop.time() - (time.time() - float(saved["started"]))
-        job.termination = albedo_proc.Termination(None, (), gone=True)
-        job.ending, job._done, job._remote = None, None, None
-        job._awaited, job._waiters, job._starting = True, 0, False
-        job._read = bool(saved["read"])
-        job.task = loop.create_future()
-        job.task.set_result(job)
+        job._init_restored(saved, capture)  # noqa: SLF001  # same-class factory
         return job
 
     @override
@@ -1022,7 +1040,7 @@ def save_jobs(path: str) -> list[_SavedJob]:
     listing the daemon serves while no kernel is attached (robot-docs/kernel.md)."""
     book, unsaved = [], []
     for job in retained.values():
-        saved = job._saved()
+        saved = job._saved()  # noqa: SLF001  # internal Job persistence
         if saved is None:
             unsaved.append(f"job {job.id}")
         else:
@@ -1045,19 +1063,17 @@ def save_jobs(path: str) -> list[_SavedJob]:
             }
         )
     listing.reverse()  # newest first, as job_list answers
-    sidecar = path + ".jobs.json"
+    sidecar = Path(path + ".jobs.json")
     # The first save of a home runs before the state file's own directory exists.
-    os.makedirs(os.path.dirname(sidecar) or ".", exist_ok=True)
-    fd, temporary = tempfile.mkstemp(
-        dir=os.path.dirname(sidecar) or ".", prefix=".jobs."
-    )
+    sidecar.parent.mkdir(exist_ok=True, parents=True)
+    fd, temporary = tempfile.mkstemp(dir=sidecar.parent, prefix=".jobs.")
     try:
         with os.fdopen(fd, "w") as file:
             json.dump({"jobs": listing[:MAX_LISTED]}, file)
-        os.replace(temporary, sidecar)
+        Path(temporary).replace(sidecar)
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(temporary)
+            Path(temporary).unlink()
         raise
     if unsaved:
         raise PartialSave(book, unsaved)
@@ -1066,17 +1082,17 @@ def save_jobs(path: str) -> list[_SavedJob]:
 
 def restore_jobs(book: object, captures: Mapping[str, OutputCapture]) -> None:
     missing = []
-    for saved in cast("list[_SavedJob]", book):
+    for saved in cast("list[_SavedJob]", book):  # noqa: AL027
         id = saved["id"]
         if id in jobs:
             continue
         output = saved["output"]
         capture = captures.get(id) or albedo_capture.Capture.revive(output)
         spill = output.get("spill")
-        if isinstance(spill, str) and not os.path.exists(spill):
+        if isinstance(spill, str) and not Path(spill).exists():
             missing.append(id)
             continue
-        job = Job._restored(saved, capture)
+        job = Job._restored(saved, capture)  # noqa: SLF001  # internal Job restore
         jobs[id] = retained[id] = job
     trim_retained()
     if missing:
@@ -1101,7 +1117,7 @@ def job_record(job: Job) -> dict[str, object]:
     }
 
 
-async def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
+def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
     """The daemon's `job_list` and `job_read`. Reading here is not reading the job:
     watching a job's output must not withdraw the wake its result is owed."""
     if request["type"] == "job_list":
@@ -1111,13 +1127,17 @@ async def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
             reverse=True,
         )
         return {"ok": True, "jobs": [job_record(job) for job in shown[:MAX_LISTED]]}
-    job = jobs.get(cast("str", request["job"]))
+    job_id = request["job"]
+    job = jobs.get(job_id) if isinstance(job_id, str) else None
     if job is None or not job.traced:
         return None
-    offset, limit = request.get("offset"), cast("int", request["limit"])
+    offset, limit = request.get("offset"), request["limit"]
+    assert isinstance(limit, int)
+    if offset is not None:
+        assert isinstance(offset, int)
     start, end, text = read_window(
         job.capture,
-        cast("int | None", offset),
+        offset,
         limit,
         finished=job.duration is not None,
     )
@@ -1144,10 +1164,9 @@ def forget(job: Job) -> None:
 def owe(job: Job) -> None:
     """Queue a finished job's wake. One announcer carries every owed result,
     so jobs that finish during a turn wake the session once, not once each."""
-    global announcer
     owed[job.id] = job
-    if announcer is None or announcer.done():
-        announcer = loop.create_task(_announce())
+    if _STATE.announcer is None or _STATE.announcer.done():
+        _STATE.announcer = loop.create_task(_announce())
 
 
 async def _announce() -> None:
@@ -1160,7 +1179,11 @@ async def _announce() -> None:
     wake before any turn can start.
     """
     while True:
-        for job in [job for job in owed.values() if not job._unreported]:
+        for job in [
+            job
+            for job in owed.values()
+            if not job._unreported  # noqa: SLF001  # internal Job notice state
+        ]:
             del owed[job.id]
         if not owed or host is None:
             return
@@ -1173,7 +1196,15 @@ async def _announce() -> None:
             try:
                 await notify(
                     "jobs.completed",
-                    {"key": posted, **notice([job._facts() for job in batch])},
+                    {
+                        "key": posted,
+                        **notice(
+                            [
+                                job._facts()  # noqa: SLF001  # internal Job notice
+                                for job in batch
+                            ]
+                        ),
+                    },
                 )
                 break
             except Exception as error:  # noqa: BLE001  # notice delivery boundary
@@ -1191,7 +1222,12 @@ async def _announce() -> None:
         notices.watch(
             notify,
             posted,
-            lambda batch=batch: not any(job._unreported for job in batch),
+            lambda batch=batch: (
+                not any(
+                    job._unreported  # noqa: SLF001  # internal Job notice state
+                    for job in batch
+                )
+            ),
         )
 
 
@@ -1294,7 +1330,7 @@ def run(
     argv = albedo_shell.words((program, *args))
     script = albedo_shell.shell_script(argv)
     if script is not None:
-        raise albedo_shell.refusal(f"`{os.path.basename(argv[0])} -c`", script=script)
+        raise albedo_shell.refusal(f"`{Path(argv[0]).name} -c`", script=script)
     albedo_direnv.refresh()
     environment = albedo_shims.prepend(
         None
@@ -1317,7 +1353,7 @@ def run(
         argv = shlex.split(command)
     try:
         executed = albedo_rtk.route(argv, environment, stdin=stdin is not None)
-        job = start(
+        return start(
             executed,
             timeout,
             cwd=directory,
@@ -1325,13 +1361,12 @@ def run(
             stdin=stdin,
             service=service,
             requested_argv=argv,
+            hooked=hooked,
         )
     except Exception as error:
         # Routing can refuse after the hooks saw the call; they hear how it ended.
         hook.after(hooked, f"{type(error).__name__}: {error}")
         raise
-    job._hooked = hooked
-    return job
 
 
 def start(
@@ -1344,6 +1379,7 @@ def start(
     traced: bool = True,
     service: bool = False,
     requested_argv: list[str] | None = None,
+    hooked: hook.Call | None = None,
 ) -> Job:
     """A job for argv as given, for run() and for plugins' own supervised work."""
     if len(active) >= ACTIVE_LIMIT:
@@ -1357,6 +1393,7 @@ def start(
         traced=traced,
         service=service,
         requested_argv=requested_argv,
+        hooked=hooked,
     )
 
 
@@ -1366,10 +1403,15 @@ async def close() -> None:
     # Never spawn a pending command just to shut it down. In-flight OS spawns,
     # however, must finish transferring ownership before the shared ladder.
     for job in owned:
-        if not job._starting:
+        if not job._starting:  # noqa: SLF001  # internal Job spawn state
             job.spawning.cancel()
     await asyncio.gather(
-        *(job._spawn() for job in owned if job.process is None), return_exceptions=True
+        *(
+            job._spawn()  # noqa: SLF001  # internal Job spawn handoff
+            for job in owned
+            if job.process is None
+        ),
+        return_exceptions=True,
     )
     live = [(job, group) for job in owned if (group := job.claim()) is not None]
     if not live:
@@ -1395,14 +1437,18 @@ def cell_jobs(cell: str) -> list[tuple[str, str]]:
 
 
 async def _local_job_groups() -> dict[str, int]:
-    pending = [job._spawn() for job in list(active.values()) if job.process is None]
+    pending = [
+        job._spawn()  # noqa: SLF001  # internal Job spawn handoff
+        for job in list(active.values())
+        if job.process is None
+    ]
     await asyncio.gather(*pending, return_exceptions=True)
     return {job.id: group.pgid for job in active.values() if (group := job.claim())}
 
 
 def setup(api: PythonApi) -> dict[str, object]:
     global loop, capture_factory, preview_limit, jobs, active, retained, send
-    global host, watch_output, forget_output, current_cell
+    global host, watch_output, forget_output
     loop, capture_factory, preview_limit, send = (
         api.loop,
         api.capture,
@@ -1410,7 +1456,7 @@ def setup(api: PythonApi) -> dict[str, object]:
         api.send,
     )
     host, watch_output, forget_output = api.host, api.watch_output, api.forget_output
-    current_cell = api.cell
+    _STATE.current_cell = api.cell
 
     async def stop_local_job(job_id: str) -> dict[str, object] | None:
         job = jobs.get(job_id)

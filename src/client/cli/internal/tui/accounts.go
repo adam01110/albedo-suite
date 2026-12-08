@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/terminalui"
 	"cmp"
 	"context"
 	"fmt"
@@ -10,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -88,7 +89,7 @@ func (g serviceGroup) rotates() bool { return len(g.Accounts) > 1 }
 func modelAccount(a daemon.Account) bool { return a.Kind != "key" && a.Kind != "service" }
 
 // serviceName is a sign-in service's label and model list.
-func (m LoginModel) serviceName(extension string) (label, blurb string) {
+func (m *LoginModel) serviceName(extension string) (label, blurb string) {
 	if i := slices.IndexFunc(accountServices, func(s accountService) bool { return s.Extension == extension }); i >= 0 {
 		return accountServices[i].Label, accountServices[i].Blurb
 	}
@@ -100,7 +101,7 @@ func (m LoginModel) serviceName(extension string) (label, blurb string) {
 
 // offeredModelServices puts the familiar subscriptions first and keeps the
 // daemon's label and detail for extensions that contribute other sign-ins.
-func (m LoginModel) offeredModelServices() []accountService {
+func (m *LoginModel) offeredModelServices() []accountService {
 	var services []accountService
 	seen := map[string]bool{}
 	for _, service := range accountServices {
@@ -125,7 +126,7 @@ func (m LoginModel) offeredModelServices() []accountService {
 
 // serviceGroups includes both offered sign-ins and providers that still hold
 // saved accounts after their sign-in goes away.
-func (m LoginModel) serviceGroups() []serviceGroup {
+func (m *LoginModel) serviceGroups() []serviceGroup {
 	var extensions []string
 	for _, service := range m.offeredModelServices() {
 		extensions = append(extensions, service.Extension)
@@ -158,7 +159,7 @@ func (m LoginModel) serviceGroups() []serviceGroup {
 }
 
 // groupOf is the service an account belongs to.
-func (m LoginModel) groupOf(account daemon.Account) (serviceGroup, bool) {
+func (m *LoginModel) groupOf(account daemon.Account) (serviceGroup, bool) {
 	for _, g := range m.serviceGroups() {
 		if g.Extension == account.Provider && modelAccount(account) {
 			return g, true
@@ -168,7 +169,7 @@ func (m LoginModel) groupOf(account daemon.Account) (serviceGroup, bool) {
 }
 
 // accountByID finds an account the daemon listed.
-func (m LoginModel) accountByID(id string) (daemon.Account, bool) {
+func (m *LoginModel) accountByID(id string) (daemon.Account, bool) {
 	i := slices.IndexFunc(m.Accounts, func(a daemon.Account) bool { return a.ID == id })
 	if i < 0 {
 		return daemon.Account{}, false
@@ -229,7 +230,7 @@ func sameKeyTarget(a, b daemon.Account) bool {
 
 // signOutConsequence says what keeps working, or stops, once the account
 // is signed out.
-func (m LoginModel) signOutConsequence(a daemon.Account) string {
+func (m *LoginModel) signOutConsequence(a daemon.Account) string {
 	switch a.Kind {
 	case "key":
 		name := keyName(a)
@@ -262,13 +263,13 @@ func (m LoginModel) signOutConsequence(a daemon.Account) string {
 }
 
 // lastOfService reports that signing out leaves its service nothing to run.
-func (m LoginModel) lastOfService(a daemon.Account) bool {
+func (m *LoginModel) lastOfService(a daemon.Account) bool {
 	return !strings.Contains(m.signOutConsequence(a), "keeps running")
 }
 
 // pendingIn reports the inline sign-in in flight for a provider, and which
 // account it signs in again, if any.
-func (m LoginModel) pendingIn(provider string) (accountID string, ok bool) {
+func (m *LoginModel) pendingIn(provider string) (accountID string, ok bool) {
 	if !m.signingInline() || m.Provider != provider {
 		return "", false
 	}
@@ -277,13 +278,13 @@ func (m LoginModel) pendingIn(provider string) (accountID string, ok bool) {
 
 // signingInline reports a sign-in started from the accounts list, which
 // stays on screen while it runs.
-func (m LoginModel) signingInline() bool {
+func (m *LoginModel) signingInline() bool {
 	return m.inline && (m.Step == StepOAuth)
 }
 
 // accountsEmpty reports the first run: nothing signed in, no key and no
 // setup, so the screen offers the sign-ins up front instead of a list.
-func (m LoginModel) accountsEmpty() bool {
+func (m *LoginModel) accountsEmpty() bool {
 	if m.destination == toolSignIns || !m.loaded || len(m.Profiles.Providers) > 0 || m.signingInline() {
 		return false
 	}
@@ -368,7 +369,7 @@ func (m *LoginModel) buildAccountsPicker() {
 	m.ChoosePicker = p
 }
 
-func (m LoginModel) pendingRow(section string) listEntry {
+func (m *LoginModel) pendingRow(section string) listEntry {
 	return listEntry{key: rowPending, section: section, name: "signing in…", draw: func(int, []int) string {
 		return chrome.DefaultStyles.Agent.Render("◌") + "  " + chrome.DefaultStyles.Agent.Render("signing in… finish in your browser")
 	}, detail: m.pendingPane}
@@ -396,7 +397,7 @@ func providerName(id, declared string) string {
 	}
 }
 
-func (m LoginModel) toolRows() []listEntry {
+func (m *LoginModel) toolRows() []listEntry {
 	var rows []listEntry
 	connected := map[string]bool{}
 	section := sectionTools
@@ -443,7 +444,7 @@ func (m LoginModel) toolRows() []listEntry {
 	return rows
 }
 
-func (m LoginModel) modelAccountRows(titles map[string]func(int) string) []listEntry {
+func (m *LoginModel) modelAccountRows(titles map[string]func(int) string) []listEntry {
 	var rows []listEntry
 	var more []listEntry
 	for _, g := range m.serviceGroups() {
@@ -493,14 +494,16 @@ func (m LoginModel) modelAccountRows(titles map[string]func(int) string) []listE
 		rows = append(rows, more...)
 	}
 	titles[sectionAdvanced] = func(width int) string { return accountsRule(sectionAdvanced, -1, "", width) }
-	rows = append(rows, listEntry{key: rowAdvanced, section: sectionAdvanced, name: "setups", desc: "models, endpoints, protocols, pins",
+	rows = append(rows, listEntry{
+		key: rowAdvanced, section: sectionAdvanced, name: "setups", desc: "models, endpoints, protocols, pins",
 		search: []string{"profiles", "advanced"},
 		draw: func(width int, hits []int) string {
 			lw, _, _ := accountColumns(width)
 			return chrome.DefaultStyles.Muted.Render("⋯") + "  " + markedCell("setups", hits, lw, lipgloss.NewStyle()) + " " +
 				chrome.DefaultStyles.Faint.Render(ansi.Truncate("models, endpoints, protocols, pins", max(1, width-lw-4), "…"))
 		},
-		detail: m.advancedPane})
+		detail: m.advancedPane,
+	})
 
 	return rows
 }
@@ -526,7 +529,7 @@ func accountsRule(label string, count int, extra string, width int) string {
 
 // groupTitle is a service's rule: its name, how many accounts it has, and
 // how they take turns, or when the first is back if every one is limited.
-func (m LoginModel) groupTitle(g serviceGroup) func(width int) string {
+func (m *LoginModel) groupTitle(g serviceGroup) func(width int) string {
 	extra := ""
 	if back, all := g.allLimited(); all {
 		extra = chrome.DefaultStyles.Faint.Render("· ") + chrome.DefaultStyles.Warning.Render("all limited · back "+clock(back))
@@ -566,13 +569,14 @@ func accountPlan(a daemon.Account) string {
 
 // accountRow is one account: its state, label, plan, status, and its place
 // in the rotation when the service has several.
-func (m LoginModel) accountRow(a daemon.Account, section string, g serviceGroup, index int) listEntry {
+func (m *LoginModel) accountRow(a daemon.Account, section string, g serviceGroup, index int) listEntry {
 	place := ""
 	if g.rotates() {
 		place = fmt.Sprintf("#%d", index+1)
 	}
 	plan := accountPlan(a)
-	return listEntry{key: rowAccount + a.ID, section: section, name: a.Label, desc: plan, search: []string{a.Email},
+	return listEntry{
+		key: rowAccount + a.ID, section: section, name: a.Label, desc: plan, search: []string{a.Email},
 		draw: func(width int, hits []int) string {
 			lw, pw, sw := accountColumns(width)
 			dot, short, _ := accountState(a)
@@ -580,18 +584,19 @@ func (m LoginModel) accountRow(a daemon.Account, section string, g serviceGroup,
 			return dot + "  " + markedCell(a.Label, hits, lw, lipgloss.NewStyle()) + " " +
 				chrome.DefaultStyles.Muted.Render(chrome.Cell(plan, pw-1, false)) + " " + status + chrome.DefaultStyles.Faint.Render(place)
 		},
-		detail: func(width int) []string { return m.accountPane(a, width) }}
+		detail: func(width int) []string { return m.accountPane(a, width) },
+	}
 }
 
 // addRow closes a section with what adds to it.
-func (m LoginModel) addRow(key, section, label string, pane func(int) []string) listEntry {
+func (m *LoginModel) addRow(key, section, label string, pane func(int) []string) listEntry {
 	return listEntry{key: key, section: section, name: label, draw: func(width int, hits []int) string {
 		return chrome.DefaultStyles.Muted.Render("+") + "  " + markedCell(label, hits, max(1, width-3), chrome.DefaultStyles.Muted)
 	}, detail: pane}
 }
 
 // moreRow is a service not signed in to yet, with what it brings.
-func (m LoginModel) moreRow(key, label, blurb string, pane func(int) []string) listEntry {
+func (m *LoginModel) moreRow(key, label, blurb string, pane func(int) []string) listEntry {
 	return listEntry{key: key, section: sectionMore, name: label, desc: blurb, draw: func(width int, hits []int) string {
 		lw, _, _ := accountColumns(width)
 		line := chrome.DefaultStyles.Muted.Render("+") + "  " + markedCell(label, hits, lw, lipgloss.NewStyle())
@@ -604,7 +609,7 @@ func (m LoginModel) moreRow(key, label, blurb string, pane func(int) []string) l
 
 // accountPane is what an account's detail says: its status, models and
 // place, then what enter or ctrl+x does with it.
-func (m LoginModel) accountPane(a daemon.Account, width int) []string {
+func (m *LoginModel) accountPane(a daemon.Account, width int) []string {
 	service, blurb := m.serviceName(a.Provider)
 	switch a.Kind {
 	case "key":
@@ -674,7 +679,7 @@ func toggleVerb(a daemon.Account) string {
 
 // readyServiceBesides names another service with an account that can run
 // now, for sessions to move to.
-func (m LoginModel) readyServiceBesides(extension string) string {
+func (m *LoginModel) readyServiceBesides(extension string) string {
 	for _, g := range m.serviceGroups() {
 		if g.Extension == extension {
 			continue
@@ -689,7 +694,7 @@ func (m LoginModel) readyServiceBesides(extension string) string {
 }
 
 // servicePane is what adding an account to a service says.
-func (m LoginModel) servicePane(g serviceGroup) func(int) []string {
+func (m *LoginModel) servicePane(g serviceGroup) func(int) []string {
 	return func(width int) []string {
 		lines := paneTitle(g.Label, g.Blurb, width)
 		note := "enter opens " + g.Label + "'s sign-in page in your browser. Nothing else to answer."
@@ -700,21 +705,21 @@ func (m LoginModel) servicePane(g serviceGroup) func(int) []string {
 	}
 }
 
-func (m LoginModel) keysPane() func(int) []string {
+func (m *LoginModel) keysPane() func(int) []string {
 	return func(width int) []string {
 		lines := paneTitle("API key or endpoint", keyBlurb, width)
 		return append(lines, paneNote("enter lists the key providers: OpenRouter, Mistral, Bedrock, Vertex, any OpenAI- or Anthropic-compatible endpoint.", width)...)
 	}
 }
 
-func (m LoginModel) advancedPane(width int) []string {
+func (m *LoginModel) advancedPane(width int) []string {
 	lines := paneTitle("Setups", "advanced", width)
 	return append(lines, paneNote("Press enter to view your named setups. View starting models, endpoints, protocols, keys, and accounts pinned to a setup.", width)...)
 }
 
 // pendingPane is the sign-in in flight: the link to finish it on another
 // machine, and where the account will go.
-func (m LoginModel) pendingPane(width int) []string {
+func (m *LoginModel) pendingPane(width int) []string {
 	label, _ := m.serviceName(m.Provider)
 	lines := paneTitle("signing in to "+label, "", width)
 	if !m.acceptsSignInInput() {
@@ -754,7 +759,7 @@ func (m LoginModel) pendingPane(width int) []string {
 }
 
 // accountsHints are the keys for the highlighted row of the accounts list.
-func (m LoginModel) accountsHints() []chrome.Hint {
+func (m *LoginModel) accountsHints() []chrome.Hint {
 	if m.signingInline() {
 		if m.signInOver() {
 			return []chrome.Hint{{Key: "enter", Does: "try again"}, {Key: "esc", Does: "back"}}
@@ -809,7 +814,7 @@ func (m LoginModel) accountsHints() []chrome.Hint {
 
 // accountsFooter is the list's keys with the status or error beside them,
 // or the sign-out question.
-func (m LoginModel) accountsFooter(render chrome.FooterRenderer, width int) string {
+func (m *LoginModel) accountsFooter(render chrome.FooterRenderer, width int) string {
 	if m.Step == StepRemove {
 		return m.signOutFooter(render, width)
 	}
@@ -839,7 +844,7 @@ func (m LoginModel) accountsFooter(render chrome.FooterRenderer, width int) stri
 
 // signOutFooter asks before signing out, saying what keeps running or
 // stops: the question and its consequence on one row when they fit.
-func (m LoginModel) signOutFooter(render chrome.FooterRenderer, width int) string {
+func (m *LoginModel) signOutFooter(render chrome.FooterRenderer, width int) string {
 	if m.Removing.Kind != "account" {
 		return m.confirm.RenderFooter(render, width, m.Error)
 	}
@@ -1055,8 +1060,8 @@ func (m *LoginModel) signedIn(account daemon.Account) tea.Cmd {
 		}
 	}
 	back := m.backToChoose()
-	gen := m.Generation
-	return tea.Batch(back, func() tea.Msg { return m.listSignIns(m.readCtx, gen) })
+	conn, ctx, gen := m.Conn, m.readCtx, m.Generation
+	return tea.Batch(back, func() tea.Msg { return listSignIns(ctx, conn, gen) })
 }
 
 // chooseKeyProvider lists the providers an API key or endpoint can be set
@@ -1073,7 +1078,7 @@ func (m *LoginModel) chooseKeyProvider() tea.Cmd {
 
 // firstRunRows are the first run's choices: the sign-in services the daemon
 // offers, then everything else.
-func (m LoginModel) firstRunRows() []loginItem {
+func (m *LoginModel) firstRunRows() []loginItem {
 	var rows []loginItem
 	for _, service := range m.offeredModelServices() {
 		rows = append(rows, loginItem{ID: rowMore + service.Extension, Label: service.Label, Detail: joinDetail(service.Plans, service.Blurb)})
@@ -1109,7 +1114,7 @@ func (m *LoginModel) firstRunKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // firstRunList keeps the active connection choice visible on short terminals.
-func (m LoginModel) firstRunList(width, height int, pick *terminalui.RowPick) []string {
+func (m *LoginModel) firstRunList(width, height int, pick *terminalui.RowPick) []string {
 	width = max(1, width-1)
 	lines := []string{"", "  " + chrome.DefaultStyles.Bold.Render("connect a provider"), ""}
 	rows := m.firstRunRows()
