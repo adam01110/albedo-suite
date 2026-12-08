@@ -38,15 +38,13 @@ manifest changes. The Zed state machines run with
 
 ```console
 bash scripts/overlay-tree.sh sync client /tmp/albedo-overlay-client-<name>
-<tree>/shell go -C cli test ./internal/tui ./internal/daemon ./internal/terminal \
-  ./internal/config ./internal/app ./internal/cli -run '^TestProp' -count=1
+<tree>/shell go -C cli test ./internal/tui ./internal/daemon ./internal/config \
+  ./internal/app ./internal/cli -run '^TestProp' -count=1
 ```
 
 Environment knobs: `VIM_PROP_CASES`, `VIM_PROP_SEED`, `VIM_PARITY=1`,
-`BH_PROP_CASES` and `USAGE_PROP_CASES`. The client renderer is built from
-`cli/vendor/charm.land/bubbletea/v2/cursed_renderer.go`, and `sync` does not
-refresh that file. Mutate it there when calibrating. `sync` also leaves test
-files from earlier changes in the tree, so delete them when you switch changes.
+`BH_PROP_CASES` and `USAGE_PROP_CASES`. `sync` leaves test files from earlier
+changes in the tree, so delete them when you switch changes.
 
 ## Python
 

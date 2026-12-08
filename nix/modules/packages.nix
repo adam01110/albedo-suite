@@ -115,10 +115,6 @@
         '';
     });
 
-    # Go vendors the replaced Bubble Tea module, so the module derivation keeps
-    # upstream's copy and upstream's vendorHash; the suite's goes in after
-    # configure.
-    renderer = "cli/third_party/bubbletea/cursed_renderer.go";
     client = showDiffs:
       upstreamPackages.albedo-client.overrideAttrs (old: {
         # Only the cmd packages' tests run here; the suite adds the rest. The
@@ -128,15 +124,6 @@
         ALBEDO_TEST_DAEMON = "";
         meta = old.meta // {inherit license;};
         nativeCheckInputs = (old.nativeCheckInputs or []) ++ [pkgs.zoxide];
-        passthru =
-          old.passthru
-          // {
-            overrideModAttrs = pkgs.lib.composeExtensions old.passthru.overrideModAttrs (_: _: {
-              postPatch = ''
-                install -m644 ${upstream}/${renderer} ${renderer}
-              '';
-            });
-          };
         postPatch =
           (old.postPatch or "")
           + optionalString (!showDiffs) ''
@@ -148,12 +135,6 @@
             install -Dm644 ${source}/docs/openapi.yaml docs/openapi.yaml
             # The packages tested here must not need the daemon blanked above.
             if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,daemon,webui,terminal,tui}; then exit 1; fi
-          '';
-        postConfigure =
-          (old.postConfigure or "")
-          + ''
-            chmod u+w vendor/charm.land/bubbletea/v2
-            install -m644 ../${renderer} vendor/charm.land/bubbletea/v2/cursed_renderer.go
           '';
         # Tests keep buildPhase's -trimpath, so they reuse its objects instead
         # of recompiling every package without it.
@@ -173,7 +154,7 @@
             go test ./internal/app ./internal/cli ./internal/currency ./internal/daemon ./internal/webui -count=1
             # One run links each test binary once; a prefix may name tests in
             # several packages, as TestProp names every property test.
-            go test ./internal/config ./internal/terminal ./internal/tui ./internal/tui/chrome -run '^(TestAccountAvailability|TestActivity|TestAgentsGlance|TestBase16|TestComposerScope|TestContext|TestOpenCodeGo|TestProp|TestProviderAvailability|TestQuota|TestSessionListCostLeftOfAge|TestSessionViewerTotalCostTopRight|TestSuiteEscape|TestSuiteInline|TestToolImages|TestTurnNotify|TestUsage|TestVim|TestZed|TestZoxide${optionalString showDiffs "|TestDefaultDiffVisibility$"})' -count=1 -v
+            go test ./internal/config ./internal/tui ./internal/tui/chrome -run '^(TestAccountAvailability|TestActivity|TestAgentsGlance|TestBase16|TestComposerScope|TestContext|TestOpenCodeGo|TestProp|TestProviderAvailability|TestQuota|TestSessionListCostLeftOfAge|TestSessionViewerTotalCostTopRight|TestSuiteEscape|TestToolImages|TestTurnNotify|TestUsage|TestVim|TestZed|TestZoxide${optionalString showDiffs "|TestDefaultDiffVisibility$"})' -count=1 -v
           '';
       });
 

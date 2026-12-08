@@ -50,13 +50,6 @@ sync_tree() {
     install -m644 "$(cat "$dir/.src")/$name" "$root/$name"
     echo "pristine (unresolved): $name" >&2
   done
-  # Go builds the replaced Bubble Tea module from vendor/, as the package's
-  # postConfigure installs it.
-  vendored=$root/cli/vendor/charm.land/bubbletea/v2
-  if [ "$component" = client ] && [ -d "$vendored" ]; then
-    chmod u+w "$vendored"
-    install -m644 src/client/cli/third_party/bubbletea/cursed_renderer.go "$vendored/cursed_renderer.go"
-  fi
   (cd "src/$component" && find . \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort) >"$dir/.overlay"
   echo "tree: $(cat "$dir/.tree")"
 }

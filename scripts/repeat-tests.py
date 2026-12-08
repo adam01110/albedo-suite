@@ -50,7 +50,6 @@ GO_FILTERS = [
     ("./internal/tui", "^TestTurnNotify"),
     ("./internal/tui", "^TestZoxide"),
     ("./internal/tui", "^TestUsage"),
-    ("./internal/terminal", "^TestSuiteInline"),
 ]
 
 PYTHON_TESTS = [

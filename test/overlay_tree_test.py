@@ -100,19 +100,6 @@ class SyncTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.contents()["build/out.o"], "object\n")
 
-    def test_client_sync_reinstalls_the_vendored_renderer(self):
-        renderer = "cli/third_party/bubbletea/cursed_renderer.go"
-        vendored = self.tree / "cli/vendor/charm.land/bubbletea/v2"
-        self.write(self.checkout / "src/client", renderer, "renderer v2\n")
-        self.write(vendored, "cursed_renderer.go", "renderer v1\n")
-        # Vendored module directories are read-only, as configurePhase leaves them.
-        vendored.chmod(0o555)
-        self.addCleanup(vendored.chmod, 0o755)
-        self.sync("client")
-        self.assertEqual(
-            (vendored / "cursed_renderer.go").read_text(), "renderer v2\n"
-        )
-
 
 if __name__ == "__main__":
     unittest.main()
