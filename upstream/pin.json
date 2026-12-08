@@ -47,6 +47,7 @@
     "extensions/mcp/src/albedo_ext_mcp/extension.gleam",
     "extensions/mcp/src/albedo_ext_mcp/lazy.gleam",
     "extensions/mcp/src/albedo_ext_mcp/loads.gleam",
+    "extensions/mcp/src/albedo_ext_mcp/transfer.gleam",
     "extensions/memory/src/albedo_ext_memory/extension.gleam",
     "extensions/memory/src/albedo_ext_memory/files.gleam",
     "extensions/opencode_go/src/albedo_ext_opencode_go/catalog.gleam",
@@ -82,6 +83,8 @@
     "python/albedo_plugins/run.py",
     "python/albedo_plugins/skills.py",
     "python/albedo_rtk.py",
-    "python/albedo_ssh.py"
+    "python/albedo_ssh.py",
+    "test/vulture_whitelist.py",
+    "tools/marmot/schema.sql"
   ]
 }

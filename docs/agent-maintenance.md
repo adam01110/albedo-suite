@@ -124,13 +124,19 @@ nix fmt
 nix build .#albedo-defaults .#albedo-patched
 nix flake check
 python3 scripts/test-e2e.py --source /path/to/source --package /path/to/package
+python3 scripts/test-e2e.py --harness --source /path/to/source --package /path/to/package
 ```
 
-The paths in the last command are placeholders: use the selected package's
+The paths in the last two commands are placeholders: use the selected package's
 `source` (pinned upstream plus the overlay, so scenarios read the suite's
 contract and kernel Python) and its actual built output, never a mutable sibling checkout or an
 installed package from a different pin. The development shell materializes
 `.direnv/albedo-upstream` for Python tooling; it is not an editable source tree.
+Recheck `HARNESS_UNSUPPORTED` in `scripts/test-e2e.py` after each update: a
+deselected test that upstream fixed or renamed must leave the list. Overlay
+Python must stay clean under upstream's `ruff`, `ty`, `test/lint_types.py` and
+`vulture`; model-facing or test-read symbols go into the overlaid
+`test/vulture_whitelist.py` under `_suite_symbols`.
 Inspect formatter changes. `src/**` is excluded from treefmt, so validate source
 formatting using the relevant upstream tools after edits are complete.
 

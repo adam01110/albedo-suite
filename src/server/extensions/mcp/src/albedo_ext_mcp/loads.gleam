@@ -7,7 +7,6 @@ import albedo_clock
 import albedo_sdk/extension
 import albedo_sdk/page
 import albedo_sdk/storage
-import albedo_sdk/transfer
 import albedo_sqlite
 import gleam/dynamic/decode
 import gleam/list
@@ -33,14 +32,6 @@ CREATE TABLE IF NOT EXISTS mcp_loads (
 
 pub fn initialise_schema(db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(schema, on: db)
-}
-
-/// `adapter` carrying moved sessions' load history too.
-pub fn transferred(adapter: transfer.Adapter) -> transfer.Adapter {
-  transfer.Adapter(..adapter, tables: [
-    transfer.Table("mcp_loads", 1, "session IN (SELECT id FROM transfer_scope)"),
-    ..adapter.tables
-  ])
 }
 
 pub fn forget(db: sqlight.Connection, session: String) -> Result(Nil, String) {

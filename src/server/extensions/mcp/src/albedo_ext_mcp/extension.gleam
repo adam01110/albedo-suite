@@ -238,7 +238,7 @@ pub fn configured_extension() -> extension.Extension {
     "Model Context Protocol servers with session-owned connections",
     [],
     [
-      extension.TransferPlugin(loads.transferred(transfer.adapter())),
+      extension.TransferPlugin(transfer.adapter()),
       // Defaulted columns: a build without them reads the rows it knows.
       extension.MigrationPlugin(extension.column_migration(
         "mcp_event_filters",

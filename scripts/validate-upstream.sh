@@ -21,6 +21,8 @@ UV_TEST_WHEELS=$(nix build --no-update-lock-file --no-link --print-out-paths .#a
 export UV_TEST_WHEELS
 uv=$(nix build --no-update-lock-file --no-link --print-out-paths --impure --expr '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs {}).uv')
 export PATH="${python%/*}:$uv/bin:$PATH"
+# Upstream's Python harness tests, against the same source and package.
+"$python" scripts/test-e2e.py --harness --source "$source_path" --package "$package_path" -j 6
 # Cases the flake checks already ran against the same package are skipped.
 skip=()
 for case in $(grep -oP -- '--case \K\S+' nix/modules/checks.nix); do

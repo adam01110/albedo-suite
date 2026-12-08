@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Run isolated pinned upstream E2E scenarios and the suite's own cases against
-an explicitly supplied build."""
+"""Run isolated pinned upstream E2E scenarios and the suite's own cases, or
+upstream's Python harness tests, against an explicitly supplied build."""
 
 import argparse
 import hashlib
@@ -42,6 +42,47 @@ UNSUPPORTED = {
     "lifecycle_test.py": "rebuilds the daemon from source with gleam",
     "move_versions_test.py": "builds a reference daemon from a git checkout",
     "photon_test.py": "the suite does not ship the iMessage bridge",
+}
+
+# Upstream harness tests that contradict an intentional suite change, or that
+# a packaged run on this interpreter or host cannot pass.
+SEARCHES = "searches need the daemon's FFF worker; the suite has no rg fallback"
+HARNESS_UNSUPPORTED = {
+    **{
+        f"test/harness/files_plugin_test.py::{name}": SEARCHES
+        for name in (
+            "test_a_clipped_search_returns_truncated_rows",
+            "test_an_empty_find_says_what_was_searched_and_skipped",
+            "test_fallback_search_globs_relative_and_absolute_targets",
+            "test_find_searches_workspace_and_returns_context",
+            "test_globbed_matches_ripgrep_relative_and_slashless_patterns",
+            "test_paths_globs_with_color_enabled_in_ripgrep_config",
+            "test_paths_searches_a_list_of_directories_with_a_list_of_globs",
+            "test_reads_and_searches_refuse_the_secret_store",
+        )
+    },
+    "test/harness/fx_plugins_test.py::"
+    "test_find_and_paths_accept_path_and_pathlike_in_kernel": SEARCHES,
+    "test/harness/plugin_rpc_contract_test.py::"
+    "test_find_reports_status_two_even_with_clipped_output": SEARCHES,
+    "test/harness/remote_kernel_test.py::"
+    "test_typed_composites_carry_a_reference_and_their_value": SEARCHES,
+    "test/harness/run_environment_test.py::"
+    "test_cargo_runs_through_mbx_without_what_keeps_builds_apart": (
+        "the suite runs cargo build through RTK, which condenses its output"
+    ),
+    "test/harness/kernel_link_test.py::"
+    "test_a_frame_nested_past_the_reader_is_refused_as_invalid": (
+        "Python 3.15's JSON reader no longer recurses on deep nesting"
+    ),
+    "test/harness/restart_web_test.py::"
+    "test_only_active_units_of_this_package_restart": (
+        "reads /usr/bin/albedo-web, which NixOS envfs resolves to the installed one"
+    ),
+    "test/harness/storage_maintenance_test.py::"
+    "test_death_or_eof_during_delete_and_vacuum_releases_ownership": (
+        "starts albedo@@main, which a packaged shipment does not have"
+    ),
 }
 
 
@@ -113,12 +154,25 @@ def scenarios(source):
     return {path.name: path.relative_to(source).as_posix() for path in sorted(found)}
 
 
-def run_cases(source, environment, paths, jobs, *, retry=False):
+def run_cases(source, environment, paths, jobs, *, retry=False, deselect=()):
     """One pytest-xdist invocation over `paths`; a retry reruns only the last
     run's failures, one at a time."""
     command = [sys.executable, "-B", "-m", "pytest", "-n", str(jobs)]
+    command += [f"--deselect={test}" for test in deselect]
     command += ["--lf", "--last-failed-no-failures", "none"] if retry else ["--dist", "worksteal"]
     return subprocess.run([*command, *paths], cwd=source, env=environment).returncode
+
+
+def run_retried(source, environment, paths, args, *, deselect=()):
+    status = run_cases(source, environment, paths, args.jobs, deselect=deselect)
+    if status in (0, 5) or args.no_retry:
+        return status
+    # Load-sensitive tests are retried alone; a pass is reported as flaky.
+    print("retrying the failed tests serially", file=sys.stderr)
+    retried = run_cases(source, environment, paths, 1, retry=True, deselect=deselect)
+    if retried == 0:
+        print("FLAKY (passed on serial retry)", file=sys.stderr)
+    return retried
 
 
 def main():
@@ -128,6 +182,11 @@ def main():
         "--suite", type=Path, default=Path(__file__).resolve().parents[1]
     )
     parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument(
+        "--harness",
+        action="store_true",
+        help="run upstream's test/harness instead of the E2E scenarios",
+    )
     parser.add_argument("--case", action="append", help="scenario file basename")
     parser.add_argument("--skip-case", action="append", default=[])
     parser.add_argument("-j", "--jobs", type=int, default=2, help="daemons at once")
@@ -151,12 +210,13 @@ def main():
     )
 
     with tempfile.TemporaryDirectory(prefix="albedo-suite-e2e-") as directory:
-        # Kernel-upgrade fixtures expect a writable shipment beside the launcher.
+        # Kernel-upgrade fixtures expect a writable shipment beside the
+        # launcher; harness tests also reseal and rewrite package ebins.
         shipment = Path(directory) / "daemon"
         shipment.mkdir()
         for entry in (args.package / "lib/albedo").iterdir():
             target = shipment / entry.name
-            if entry.name == "albedo":
+            if entry.name == "albedo" or (args.harness and entry.is_dir()):
                 shutil.copytree(
                     entry,
                     target,
@@ -174,6 +234,14 @@ def main():
         source = Path(directory) / "source"
         prepare_source(args.source, source, args.suite)
         link_cli(source, args.package)
+        if args.harness:
+            return run_retried(
+                source,
+                environment,
+                ["test/harness"],
+                args,
+                deselect=HARNESS_UNSUPPORTED,
+            )
         known = scenarios(source)
         unknown = sorted({*(args.case or ()), *args.skip_case} - known.keys())
         if unknown:
@@ -186,15 +254,7 @@ def main():
         ]
         if not paths:
             parser.error("no E2E cases selected")
-        status = run_cases(source, environment, paths, args.jobs)
-        if status in (0, 5) or args.no_retry:
-            return status
-        # Load-sensitive tests are retried alone; a pass is reported as flaky.
-        print("retrying the failed tests serially", file=sys.stderr)
-        retried = run_cases(source, environment, paths, 1, retry=True)
-        if retried == 0:
-            print("FLAKY (passed on serial retry)", file=sys.stderr)
-        return retried
+        return run_retried(source, environment, paths, args)
 
 
 if __name__ == "__main__":

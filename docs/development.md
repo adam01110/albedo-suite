@@ -106,6 +106,14 @@ unshipped iMessage bridge, or contradict the suite's reduced prompt reference.
 Use `--case <basename>` for focused work; omit it for the full upstream-update
 run.
 
+`--harness` runs upstream's Python harness tests (`test/harness`) on the same
+source and package instead, as upstream's `test.sh harness` does, with a
+writable copy of the package's compiled applications as the daemon snapshot.
+`HARNESS_UNSUPPORTED` deselects the tests that contradict a suite change (file
+searches need the daemon's FFF worker and the suite has no rg fallback; RTK
+condenses `cargo build` output) or that a packaged run cannot pass (Python 3.15's
+non-recursive JSON reader, NixOS envfs, `albedo@@main`), each with its reason.
+
 Tests use fake providers, temporary homes and local servers. They do not
 activate your configuration, read your credentials or contact live providers.
 The runner waits for kernel reattachment before testing a forced upgrade. It
@@ -369,7 +377,8 @@ upstream path changed between the pins, for changelog and retirement review.
 
 After a successful local update, run `bash scripts/validate-upstream.sh`. This
 rejects leftover conflict markers, then runs updater fixtures, formatting
-verification, both builds, all flake checks, and the isolated E2E case set using
+verification, both builds, all flake checks, upstream's harness tests, and the
+isolated E2E case set using
 the candidate package's `source` and built output. Cases that a flake
 check already ran against the same package (`--case` in `nix/modules/checks.nix`)
 are skipped. Extra arguments go to `scripts/test-e2e.py`, for example
