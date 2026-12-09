@@ -1,0 +1,23 @@
+name = "albedo_ext_zed"
+version = "0.1.0"
+description = "The Zed extension: Zed-hosted models over its native streaming API, browser sign-in and account quota (albedo-suite)"
+# The albedo repository's licence; see robot-docs/workspace-packages.md.
+licences = ["AGPL-3.0-only"]
+gleam = ">= 1.19.0"
+target = "erlang"
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+gleam_json = ">= 3.1.0 and < 4.0.0"
+albedo_anthropic = { path = "../../packages/albedo_anthropic" }
+albedo_gemini = { path = "../../packages/albedo_gemini" }
+albedo_http = { path = "../../packages/albedo_http" }
+albedo_model = { path = "../../packages/albedo_model" }
+albedo_model_stream = { path = "../../packages/albedo_model_stream" }
+albedo_openai = { path = "../../packages/albedo_openai" }
+albedo_opencode = { path = "../../packages/albedo_opencode" }
+albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_sse = { path = "../../packages/albedo_sse" }
+
+[dev_dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"

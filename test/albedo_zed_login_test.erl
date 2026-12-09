@@ -888,7 +888,7 @@ refresh_cases() ->
         [T1] = lists:usort(Tokens),
         [{_,1}] = ets:lookup(zed_login_fixture,{<<"/client/llm_tokens">>,<<"51 editor-test-secret">>}),
         {ok,T2} = albedo_zed_auth:access(Home,<<"two">>), true = T1 =/= T2,
-        {some,<<"albedo:zed:profile:two">>} = albedo_zed_auth:catalog_endpoint(Home,<<"two">>,none),
+        {some,<<"albedo:zed:profile:two">>} = 'albedo@session@session_provider':profile_endpoint(Home,<<"two">>),
         {ok,T2} = albedo_zed_auth:access_account(Home,<<"two-account">>),
         {ok,{<<"https://cloud.zed.dev">>,T2}} = albedo_zed:access(Home,<<"two">>),
         {ok,A} = ?CREDS:accounts(?CREDS:path(Home)),

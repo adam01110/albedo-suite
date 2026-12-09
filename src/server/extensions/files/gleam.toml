@@ -1,0 +1,16 @@
+name = "albedo_ext_files"
+version = "0.1.0"
+description = "The files extension: read, search and edit workspace files and read uploaded images from the kernel's Python"
+# The albedo repository's licence; see robot-docs/workspace-packages.md.
+licences = ["AGPL-3.0-only"]
+gleam = ">= 1.19.0"
+target = "erlang"
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+gleam_json = ">= 3.1.0 and < 4.0.0"
+albedo_json = { path = "../../packages/albedo_json" }
+albedo_sdk = { path = "../../packages/albedo_sdk" }
+
+[dev_dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"

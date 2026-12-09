@@ -172,12 +172,13 @@ fn case_generator() -> qcheck.Generator(Case) {
   let active = at(names_here, 0) |> result.unwrap("default")
   use parent <- qcheck.bind(pick(["", "missing", "none", ..names_here]))
   use parent_model <- qcheck.bind(pick(["m1", "m2", "m99", "a/b"]))
-  let requests = [
-    "m1", "m99", "a/b",
-    ..list.flat_map(names_here, fn(name) {
-      [name <> "/m1", name <> "/a/b", name <> "/m99"]
-    }),
-  ]
+  let requests =
+    list.append(
+      ["m1", "m99", "a/b"],
+      list.flat_map(names_here, fn(name) {
+        [name <> "/m1", name <> "/a/b", name <> "/m99"]
+      }),
+    )
   use extra <- qcheck.bind(subset(requests))
   qcheck.return(Case(
     "",
@@ -461,7 +462,7 @@ fn expected_available(c: Case) -> List(String) {
   }
   let entries = fn(profile: Profile) {
     list.map(
-      list.unique([profile.model, ..group_of(c, profile).models]),
+      list.unique(list.prepend(group_of(c, profile).models, profile.model)),
       fn(model) { profile.name <> "/" <> model },
     )
   }
@@ -545,7 +546,7 @@ pub fn main() -> Nil {
     let h = b.host
     let disabled = list.filter(c.profiles, fn(profile) { !profile.enabled })
     list.each(disabled, fn(profile) {
-      list.each(list.append([profile.model, ..group_of(c, profile).models], ["m1"]), fn(model) {
+      list.each(list.append(list.prepend(group_of(c, profile).models, profile.model), ["m1"]), fn(model) {
         let request = profile.name <> "/" <> model
         let found =
           child_models.resolve(h, c.home, info(c, c.parent_model), request)
@@ -580,7 +581,7 @@ pub fn main() -> Nil {
       case profile.enabled {
         False -> Nil
         True ->
-          list.each(list.unique([profile.model, ..group_of(c, profile).models]), fn(model) {
+          list.each(list.unique(list.prepend(group_of(c, profile).models, profile.model)), fn(model) {
             let found =
               child_models.resolve(
                 h,

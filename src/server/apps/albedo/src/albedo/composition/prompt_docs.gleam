@@ -2,6 +2,7 @@
 
 import albedo_sdk/extension
 import albedo_sdk/host
+import gleam/bool
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -86,19 +87,26 @@ pub fn route(items: List(extension.Prepared)) -> host.Route {
           decode.run(args, decode.field("topic", decode.string, decode.success))
           |> result.replace_error(#("invalid", "expected topic (string)")),
         )
-        case list.contains(names, topic) {
-          True ->
-            documented
-            |> list.filter(fn(item) { item.extension == topic })
-            |> list.map(fn(item) { item.value.instructions })
-            |> string.join("\n")
-            |> json.string
-            |> Ok
-          False ->
-            Error(#("unavailable", "no active API documentation for " <> topic))
-        }
+        read(documented, names, topic)
       }
       _ -> Error(#("invalid", "unknown api_docs operation"))
     }
   })
+}
+
+fn read(
+  documented: List(extension.Prepared),
+  names: List(String),
+  topic: String,
+) -> Result(json.Json, #(String, String)) {
+  use <- bool.guard(
+    !list.contains(names, topic),
+    Error(#("unavailable", "no active API documentation for " <> topic)),
+  )
+  documented
+  |> list.filter(fn(item) { item.extension == topic })
+  |> list.map(fn(item) { item.value.instructions })
+  |> string.join("\n")
+  |> json.string
+  |> Ok
 }

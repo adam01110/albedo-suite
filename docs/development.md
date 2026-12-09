@@ -9,10 +9,15 @@ adds. Edit them as ordinary Gleam, Erlang, Python and Go source.
 Upstream is a Gleam workspace: the daemon is `apps/albedo`, extensions are
 packages under `extensions/`, shared libraries under `packages/`, and kernel
 Python under `python/`. A suite file goes
-in the package whose dependencies it already uses: package manifests stay
-upstream's, because upstream's per-library builds and its shared Hex derivation
-are generated from them. Suite-only providers and extensions that need core modules live in the
-daemon as `apps/albedo/src/albedo_ext_<name>/`.
+in the package whose dependencies it already uses. Suite-only extensions (zed,
+formatter, linter, lsp) are workspace packages under `extensions/<name>/`, as
+upstream's are: upstream's Nix discovers them, and the overlaid
+`apps/albedo/gleam.toml` and `manifest.toml` add them to the daemon. Core
+reaches them only through the registry's import of their top module,
+`albedo_ext_<name>`, and plugin contracts, as upstream's Gleam lint requires;
+`checks.gleam-lint` runs that lint over the overlaid source with the suite's
+tests beside upstream's. A changed package dependency needs its manifest
+regenerated with `gleam deps download` in an overlay tree.
 
 `nix/modules/packages.nix` builds with upstream's own flake, locked as the
 `albedo` input. It checks the input against the revision and hash in
@@ -250,7 +255,7 @@ failed servers still require explicit `lsp.close()` before retrying. Idle cleanu
 does not discard pending edit checks or run as a session background job.
 
 LSP owns `albedo_lsp.py`, `albedo_plugins/lsp.py`,
-`apps/albedo/src/albedo_ext_lsp/extension.gleam` and `nix/home-manager/lsp.nix`.
+`extensions/lsp/` and `nix/home-manager/lsp.nix`.
 Retirement also removes its file-write tracking in `albedo_plugins/files.py`,
 its import/registration in `extensions.gleam`, its
 settings/enable wiring in `runtime.nix`, its Home Manager import, and its tests
@@ -258,7 +263,7 @@ and fixture. Replace Infra's `albedo/lsp.nix` declaration with native settings
 before removing its suite options.
 
 Formatter owns `albedo_formatter.py`, `albedo_plugins/formatter.py`,
-`apps/albedo/src/albedo_ext_formatter/extension.gleam` and
+`extensions/formatter/` and
 `nix/home-manager/formatter.nix`. Retirement also removes file-write tracking in
 `albedo_plugins/files.py`, its optional stage in `files.check()`, and formatter
 registration/settings. Final-acceptance hook support has been retired; native
@@ -266,7 +271,7 @@ streaming and Stop behavior are unchanged. Compare replacements before deletion;
 other suite changes may share a file. Keep lazy MCP and diff-display changes.
 
 Linter owns `albedo_linter.py`, `albedo_plugins/linter.py`,
-`apps/albedo/src/albedo_ext_linter/extension.gleam` and
+`extensions/linter/` and
 `nix/home-manager/linter.nix`. Retirement also removes its file-write tracking
 in `albedo_plugins/files.py`, its `linting` stage in `files.check()`, its
 registration in `extensions.gleam`, its settings/enable wiring in `runtime.nix`,

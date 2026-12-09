@@ -1,5 +1,5 @@
 -module(albedo_session_cost).
--export([estimate_rows/2, estimate_grouped/2, revision/1]).
+-export([price_rows/2, price_grouped/2, revision/1]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -12,7 +12,7 @@ revision(Catalog) ->
     end.
 
 %% Rows lead with their session; each session is priced on its own rows.
-estimate_grouped(Prices, Rows) ->
+price_grouped(Prices, Rows) ->
     Grouped = lists:foldl(fun(Row, Acc) ->
         [Session | Rest] = row_list(Row),
         maps:update_with(Session, fun(Rs) -> [Rest | Rs] end, [Rest], Acc)
@@ -21,10 +21,16 @@ estimate_grouped(Prices, Rows) ->
     [{Session, sum(Resolved, SessionRows)} ||
         {Session, SessionRows} <- maps:to_list(Grouped)].
 
+%% A generated `PendingRowsRow`: nullable token counts arrive as options.
+row_list({pending_rows_row, Session, Profile, Endpoint, Model, I, C, Cr, W5, W1, O, Outcome, Count}) ->
+    [Session, Profile, Endpoint, Model | [option(N) || N <- [I, C, Cr, W5, W1, O]]] ++ [Outcome, Count];
 row_list(Row) when is_tuple(Row) -> tuple_to_list(Row);
 row_list(Row) when is_list(Row) -> Row.
 
-estimate_rows(Prices, Rows0) ->
+option({some, N}) -> N;
+option(none) -> undefined.
+
+price_rows(Prices, Rows0) ->
     Rows = lists:map(fun row_list/1, Rows0),
     sum(resolve(Prices, Rows), Rows).
 

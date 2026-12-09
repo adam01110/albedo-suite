@@ -269,7 +269,7 @@ fn history(blocks: List(Block)) -> #(List(types.Input), List(Expect)) {
   #(list.reverse(inputs), list.reverse(expects))
 }
 
-fn same_json(actual: Json, expected: Json) {
+fn same_json(actual: Json, expected: Json) -> Nil {
   let assert Ok(actual) = json.parse(json.to_string(actual), decode.dynamic)
   let assert Ok(expected) =
     json.parse(json.to_string(expected), decode.dynamic)
@@ -284,7 +284,7 @@ fn field_string(value: Json, key: String) -> Result(String, Nil) {
   |> result.replace_error(Nil)
 }
 
-fn check_item(actual: types.Input, expect: Expect) {
+fn check_item(actual: types.Input, expect: Expect) -> Nil {
   case actual, expect {
     types.Replay(item), Ereason(want) -> {
       types.replay_protocol(item) |> should.equal(types.Responses)
@@ -495,7 +495,7 @@ fn reducer_property(items: List(OutItem)) -> Nil {
   }
 }
 
-pub fn main() {
+pub fn main() -> Nil {
   proptest.check("portable history replay", 100, blocks(), portable_history_property)
   proptest.check(
     "reducer round trip",

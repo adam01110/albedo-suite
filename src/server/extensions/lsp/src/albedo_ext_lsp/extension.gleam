@@ -4,8 +4,8 @@ import albedo_model as types
 import albedo_sdk/extension
 import albedo_sdk/rpc
 import albedo_sdk/settings
+import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/json
 import gleam/result
 
 pub fn extension() -> extension.Extension {
@@ -15,7 +15,7 @@ pub fn extension() -> extension.Extension {
     ["files"],
     [
       extension.ManagedPlugin(fn(_) {
-        let assert Ok(empty_config) = json.parse("{}", decode.dynamic)
+        let empty_config = dynamic.properties([])
         use config <- result.try(settings.load(
           "lsp",
           decode.dynamic,

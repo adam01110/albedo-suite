@@ -1,3 +1,4 @@
+import albedo_json
 import albedo_sdk/extension
 import albedo_sdk/history as conversation
 import albedo_sdk/host
@@ -138,14 +139,9 @@ fn search(
   use #(key, argv, auth) <- result.try(connection)
   use value <- result.try(native_search(key, argv, auth, args))
   json.parse(value, decode.dynamic)
-  |> result.map(encode_value)
+  |> result.map(albedo_json.to_json)
   |> result.replace_error("FFF worker returned invalid JSON")
 }
-
-/// A decoded JSON value re-encoded unchanged. albedo_json is not a direct
-/// dependency of this package, so its compiled module is called by name.
-@external(erlang, "albedo_json", "to_json")
-fn encode_value(value: Dynamic) -> json.Json
 
 @external(erlang, "albedo_fff", "remote")
 fn remote_host(

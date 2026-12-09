@@ -50,11 +50,11 @@ pub type Case {
   Case(catalog: List(#(#(String, String), Cost)), rows: List(Row))
 }
 
-@external(erlang, "albedo_session_cost", "estimate_rows")
-fn estimate_rows(prices: Dict(#(String, String), Dynamic), rows: List(List(Dynamic))) -> Option(Float)
+@external(erlang, "albedo_session_cost", "price_rows")
+fn price_rows(prices: Dict(#(String, String), Dynamic), rows: List(List(Dynamic))) -> Option(Float)
 
-@external(erlang, "albedo_session_cost", "estimate_grouped")
-fn estimate_grouped(prices: Dict(#(String, String), Dynamic), rows: List(List(Dynamic))) -> List(#(String, Option(Float)))
+@external(erlang, "albedo_session_cost", "price_grouped")
+fn price_grouped(prices: Dict(#(String, String), Dynamic), rows: List(List(Dynamic))) -> List(#(String, Option(Float)))
 
 // Generators.
 
@@ -412,7 +412,7 @@ fn sessions(rows: List(Row)) -> List(String) {
 pub fn main() -> Nil {
   proptest.check("grouped estimate matches the pricing model", 100, case_generator(), fn(c) {
     let found =
-      estimate_grouped(prices(c.catalog), list.map(c.rows, row_terms(_, True)))
+      price_grouped(prices(c.catalog), list.map(c.rows, row_terms(_, True)))
       |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
     assert list.map(found, fn(entry) { entry.0 }) == sessions(c.rows)
     list.each(found, fn(entry) {
@@ -436,8 +436,8 @@ pub fn main() -> Nil {
       |> list.map(fn(entry) { entry.1 })
     let p = prices(c.catalog)
     assert close(
-      estimate_rows(p, list.map(c.rows, row_terms(_, False))),
-      estimate_rows(p, list.map(shuffled, row_terms(_, False))),
+      price_rows(p, list.map(c.rows, row_terms(_, False))),
+      price_rows(p, list.map(shuffled, row_terms(_, False))),
     )
   })
 
@@ -446,8 +446,8 @@ pub fn main() -> Nil {
       list.flat_map(c.rows, fn(row) { list.repeat(Row(..row, count: 1), row.count) })
     let p = prices(c.catalog)
     assert close(
-      estimate_rows(p, list.map(c.rows, row_terms(_, False))),
-      estimate_rows(p, list.map(expanded, row_terms(_, False))),
+      price_rows(p, list.map(c.rows, row_terms(_, False))),
+      price_rows(p, list.map(expanded, row_terms(_, False))),
     )
   })
 
@@ -455,7 +455,7 @@ pub fn main() -> Nil {
     let #(c, at) = input
     let #(left, right) = list.split(c.rows, at)
     let p = prices(c.catalog)
-    let price = fn(rows) { estimate_rows(p, list.map(rows, row_terms(_, False))) }
+    let price = fn(rows) { price_rows(p, list.map(rows, row_terms(_, False))) }
     let summed = case price(left), price(right) {
       Some(a), Some(b) -> Some(a +. b)
       _, _ -> None

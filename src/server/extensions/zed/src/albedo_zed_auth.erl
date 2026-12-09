@@ -1,6 +1,6 @@
 -module(albedo_zed_auth).
 -include_lib("public_key/include/public_key.hrl").
--export([catalog_endpoint/3, access_account/2, accounts/1, binding/2, start/0, account/1, access/2, reject/3, refresh_rejected_token/2, decrypt/3,
+-export([access_account/2, accounts/1, binding/2, start/0, account/1, access/2, reject/3, refresh_rejected_token/2, decrypt/3,
          identity/3, request/4, read_response/2, read_body/2, jwt_expiry/1, open/5, with_lock/3]).
 
 -define(ORIGIN, <<"https://cloud.zed.dev">>).
@@ -362,16 +362,6 @@ refresh_rejected_token(Home, Token) ->
             _ -> {error, <<"Zed credential store is unavailable">>}
         end
     end, fun() -> {error, <<"Zed credential store is busy">>} end).
-
-catalog_endpoint(Home, Profile, Ordinary) ->
-    case ?STORE:config(Home) of
-        {ok, #{<<"providers">> := Ps}} ->
-            case maps:get(Profile, Ps, #{}) of
-                #{<<"extension">> := <<"zed">>} -> {some, <<"albedo:zed:profile:", Profile/binary>>};
-                _ -> Ordinary
-            end;
-        _ -> Ordinary
-    end.
 
 access_account(Home, Id) ->
     with_lock(Home, fun() ->

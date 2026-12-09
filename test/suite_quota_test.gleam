@@ -13,7 +13,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import sqlight
-import suite_quota_fixtures.{database, sources, stop}
+import suite_quota_fixtures as fixtures
 
 fn row(
   db: store.Store,
@@ -40,7 +40,7 @@ fn row(
 }
 
 fn projection() -> Nil {
-  let db = database()
+  let db = fixtures.database()
   row(db, "a", "5h", 1000, "")
   row(db, "a", "weekly", 1000, "")
   row(db, "b", "5h", 500, "")
@@ -193,20 +193,6 @@ fn zed_readings() -> Nil {
   assert string.contains(unavailable, "HTTP 503")
 }
 
-/// Zed is the one provider read here rather than by the core, so the choice
-/// itself is what this pins.
-fn zed_feed_dispatch() -> Nil {
-  let zed = usage_feed.Report(None, None, None, [], Some("zed reading"))
-  let core = usage_feed.Report(None, None, None, [], Some("core reading"))
-  let zed_feed: fn(json.Json) -> Result(usage_feed.Report, String) = fn(_) {
-    Ok(zed)
-  }
-  let core_feed: quota.Fetch = fn(_, _, _) { Ok(core) }
-  assert quota.feed("zed", zed_credential(), 0, zed_feed, core_feed) == Ok(zed)
-  assert quota.feed("anthropic", zed_credential(), 0, zed_feed, core_feed)
-    == Ok(core)
-}
-
 fn await_rows(db: store.Store, deadline: Int) -> List(quota.Sample) {
   case quota.latest(db) {
     Ok([]) -> {
@@ -221,27 +207,28 @@ fn await_rows(db: store.Store, deadline: Int) -> List(quota.Sample) {
 
 /// /quota lists the Zed account as edit-prediction usage: the poller stores the
 /// label, the percentage, and no window or reset the service never reported.
+/// The source's own reading answers, never the core's feed.
 fn zed_poller() -> Nil {
-  let db = database()
+  let db = fixtures.database()
   let polls = process.new_subject()
   let body = zed_body(json.int(30), json.string("120"))
+  let own =
+    usage_feed.Source(
+      ..zed_quota.source(),
+      accounts: fn(_, _) {
+        [usage_feed.Target("zed", "okami", zed_credential())]
+      },
+      fetch: Some(fn(credential) {
+        process.send(polls, Nil)
+        zed_quota.fetch_with(credential, zed_reads(body))
+      }),
+    )
   let assert Ok(started) =
     quota.start_with(
       "fixture",
       db,
-      fn(provider, credential, now) {
-        let report =
-          quota.feed(
-            provider,
-            credential,
-            now,
-            fn(credential) { zed_quota.fetch_with(credential, zed_reads(body)) },
-            fn(_, _, _) { Error("the core has no Zed feed") },
-          )
-        process.send(polls, Nil)
-        report
-      },
-      sources("zed", fn() { [#("okami", zed_credential())] }),
+      fn(_, _, _) { Error("the core has no Zed feed") },
+      [#("zed", own)],
       key_environment.empty(),
       fn() { quota_schedule.Settings(600, 120, True) },
       1000,
@@ -257,7 +244,7 @@ fn zed_poller() -> Nil {
   assert sample.window_seconds == None
   assert sample.resets_at == None
   assert sample.error == None
-  stop(started.pid)
+  fixtures.stop(started.pid)
   let _ = store.close(db)
   Nil
 }
@@ -274,7 +261,6 @@ pub fn main() -> Nil {
   projection()
   scheduling()
   zed_readings()
-  zed_feed_dispatch()
   zed_poller()
   io.println("Quota projection, schedule and Zed account reading cases passed")
 }

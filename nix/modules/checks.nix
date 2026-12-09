@@ -67,6 +67,25 @@
         touch $out
       '';
 
+    # Upstream's Gleam lint over the overlaid source. Suite tests sit beside
+    # upstream's, so exports only they reach still count as used.
+    checks.gleam-lint = let
+      suiteTests = fileset.toSource {
+        root = ../../test;
+        fileset = fileset.fileFilter (file: file.hasExt "gleam" || file.hasExt "erl") ../../test;
+      };
+    in
+      runCommand "albedo-gleam-lint" {nativeBuildInputs = [runtime.lint];} ''
+        cp -r --no-preserve=mode ${runtime.source} source
+        cp -r --no-preserve=mode ${suiteTests} source/apps/albedo/test/suite
+        cd source
+        set -o pipefail
+        bash test/gleam-lint.sh 2>&1 | tee lint.log
+        # glinter skips a file it cannot parse and still reports no issues.
+        if grep -q "Failed to parse" lint.log; then exit 1; fi
+        touch $out
+      '';
+
     checks.overlay-tree =
       runCommand "albedo-overlay-tree-tests" {
         nativeBuildInputs = [

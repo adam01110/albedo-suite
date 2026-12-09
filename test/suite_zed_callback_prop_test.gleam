@@ -6,7 +6,7 @@ import gleam/io
 @external(erlang, "albedo_zed_callback_prop", "run")
 fn native() -> Nil
 
-pub fn main() {
+pub fn main() -> Nil {
   native()
   io.println("Zed callback properties passed")
 }

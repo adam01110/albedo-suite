@@ -18,8 +18,10 @@ import albedo_model as types
 import albedo_protect
 import albedo_sdk/capabilities
 import albedo_sdk/extension
+import albedo_sdk/network_context
 import albedo_sdk/storage
 import albedo_sdk/worker
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -205,9 +207,9 @@ fn prepare_guarded(
   let eligible = list.reverse(eligible)
   let configured = dict.from_list(eligible)
   // The sidebar is history only: a failed write never fails the session.
-  let _ = loads.reset(scope, session)
+  let _reset = loads.reset(scope, session)
   let noted = fn(name, loaded) {
-    let _ = loads.record(scope, session, name, loaded)
+    let _recorded = loads.record(scope, session, name, loaded)
     Nil
   }
   use #(manager, requests) <- result.try(
@@ -230,10 +232,8 @@ fn guard(
   condition: Bool,
   next: fn() -> Result(value, String),
 ) -> Result(value, String) {
-  case condition {
-    True -> next()
-    False -> Error(invalid_configuration)
-  }
+  use <- bool.guard(!condition, Error(invalid_configuration))
+  next()
 }
 
 fn discovery_context(eligible: List(#(String, Dynamic))) -> String {
@@ -689,7 +689,7 @@ fn timed_dispatch(
 ) -> Result(Dynamic, client.Failure) {
   let results = process.new_subject()
   let worker =
-    process.spawn_unlinked(fn() {
+    network_context.spawn_unlinked(fn() {
       case process.is_alive(owner) {
         False -> Error(client.Lost("the MCP caller exited before dispatch"))
         True ->
@@ -714,12 +714,12 @@ fn timed_dispatch(
     Ok(Error(Nil)) -> Error(lost)
     Error(Nil) -> {
       process.kill(worker)
-      let _ =
+      let _exited =
         process.new_selector()
         |> process.select_specific_monitor(monitor, fn(_) { Nil })
         |> process.selector_receive(albedo_clock.delay_ms(100))
       process.demonitor_process(monitor)
-      let _ = process.receive(results, 0)
+      let _late = process.receive(results, 0)
       endpoint.close(server)
       Error(client.Timeout)
     }

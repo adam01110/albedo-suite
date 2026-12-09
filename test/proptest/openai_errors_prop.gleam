@@ -223,7 +223,7 @@ fn error_property(sample: #(Shape, String)) -> Nil {
   }
 }
 
-pub fn main() {
+pub fn main() -> Nil {
   proptest.check(
     "error envelope detail",
     100,

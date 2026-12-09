@@ -1975,6 +1975,15 @@ fn publish_active(state: State, event: view.Event) -> State {
   }
 }
 
+/// A turn resting on its model still sends the request this snapshot shows
+/// (albedo-suite); only a resting session drops it on release.
+fn released_context(state: State) -> context_snapshot.Snapshot {
+  case turn.running(state.activity) {
+    Some(_) -> state.context
+    None -> session_state.unprepared()
+  }
+}
+
 fn cleanup_registrations(id: String) -> Nil {
   command_state.forget(id)
   mail.forget(id)
@@ -2887,12 +2896,7 @@ fn handle(
               kernel: None,
               released: Some(kernel),
               releasing: None,
-              // A turn resting on its model still sends the request this
-              // snapshot shows (albedo-suite); only a resting session drops it.
-              context: case turn.running(state.activity) {
-                Some(_) -> state.context
-                None -> session_state.unprepared()
-              },
+              context: released_context(state),
             )
               |> session_namespace.noted(session_namespace.released_text(
                 saved,
@@ -5151,6 +5155,7 @@ fn fail_parked_work(state: State, work: Message, why: String) -> State {
 fn stale_composition(error: python.Error) -> Bool {
   case error {
     python.Unavailable(message) | python.Invalid(message) ->
+      // nolint: albedo_text_decisions -- The runtime reports a superseded composition only as this text.
       string.contains(message, "composition inputs changed during")
     _ -> False
   }
@@ -7300,6 +7305,15 @@ fn admit_new_operation(
   }
 }
 
+/// A person's chat or continue clears a workspace block; other sources wait
+/// it out.
+fn still_blocked(state: State, submission: Submission) -> Bool {
+  case submission.source {
+    turn.Chat | turn.Continue -> False
+    _ -> state.kernel_blocked
+  }
+}
+
 /// A committed admission waits in the inbox unless a cancellation that ran
 /// after its commit (an interrupt, a close) already dropped it there.
 fn admission_committed(
@@ -7325,10 +7339,10 @@ fn admission_committed(
               outcome.acceptance_order,
               TitleFinished,
             )
-          session_state.State(..state, kernel_blocked: case submission.source {
-            turn.Chat | turn.Continue -> False
-            _ -> state.kernel_blocked
-          })
+          session_state.State(
+            ..state,
+            kernel_blocked: still_blocked(state, submission),
+          )
           |> queue_start
           |> session_state.emit(view.Input(
             outcome,

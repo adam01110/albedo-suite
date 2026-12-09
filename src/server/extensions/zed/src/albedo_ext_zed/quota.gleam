@@ -34,8 +34,12 @@ fn stored(home: String) -> List(Dynamic)
 
 /// Zed accounts for the daemon's quota poller: the label /login shows, the
 /// legacy user id and the stored access token, which polling never renews.
+/// The usage core has no Zed provider, so the source reads them itself.
 pub fn source() -> usage_feed.Source {
-  usage_feed.accounts_source("zed", accounts)
+  usage_feed.Source(
+    ..usage_feed.accounts_source("zed", accounts),
+    fetch: Some(fetch),
+  )
 }
 
 fn accounts(home: String) -> List(#(String, json.Json)) {

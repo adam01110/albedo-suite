@@ -143,7 +143,7 @@ pub fn status(
     #("cursor", http_wire.cursor(read.cursor)),
     #("status", events.status(read.status)),
     #("kernel", http_wire.kernel(read.kernel)),
-    #("usage", events.costed_usage(read.usage, read.spent, read.cost_usd)),
+    #("usage", http_wire.usage(read.usage, read.spent, read.cost_usd)),
     #("glances", events.glances(glances)),
   ])
 }
@@ -315,7 +315,7 @@ pub fn encode(
         ),
         #("pending_inputs", json.array(capture.pending_inputs, pending_input)),
         #("input_order", json.int(capture.input_order)),
-        #("usage", events.costed_usage(capture.usage, capture.spent, cost)),
+        #("usage", http_wire.usage(capture.usage, capture.spent, cost)),
         #("history", history),
         #("glances", events.glances(capture.composition.glances)),
       ]),

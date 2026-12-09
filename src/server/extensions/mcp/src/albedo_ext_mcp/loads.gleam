@@ -4,11 +4,10 @@
 //// configuration bounds the names, so a session holds few rows.
 
 import albedo_clock
+import albedo_ext_mcp/generated/sql/loads_sql
 import albedo_sdk/extension
 import albedo_sdk/page
 import albedo_sdk/storage
-import albedo_sqlite
-import gleam/dynamic/decode
 import gleam/list
 import gleam/result
 import gleam/uri
@@ -18,26 +17,12 @@ pub type Load {
   Load(server: String, loaded: Bool)
 }
 
-const schema =
-  "
-CREATE TABLE IF NOT EXISTS mcp_loads (
- session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
- server TEXT NOT NULL,
- loaded INTEGER NOT NULL,
- first_at INTEGER NOT NULL,
- last_at INTEGER NOT NULL,
- PRIMARY KEY(session, server)
-) WITHOUT ROWID;
-"
-
 pub fn initialise_schema(db: sqlight.Connection) -> Result(Nil, String) {
-  albedo_sqlite.exec(schema, on: db)
+  loads_sql.initialise_schema(db:)
 }
 
 pub fn forget(db: sqlight.Connection, session: String) -> Result(Nil, String) {
-  albedo_sqlite.run("DELETE FROM mcp_loads WHERE session=?", on: db, with: [
-    sqlight.text(session),
-  ])
+  loads_sql.forget(db:, session:)
 }
 
 /// Notes that `server` was loaded or unloaded; a server keeps the place its
@@ -50,30 +35,23 @@ pub fn record(
   loaded: Bool,
 ) -> Result(Nil, String) {
   let now = albedo_clock.system_seconds()
-  use db <- storage.writing(handle)
-  albedo_sqlite.run(
-    "INSERT INTO mcp_loads(session,server,loaded,first_at,last_at) SELECT ?,?,?,MAX(?,COALESCE(MAX(first_at)+1,0)),? FROM mcp_loads WHERE session=? ON CONFLICT(session,server) DO UPDATE SET loaded=excluded.loaded,last_at=excluded.last_at",
-    on: db,
-    with: [
-      sqlight.text(session),
-      sqlight.text(server),
-      sqlight.bool(loaded),
-      sqlight.int(now),
-      sqlight.int(now),
-      sqlight.text(session),
-    ],
-  )
+  let loaded = case loaded {
+    True -> 1
+    False -> 0
+  }
+  storage.writing(handle, loads_sql.record(
+    db: _,
+    session:,
+    server:,
+    loaded:,
+    now:,
+  ))
 }
 
 /// A new manager starts with nothing loaded, so earlier loads become
 /// history.
 pub fn reset(handle: storage.Storage, session: String) -> Result(Nil, String) {
-  use db <- storage.writing(handle)
-  albedo_sqlite.run(
-    "UPDATE mcp_loads SET loaded=0 WHERE session=? AND loaded=1",
-    on: db,
-    with: [sqlight.text(session)],
-  )
+  storage.writing(handle, loads_sql.reset(db: _, session:))
 }
 
 /// The session's servers in the order it first loaded them.
@@ -81,17 +59,10 @@ pub fn list(
   handle: storage.Storage,
   session: String,
 ) -> Result(List(Load), String) {
-  use db <- storage.reading(handle)
-  albedo_sqlite.rows(
-    "SELECT server,loaded FROM mcp_loads WHERE session=? ORDER BY first_at,server LIMIT 256",
-    on: db,
-    with: [sqlight.text(session)],
-    expecting: {
-      use server <- decode.field(0, decode.string)
-      use loaded <- decode.field(1, sqlight.decode_bool())
-      decode.success(Load(server, loaded))
-    },
+  use rows <- result.map(
+    storage.reading(handle, loads_sql.list(db: _, session:)),
   )
+  list.map(rows, fn(row) { Load(row.server, row.loaded != 0) })
 }
 
 /// Loaded servers are active; unloaded ones stay listed, plain.

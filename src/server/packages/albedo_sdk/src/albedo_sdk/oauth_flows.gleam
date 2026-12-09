@@ -16,6 +16,7 @@ import albedo_file
 import albedo_file/info as file_info
 import albedo_json
 import albedo_oauth/listener
+import albedo_process/local
 import albedo_protect
 import albedo_sdk/auth_accounts
 import albedo_sdk/credential_store
@@ -33,7 +34,7 @@ import gleam/crypto
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
-import gleam/erlang/atom.{type Atom}
+import gleam/erlang/atom
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/json
@@ -226,25 +227,12 @@ type FlowContext {
 }
 
 fn flow_context() -> Option(FlowContext) {
-  let context = get_flow(flow_key())
-  case context == atom.to_dynamic(atom.create("undefined")) {
-    True -> None
-    False -> Some(coerce(context))
-  }
+  local.get(flow_key())
 }
 
-fn flow_key() -> Atom {
-  atom.create("albedo_oauth_flow")
+fn flow_key() -> local.Key(String, FlowContext) {
+  local.key("albedo_oauth_flow", "context")
 }
-
-@external(erlang, "erlang", "get")
-fn get_flow(key: Atom) -> Dynamic
-
-@external(erlang, "erlang", "put")
-fn put_flow(key: Atom, context: FlowContext) -> Dynamic
-
-@external(erlang, "gleam_stdlib", "identity")
-fn coerce(value: a) -> b
 
 /// Cancel sign-in `id` and return its JSON.
 pub fn cancel_identified(
@@ -1163,7 +1151,7 @@ fn run_flow(
   ready: Subject(Started),
 ) -> Nil {
   watch_owner(owner)
-  let _ = put_flow(flow_key(), FlowContext(owner:, direct:, id:))
+  local.put(flow_key(), FlowContext(owner:, direct:, id:))
   let settle = fn(status) { report(owner, direct, id, status) }
   case login.callback {
     oauth.Device(start) -> run_device_flow(login, save, settle, ready, start)

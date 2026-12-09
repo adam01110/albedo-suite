@@ -1,0 +1,394 @@
+name = "albedo"
+version = "1.0.0"
+# 1.18 and 1.19 format constants differently; one formatter must own the tree.
+gleam = ">= 1.19.0"
+
+# Fill out these fields if you intend to generate HTML documentation or publish
+# your project to the Hex package manager.
+#
+# description = ""
+licences = ["AGPL-3.0-only"]
+# repository = { type = "github", user = "", repo = "" }
+# links = [{ title = "Website", href = "" }]
+#
+# For a full reference of all the available options, you can have a look at
+# https://gleam.run/writing-gleam/gleam-toml/.
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+gleam_json = ">= 3.1.0 and < 4.0.0"
+sqlight = ">= 1.2.0 and < 2.0.0"
+gleam_otp = ">= 1.3.0 and < 2.0.0"
+gleam_erlang = ">= 1.3.0 and < 2.0.0"
+# 6.0.3 with a first-request idle timeout; see vendor/mist/ALBEDO.md.
+mist = { path = "../../vendor/mist" }
+gleam_http = ">= 4.4.0 and < 5.0.0"
+yamerl = ">= 0.10.0 and < 1.0.0"
+gleam_crypto = ">= 1.0.0 and < 2.0.0"
+# First-party workspace packages; see robot-docs/workspace-packages.md.
+albedo_anthropic = { path = "../../packages/albedo_anthropic" }
+albedo_bytes = { path = "../../packages/albedo_bytes" }
+albedo_clock = { path = "../../packages/albedo_clock" }
+albedo_env = { path = "../../packages/albedo_env" }
+albedo_ext_agents = { path = "../../extensions/agents" }
+albedo_ext_anthropic_api = { path = "../../extensions/anthropic_api" }
+albedo_ext_antigravity = { path = "../../extensions/antigravity" }
+albedo_ext_artifacts = { path = "../../extensions/artifacts" }
+albedo_ext_bedrock = { path = "../../extensions/bedrock" }
+albedo_ext_browser = { path = "../../extensions/browser" }
+albedo_ext_checklist = { path = "../../extensions/checklist" }
+albedo_ext_claude = { path = "../../extensions/claude" }
+albedo_ext_codex = { path = "../../extensions/codex" }
+albedo_ext_colab = { path = "../../extensions/colab" }
+albedo_ext_commands = { path = "../../extensions/commands" }
+albedo_ext_cua = { path = "../../extensions/cua" }
+albedo_ext_formatter = { path = "../../extensions/formatter" }
+albedo_ext_linter = { path = "../../extensions/linter" }
+albedo_ext_lsp = { path = "../../extensions/lsp" }
+albedo_ext_photon = { path = "../../extensions/photon" }
+albedo_ext_discord = { path = "../../extensions/discord" }
+albedo_ext_exa = { path = "../../extensions/exa" }
+albedo_ext_searxng = { path = "../../extensions/searxng" }
+albedo_ext_files = { path = "../../extensions/files" }
+albedo_ext_git = { path = "../../extensions/git" }
+albedo_ext_github_copilot = { path = "../../extensions/github_copilot" }
+albedo_ext_google_ai_studio = { path = "../../extensions/google_ai_studio" }
+albedo_ext_honcho = { path = "../../extensions/honcho" }
+albedo_ext_hooks = { path = "../../extensions/hooks" }
+albedo_ext_imagegen = { path = "../../extensions/imagegen" }
+albedo_ext_instructions = { path = "../../extensions/instructions" }
+albedo_ext_jj = { path = "../../extensions/jj" }
+albedo_ext_lcm = { path = "../../extensions/lcm" }
+albedo_ext_links = { path = "../../extensions/links" }
+albedo_ext_mail = { path = "../../extensions/mail" }
+albedo_ext_mcp = { path = "../../extensions/mcp" }
+albedo_ext_memory = { path = "../../extensions/memory" }
+albedo_ext_mistral = { path = "../../extensions/mistral" }
+albedo_ext_models = { path = "../../extensions/models" }
+albedo_ext_notes = { path = "../../extensions/notes" }
+albedo_ext_openai = { path = "../../extensions/openai" }
+albedo_ext_opencode_go = { path = "../../extensions/opencode_go" }
+albedo_ext_opencode_zen = { path = "../../extensions/opencode_zen" }
+albedo_ext_paperclips = { path = "../../extensions/paperclips" }
+albedo_ext_perplexity = { path = "../../extensions/perplexity" }
+albedo_ext_persistent_agent = { path = "../../extensions/persistent_agent" }
+albedo_ext_personas = { path = "../../extensions/personas" }
+albedo_ext_proxy = { path = "../../extensions/proxy" }
+albedo_ext_questions = { path = "../../extensions/questions" }
+albedo_ext_remote = { path = "../../extensions/remote" }
+albedo_ext_rolling = { path = "../../extensions/rolling" }
+albedo_ext_run = { path = "../../extensions/run" }
+albedo_ext_schedule = { path = "../../extensions/schedule" }
+albedo_ext_skills = { path = "../../extensions/skills" }
+albedo_ext_snapcompact = { path = "../../extensions/snapcompact" }
+albedo_ext_vertex = { path = "../../extensions/vertex" }
+albedo_ext_view = { path = "../../extensions/view" }
+albedo_ext_warm = { path = "../../extensions/warm" }
+albedo_ext_web_search = { path = "../../extensions/web_search" }
+albedo_ext_webhooks = { path = "../../extensions/webhooks" }
+albedo_ext_work = { path = "../../extensions/work" }
+albedo_ext_worktrees = { path = "../../extensions/worktrees" }
+albedo_ext_zed = { path = "../../extensions/zed" }
+albedo_file = { path = "../../packages/albedo_file" }
+albedo_gemini = { path = "../../packages/albedo_gemini" }
+albedo_http = { path = "../../packages/albedo_http" }
+albedo_image = { path = "../../packages/albedo_image" }
+albedo_json = { path = "../../packages/albedo_json" }
+albedo_jwt = { path = "../../packages/albedo_jwt" }
+albedo_lcm = { path = "../../packages/albedo_lcm" }
+albedo_model = { path = "../../packages/albedo_model" }
+albedo_model_stream = { path = "../../packages/albedo_model_stream" }
+albedo_models_dev = { path = "../../packages/albedo_models_dev" }
+albedo_oauth = { path = "../../packages/albedo_oauth" }
+albedo_openai = { path = "../../packages/albedo_openai" }
+albedo_opencode = { path = "../../packages/albedo_opencode" }
+albedo_ports = { path = "../../packages/albedo_ports" }
+albedo_process = { path = "../../packages/albedo_process" }
+albedo_protect = { path = "../../packages/albedo_protect" }
+albedo_questions = { path = "../../packages/albedo_questions" }
+albedo_rolling = { path = "../../packages/albedo_rolling" }
+albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_sqlite = { path = "../../packages/albedo_sqlite" }
+albedo_sse = { path = "../../packages/albedo_sse" }
+albedo_web = { path = "../../packages/albedo_web" }
+aws_event_stream = { path = "../../packages/aws_event_stream" }
+aws_sigv4 = { path = "../../packages/aws_sigv4" }
+
+[dev_dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"
+qcheck = ">= 1.0.5 and < 2.0.0"
+albedo_property = { path = "../../packages/albedo_property" }
+
+# Commit lint profile. See robot-docs/gleam-lint.md for review and audit modes.
+[tools.glinter]
+# Workspace packages get glinter's rules, and albedo's rules find code by module path
+# in src/ and each package's src/ (robot-docs/gleam-lint.md).
+include = [
+  "apps/albedo/src/",
+  "apps/albedo/test/",
+  "packages/",
+  "extensions/",
+  "tools/lint/src/",
+  "tools/lint/test/",
+  "tools/marmot/src/",
+]
+exclude = ["packages/*/build/", "extensions/*/build/", "apps/albedo/build/"]
+stats = true
+warnings_as_errors = true
+
+[tools.glinter.rules]
+albedo_extension_external = "error"
+albedo_extension_isolation = "error"
+albedo_core_extension_import = "error"
+albedo_core_layers = "error"
+albedo_process_registration = "error"
+albedo_package_external = "error"
+albedo_package_layers = "error"
+albedo_banned_stdlib = "error"
+albedo_extension_raw_store = "error"
+albedo_extension_spawn = "error"
+
+missing_type_annotation = "error"
+missing_labels = "error"
+unqualified_import = "error"
+unnecessary_variable = "error"
+duplicate_import = "error"
+echo = "error"
+avoid_todo = "error"
+todo_without_message = "error"
+division_by_zero = "error"
+short_variable_name = "error"
+trailing_underscore = "error"
+nolint_unused = "error"
+nolint_inline = "error"
+assert_ok_pattern = "error"
+avoid_panic = "error"
+panic_without_message = "error"
+discarded_result = "error"
+thrown_away_error = "off"
+error_context_lost = "error"
+unused_exports = "off"
+redundant_case = "error"
+label_possible = "off"
+prefer_guard_clause = "error"
+stringly_typed_error = "off"
+unwrap_used = "off"
+unnecessary_string_concatenation = "error"
+function_complexity = "off"
+module_complexity = "off"
+deep_nesting = "error"
+string_inspect = "error"
+ffi_usage = "off"
+# albedo's own rules (tools/lint).
+albedo_actor_call = "error"
+albedo_atomics_owner = "error"
+albedo_base64_owner = "error"
+albedo_clock = "error"
+albedo_dynamic_atom = "error"
+albedo_env_owner = "error"
+albedo_file_owner = "error"
+albedo_logging_owner = "error"
+albedo_os_owner = "error"
+albedo_process_local_owner = "error"
+albedo_store_discipline = "error"
+albedo_term_codec = "error"
+albedo_unchecked_cast = "error"
+albedo_unicode_owner = "error"
+albedo_unique_integer_owner = "error"
+albedo_text_scalars = "error"
+albedo_text_decisions = "error"
+albedo_token_estimates = "error"
+albedo_table_ownership = "error"
+albedo_runtime_marmot = "error"
+albedo_extension_capability = "error"
+albedo_nolint_reason = "error"
+albedo_sqlite_close = "error"
+albedo_resolve_within = "error"
+albedo_http_options = "error"
+albedo_refusal_owner = "error"
+albedo_unused_exports = "error"
+
+[tools.glinter.ignore]
+# EUnit discovers test generators by the required _test_ suffix.
+# Only each package's top-level test/ directory is exempt; a test/ directory
+# nested under src/ is production code.
+"apps/albedo/test/**/*.gleam" = [
+  "assert_ok_pattern",
+  "avoid_panic",
+  "deep_nesting",
+  "discarded_result",
+  "prefer_guard_clause",
+  "short_variable_name",
+  "string_inspect",
+  "trailing_underscore",
+  "albedo_actor_call",
+  "albedo_atomics_owner",
+  "albedo_base64_owner",
+  "albedo_clock",
+  "albedo_dynamic_atom",
+  "albedo_env_owner",
+  "albedo_file_owner",
+  "albedo_logging_owner",
+  "albedo_os_owner",
+  "albedo_process_local_owner",
+  "albedo_store_discipline",
+  "albedo_term_codec",
+  "albedo_unchecked_cast",
+  "albedo_unicode_owner",
+  "albedo_unique_integer_owner",
+  "albedo_text_scalars",
+  "albedo_text_decisions",
+  "albedo_token_estimates",
+  "albedo_extension_raw_store",
+  "albedo_extension_spawn",
+  "albedo_extension_external",
+  "albedo_extension_isolation",
+  "albedo_core_extension_import",
+  "albedo_core_layers",
+  "albedo_package_layers",
+  "albedo_banned_stdlib",
+  "albedo_process_registration",
+  "albedo_table_ownership",
+  "albedo_runtime_marmot",
+  "albedo_extension_capability",
+  "albedo_sqlite_close",
+  "albedo_resolve_within",
+  "albedo_http_options",
+  "albedo_refusal_owner",
+  "albedo_unused_exports",
+]
+"packages/*/test/**/*.gleam" = [
+  "assert_ok_pattern",
+  "avoid_panic",
+  "deep_nesting",
+  "discarded_result",
+  "prefer_guard_clause",
+  "short_variable_name",
+  "string_inspect",
+  "trailing_underscore",
+  "albedo_actor_call",
+  "albedo_atomics_owner",
+  "albedo_base64_owner",
+  "albedo_clock",
+  "albedo_dynamic_atom",
+  "albedo_env_owner",
+  "albedo_file_owner",
+  "albedo_logging_owner",
+  "albedo_os_owner",
+  "albedo_process_local_owner",
+  "albedo_store_discipline",
+  "albedo_term_codec",
+  "albedo_unchecked_cast",
+  "albedo_unicode_owner",
+  "albedo_unique_integer_owner",
+  "albedo_text_scalars",
+  "albedo_text_decisions",
+  "albedo_token_estimates",
+  "albedo_extension_raw_store",
+  "albedo_extension_spawn",
+  "albedo_extension_external",
+  "albedo_extension_isolation",
+  "albedo_core_extension_import",
+  "albedo_core_layers",
+  "albedo_package_layers",
+  "albedo_banned_stdlib",
+  "albedo_process_registration",
+  "albedo_table_ownership",
+  "albedo_runtime_marmot",
+  "albedo_extension_capability",
+  "albedo_sqlite_close",
+  "albedo_resolve_within",
+  "albedo_http_options",
+  "albedo_refusal_owner",
+  "albedo_unused_exports",
+]
+"extensions/*/test/**/*.gleam" = [
+  "assert_ok_pattern",
+  "avoid_panic",
+  "deep_nesting",
+  "discarded_result",
+  "prefer_guard_clause",
+  "short_variable_name",
+  "string_inspect",
+  "trailing_underscore",
+  "albedo_actor_call",
+  "albedo_atomics_owner",
+  "albedo_base64_owner",
+  "albedo_clock",
+  "albedo_dynamic_atom",
+  "albedo_env_owner",
+  "albedo_file_owner",
+  "albedo_logging_owner",
+  "albedo_os_owner",
+  "albedo_process_local_owner",
+  "albedo_store_discipline",
+  "albedo_term_codec",
+  "albedo_unchecked_cast",
+  "albedo_unicode_owner",
+  "albedo_unique_integer_owner",
+  "albedo_text_scalars",
+  "albedo_text_decisions",
+  "albedo_token_estimates",
+  "albedo_extension_raw_store",
+  "albedo_extension_spawn",
+  "albedo_extension_external",
+  "albedo_extension_isolation",
+  "albedo_core_extension_import",
+  "albedo_core_layers",
+  "albedo_package_layers",
+  "albedo_banned_stdlib",
+  "albedo_process_registration",
+  "albedo_table_ownership",
+  "albedo_runtime_marmot",
+  "albedo_extension_capability",
+  "albedo_sqlite_close",
+  "albedo_resolve_within",
+  "albedo_http_options",
+  "albedo_refusal_owner",
+  "albedo_unused_exports",
+]
+"tools/*/test/**/*.gleam" = [
+  "assert_ok_pattern",
+  "avoid_panic",
+  "deep_nesting",
+  "discarded_result",
+  "prefer_guard_clause",
+  "short_variable_name",
+  "string_inspect",
+  "trailing_underscore",
+  "albedo_actor_call",
+  "albedo_atomics_owner",
+  "albedo_base64_owner",
+  "albedo_clock",
+  "albedo_dynamic_atom",
+  "albedo_env_owner",
+  "albedo_file_owner",
+  "albedo_logging_owner",
+  "albedo_os_owner",
+  "albedo_process_local_owner",
+  "albedo_store_discipline",
+  "albedo_term_codec",
+  "albedo_unchecked_cast",
+  "albedo_unicode_owner",
+  "albedo_unique_integer_owner",
+  "albedo_text_scalars",
+  "albedo_text_decisions",
+  "albedo_token_estimates",
+  "albedo_extension_raw_store",
+  "albedo_extension_external",
+  "albedo_extension_isolation",
+  "albedo_extension_spawn",
+  "albedo_core_extension_import",
+  "albedo_core_layers",
+  "albedo_package_layers",
+  "albedo_banned_stdlib",
+  "albedo_process_registration",
+  "albedo_table_ownership",
+  "albedo_runtime_marmot",
+  "albedo_extension_capability",
+  "albedo_sqlite_close",
+  "albedo_resolve_within",
+  "albedo_http_options",
+  "albedo_refusal_owner",
+  "albedo_unused_exports",
+]

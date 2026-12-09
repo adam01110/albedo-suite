@@ -2,15 +2,14 @@
 ////
 //// One poller for the whole daemon owns the schedule. Every account albedo
 //// can see is polled on its own cadence: each OAuth account in a provider's
-//// rotation pool, and each API-key profile whose base url names a feed. Zed is
-//// the one provider Albedo reads itself: the core has no Zed feed, so its
-//// accounts are polled for account-level edit-prediction usage. Never two
-//// polls of one account at once; a limit at or above 80 percent, or one
+//// rotation pool, and each API-key profile whose base url names a feed. A
+//// source may read its own targets where the core has no feed, as Zed's does
+//// for account-level edit-prediction usage. Never two polls of one account at
+//// once; a limit at or above 80 percent, or one
 //// resetting within fifteen minutes, moves that account onto the busy
 //// cadence; a failure backs off. Credentials come from the same readers and
 //// refreshers the request path uses, so polling refreshes tokens the way
-//// requests do; Zed's account reading authenticates with the stored access
-//// token as it stands, so polling renews no inference token.
+//// requests do.
 ////
 //// Only readings are stored — percentages, windows, reset times, statuses and
 //// errors exactly as the feed reported them, never anything derived. Phase 2
@@ -20,7 +19,6 @@ import albedo/accounts/quota_schedule as schedule
 import albedo/generated/sql/accounts/quota_sql
 import albedo_clock
 import albedo_env/log
-import albedo_ext_zed/quota as zed_quota
 import albedo_process
 import albedo_protect
 import albedo_sdk/key_environment.{type KeyEnvironment}
@@ -84,6 +82,8 @@ pub opaque type Watched {
     target: Target,
     heal: fn(String, String, List(Limit)) -> Nil,
     service: network.Service,
+    /// The source's own reading, for a provider the core has no feed for.
+    fetch: Option(fn(json.Json) -> Result(Report, String)),
   )
 }
 
@@ -102,7 +102,12 @@ fn enumerate(
         Ok(source.accounts(home, keys))
       })
       |> result.unwrap([])
-      |> list.map(Watched(_, source.heal, network.Extension(entry.0)))
+      |> list.map(Watched(
+        _,
+        source.heal,
+        network.Extension(entry.0),
+        source.fetch,
+      ))
     })
   let profiles =
     configuration.providers(home)
@@ -118,7 +123,12 @@ fn enumerate(
           source.profile(home, profile.name, keys)
         }),
       )
-      Watched(target, source.heal, network.Extension(profile.extension))
+      Watched(
+        target,
+        source.heal,
+        network.Extension(profile.extension),
+        source.fetch,
+      )
     })
   list.append(accounts, profiles)
 }
@@ -168,25 +178,8 @@ type State {
   )
 }
 
-/// A provider's feed: the core's, except Zed, which the core has no feed for
-/// and Albedo reads itself. Both are passed so the choice is a value, not a
-/// hard-wired call.
-pub fn feed(
-  provider: String,
-  credential: json.Json,
-  now: Int,
-  zed: fn(json.Json) -> Result(Report, String),
-  core: Fetch,
-) -> Result(Report, String) {
-  case provider {
-    "zed" -> zed(credential)
-    _ -> core(provider, credential, now)
-  }
-}
-
 /// One poller for the whole daemon. It starts with the daemon, restarts under
-/// its supervisor, and polls each account it can see on its own cadence. The
-/// daemon passes the core's feed; Zed is read here regardless.
+/// its supervisor, and polls each account it can see on its own cadence.
 pub fn start(
   home: String,
   database: store.Store,
@@ -194,17 +187,7 @@ pub fn start(
   sources: List(#(String, usage_feed.Source)),
   keys: KeyEnvironment,
 ) -> Result(actor.Started(Subject(Message)), actor.StartError) {
-  start_with(
-    home,
-    database,
-    fn(provider, credential, now) {
-      feed(provider, credential, now, zed_quota.fetch, fetch)
-    },
-    sources,
-    keys,
-    load_settings,
-    120_000,
-  )
+  start_with(home, database, fetch, sources, keys, load_settings, 120_000)
 }
 
 /// Dependency-injected poller for isolated lifecycle tests.
@@ -370,7 +353,7 @@ fn fell(
     _, Ok(key) -> {
       case dict.get(state.watched, key) {
         Ok(watched) -> {
-          let _ =
+          let _recorded =
             record(state.database, watched.target, None, [], Some(message), now)
           Nil
         }
@@ -440,7 +423,7 @@ fn run_effect(
 /// Replace the timer as deadlines change; generations ignore already-delivered
 /// ticks.
 fn retick(state: State, settings: Settings) -> actor.Next(State, Message) {
-  let _ = option.map(state.timer, process.cancel_timer)
+  let _cancelled = option.map(state.timer, process.cancel_timer)
   let generation = state.generation + 1
   let delay =
     next_delay(
@@ -508,7 +491,10 @@ fn run(
   let fetched =
     albedo_protect.attempt(fn() {
       network_context.routed(watched.service, fn() {
-        fetch(target.provider, target.credential, now)
+        case watched.fetch {
+          Some(own) -> own(target.credential)
+          None -> fetch(target.provider, target.credential, now)
+        }
       })
     })
     |> result.unwrap(Error("quota feed worker crashed"))

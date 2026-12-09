@@ -12,7 +12,7 @@ import gleam/int
 import gleam/io
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -90,7 +90,12 @@ fn signing_in_again_keeps_an_account_disabled() -> Nil {
     == Ok(False)
 }
 
-fn patch(home, id, label, enabled) {
+fn patch(
+  home: String,
+  id: String,
+  label: Option(String),
+  enabled: Option(Bool),
+) -> Result(String, auth_accounts.Failure) {
   auth_accounts.patch_account(
     home,
     [],

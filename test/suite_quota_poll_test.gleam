@@ -5,10 +5,10 @@ import albedo_sdk/key_environment
 import albedo_sdk/store
 import gleam/erlang/process
 import gleam/io
-import suite_quota_fixtures.{await_error, database, fixture, report, stop}
+import suite_quota_fixtures as fixtures
 
 fn poll_timeout() -> Nil {
-  let db = database()
+  let db = fixtures.database()
   let workers = process.new_subject()
   let assert Ok(started) =
     quota.start_with(
@@ -18,9 +18,9 @@ fn poll_timeout() -> Nil {
         process.send(workers, process.self())
         let gate = process.new_subject()
         let assert Ok(Nil) = process.receive(gate, 30_000)
-        Ok(report())
+        Ok(fixtures.report())
       },
-      fixture(),
+      fixtures.fixture(),
       key_environment.empty(),
       fn() { quota_schedule.Settings(1, 1, True) },
       // Discovery gets 2.5 times this; a cold VM beside the other suite VMs
@@ -33,11 +33,11 @@ fn poll_timeout() -> Nil {
     process.new_selector()
     |> process.select_specific_monitor(monitor, fn(down) { down })
     |> process.selector_receive(3000)
-  await_error(db, "timed out", clock.monotonic_ms() + 2000)
+  fixtures.await_error(db, "timed out", clock.monotonic_ms() + 2000)
   // The failure backs off two poll periods before the retry.
   let assert Ok(retry) = process.receive(workers, 5000)
   assert retry != worker
-  stop(started.pid)
+  fixtures.stop(started.pid)
   process.kill(retry)
   let _ = store.close(db)
   Nil

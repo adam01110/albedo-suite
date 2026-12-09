@@ -136,7 +136,7 @@ const item_types = ["message", "function_call", "function_call_output", "reasoni
 
 const part_types = ["input_text", "output_text", "input_image"]
 
-fn check_part(part: Dynamic) {
+fn check_part(part: Dynamic) -> Nil {
   let assert Ok(kind) = string_field(part, "type")
   list.contains(part_types, kind) |> should.be_true
   case kind {
@@ -145,9 +145,10 @@ fn check_part(part: Dynamic) {
       |> should.be_ok
     _ -> string_field(part, "text") |> should.be_ok
   }
+  Nil
 }
 
-fn check_item_json(item: Dynamic, input: types.Input) {
+fn check_item_json(item: Dynamic, input: types.Input) -> Nil {
   let assert Ok(kind) = string_field(item, "type")
   list.contains(item_types, kind) |> should.be_true
   case input, kind {
@@ -292,7 +293,7 @@ fn tool_run_property(run: List(Item)) -> Nil {
   }
 }
 
-pub fn main() {
+pub fn main() -> Nil {
   proptest.check(
     "typed Responses items",
     100,

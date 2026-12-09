@@ -16,7 +16,7 @@ import gleeunit/should
 @external(erlang, "albedo_zed_login_test", "run")
 fn native() -> Nil
 
-pub fn main() {
+pub fn main() -> Nil {
   let plugins = zed.extension().plugins
   let assert Some(extension.LoginPlugin(login)) =
     list.find(plugins, fn(plugin) {

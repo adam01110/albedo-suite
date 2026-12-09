@@ -1,0 +1,15 @@
+name = "albedo_ext_lsp"
+version = "0.1.0"
+description = "The LSP extension: lazy local language-server diagnostics and navigation (albedo-suite)"
+# The albedo repository's licence; see robot-docs/workspace-packages.md.
+licences = ["AGPL-3.0-only"]
+gleam = ">= 1.19.0"
+target = "erlang"
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+albedo_model = { path = "../../packages/albedo_model" }
+albedo_sdk = { path = "../../packages/albedo_sdk" }
+
+[dev_dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"

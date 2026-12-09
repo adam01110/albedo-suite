@@ -85,10 +85,9 @@ fn detail_decoder() -> decode.Decoder(Option(Recorded)) {
 /// them: a reasoning item comes before the message it precedes.
 fn recorded_reasoning(details: List(Recorded)) -> List(json.Json) {
   details
-  |> list.filter_map(fn(detail) {
-    case detail {
-      Recorded(items) -> Ok(items)
-    }
+  |> list.map(fn(detail) {
+    let Recorded(items) = detail
+    items
   })
   |> list.flatten
 }

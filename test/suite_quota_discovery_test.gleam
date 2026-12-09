@@ -5,18 +5,18 @@ import albedo_sdk/store
 import gleam/erlang/process
 import gleam/io
 import gleam/json
-import suite_quota_fixtures.{database, healthy_fetch, sources, stop}
+import suite_quota_fixtures as fixtures
 
 fn discovery_timeout() -> Nil {
-  let db = database()
+  let db = fixtures.database()
   let discoveries = process.new_subject()
   let polls = process.new_subject()
   let assert Ok(started) =
     quota.start_with(
       "fixture",
       db,
-      healthy_fetch(polls),
-      sources("fixture", fn() {
+      fixtures.healthy_fetch(polls),
+      fixtures.sources("fixture", fn() {
         let answer = process.new_subject()
         process.send(discoveries, #(process.self(), answer))
         let assert Ok(accounts) = process.receive(answer, 30_000)
@@ -38,7 +38,7 @@ fn discovery_timeout() -> Nil {
   await_down(blocked, 5000)
   drain(polls)
   let assert Ok(Nil) = process.receive(polls, 5000)
-  stop(started.pid)
+  fixtures.stop(started.pid)
   process.kill(blocked)
   let _ = store.close(db)
   Nil

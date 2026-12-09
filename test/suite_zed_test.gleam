@@ -12,7 +12,7 @@ import gleam/int
 import gleam/io
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
 import gleam/string
@@ -288,7 +288,7 @@ fn single_tool_body(schema: json.Json) -> String {
 
 /// Every object level counts: an unclosed object behind any applicator, list
 /// item, reference or the top level itself must drop the strict claim.
-fn strict_traversal() {
+fn strict_traversal() -> Nil {
   let tools = [
     types.Tool("unclosed", "execute", unclosed_schema(), True),
   ]
@@ -359,7 +359,7 @@ fn tools_body(provider: String, tools: List(types.Tool)) -> String {
   string_tree.to_string(exchange.body)
 }
 
-fn tool_strictness() {
+fn tool_strictness() -> Nil {
   let tools = [
     types.Tool("python", "execute", optional_schema(), True),
     types.Tool("closed", "execute", closed_schema(), True),
@@ -379,7 +379,7 @@ fn tool_strictness() {
   |> should.equal(True)
 }
 
-fn provider_requests() {
+fn provider_requests() -> Nil {
   // OpenAI Responses: every input item carries `type`, and message text is a
   // typed content part.
   let gpt = provider_body("open_ai", "gpt-5.4", types.AnyTool)
@@ -475,12 +475,15 @@ fn provider_requests() {
   assert_responses_items_typed(gpt)
 }
 
-fn feed(reducer: albedo_model_stream.Reducer, event: String) {
+fn feed(
+  reducer: albedo_model_stream.Reducer,
+  event: String,
+) -> #(albedo_model_stream.Reducer, List(types.Event), Option(types.Turn)) {
   let assert Ok(#(next, events, turn)) = reducer.feed(event)
   #(next, events, turn)
 }
 
-fn reduction() {
+fn reduction() -> Nil {
   let reducer = zed_stream.reducer("anthropic", "claude-sonnet-4-6", [])
   let #(reducer, _, _) = feed(reducer, "{\"status\":\"started\"}")
   let #(reducer, _, _) =
@@ -509,10 +512,11 @@ fn reduction() {
   |> should.equal(Error(types.Refused(types.Failed, None, "Zed stream failed")))
   reducer.feed("{\"status\":{\"failed\":\"boom\"}}")
   |> should.equal(Error(types.Refused(types.Failed, None, "Zed stream failed")))
-  reducer.feed("not JSON") |> should.be_error
+  let _ = reducer.feed("not JSON") |> should.be_error
+  Nil
 }
 
-fn framing() {
+fn framing() -> Nil {
   let parser = sse.new_ndjson(100)
   let assert Ok(#(parser, events)) =
     sse.feed(parser, <<"{\"event\":\"":utf8, 0xc3>>)
@@ -564,7 +568,7 @@ fn gemini_roundtrip(
 }
 
 /// Calls that repeat one id each get their own, in arrival order.
-fn gemini_duplicate_call_ids() {
+fn gemini_duplicate_call_ids() -> Nil {
   let parts =
     json.array([0, 1], fn(index) {
       json.object([
@@ -602,7 +606,7 @@ fn gemini_duplicate_call_ids() {
   list.first(ids) |> should.equal(Ok("duplicate"))
 }
 
-fn gemini_stream_replay() {
+fn gemini_stream_replay() -> Nil {
   let cases = [
     #(["[{\"text\":\"a\"}]", "[{\"text\":\"b\"}]"], "[{\"text\":\"ab\"}]", "ab"),
     #(
@@ -726,7 +730,7 @@ fn reasoning_options() -> types.Options {
 
 /// A thinking-enabled Claude turn continues with the signed blocks the
 /// reducer recorded, in the order the model sent them.
-fn anthropic_thinking_replay() {
+fn anthropic_thinking_replay() -> Nil {
   let blocks = [
     json.object([
       #("type", json.string("thinking")),
@@ -775,7 +779,7 @@ fn anthropic_thinking_replay() {
 
 /// A replayed Gemini call carries the signature the model issued, and no
 /// signature at all when the model issued none.
-fn gemini_signatures() {
+fn gemini_signatures() -> Nil {
   let unsigned =
     request_body(
       "google",
@@ -820,7 +824,7 @@ fn gemini_signatures() {
 
 /// Gemini takes tool-result media nested in the function response, except for
 /// the 2.5 family, which takes it as sibling parts of the same turn.
-fn gemini_tool_media() {
+fn gemini_tool_media() -> Nil {
   let assert Ok(image) = types.image("image/png", "aGVsbG8=", 2, 3, 5)
   let inputs = [
     types.User("hello"),
@@ -874,7 +878,7 @@ fn gemini_tool_media() {
 
 /// A hosted Gemini the local table does not know is still sent, without a
 /// thinking control, rather than failing the request.
-fn gemini_unknown_effort() {
+fn gemini_unknown_effort() -> Nil {
   let body =
     request_body(
       "google",
@@ -889,7 +893,7 @@ fn gemini_unknown_effort() {
 /// Encrypted reasoning is requested only when it will be replayed, a summary
 /// is asked for whenever the request reasons, and a recorded reasoning item
 /// returns with the next request.
-fn responses_reasoning() {
+fn responses_reasoning() -> Nil {
   let quiet =
     request_body("open_ai", "gpt-5.4", [types.User("hi")], types.defaults)
   has(quiet, [Key("include")]) |> should.be_false
@@ -945,7 +949,7 @@ fn responses_reasoning() {
 }
 
 /// The status-message capability is presence-only, as the editor reads it.
-fn capability_header() {
+fn capability_header() -> Nil {
   zed_stream.supports_status_messages([
     #("X-Zed-Server-Supports-Status-Messages", "false"),
   ])
@@ -956,7 +960,7 @@ fn capability_header() {
   |> should.be_false
 }
 
-fn tool_image_order() {
+fn tool_image_order() -> Nil {
   let assert Ok(first) = types.image("image/png", "YQ==", 1, 1, 1)
   let assert Ok(second) = types.image("image/png", "Yg==", 1, 1, 1)
   let assert Ok(third) = types.image("image/png", "Yw==", 1, 1, 1)
@@ -1019,7 +1023,7 @@ fn tool_image_order() {
   |> should.equal("next")
 }
 
-pub fn main() {
+pub fn main() -> Nil {
   tool_image_order()
   gemini_stream_replay()
   gemini_duplicate_call_ids()

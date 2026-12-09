@@ -45,7 +45,7 @@ fn line(valid: Bool) -> qcheck.Generator(BitArray) {
   ]
   let strings = case lines {
     [first, ..rest] -> qcheck.from_weighted_generators(first, rest)
-    [] -> panic
+    [] -> panic as "the weighted line list is never empty"
   }
   let as_bits = strings |> qcheck.map(bit_array.from_string)
   case valid {

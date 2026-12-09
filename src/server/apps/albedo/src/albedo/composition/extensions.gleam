@@ -14,7 +14,7 @@ import albedo_ext_cua
 import albedo_ext_discord
 import albedo_ext_exa
 import albedo_ext_files
-import albedo_ext_formatter/extension as formatter
+import albedo_ext_formatter
 import albedo_ext_git
 import albedo_ext_github_copilot
 import albedo_ext_google_ai_studio
@@ -25,8 +25,8 @@ import albedo_ext_instructions
 import albedo_ext_jj
 import albedo_ext_lcm
 import albedo_ext_links
-import albedo_ext_linter/extension as linter
-import albedo_ext_lsp/extension as lsp
+import albedo_ext_linter
+import albedo_ext_lsp
 import albedo_ext_mail
 import albedo_ext_mcp
 import albedo_ext_memory
@@ -57,7 +57,7 @@ import albedo_ext_web_search
 import albedo_ext_webhooks
 import albedo_ext_work
 import albedo_ext_worktrees
-import albedo_ext_zed/extension as zed
+import albedo_ext_zed
 import albedo_sdk/extension
 import albedo_sdk/store
 import gleam/json
@@ -95,9 +95,9 @@ pub fn declared() -> Config {
     albedo_ext_artifacts.extension(),
     albedo_ext_files.extension(),
     // Diagnostics inspect published formatter output, not unfinished edits.
-    formatter.extension(),
-    lsp.extension(),
-    linter.extension(),
+    albedo_ext_formatter.extension(),
+    albedo_ext_lsp.extension(),
+    albedo_ext_linter.extension(),
     albedo_ext_memory.extension(),
     albedo_ext_links.extension(),
     albedo_ext_instructions.extension(),
@@ -126,7 +126,7 @@ pub fn declared() -> Config {
     // gets models.dev's full catalog.
     albedo_ext_codex.extension(),
     albedo_ext_openai.extension(),
-    zed.extension(),
+    albedo_ext_zed.extension(),
     albedo_ext_models.extension(),
     albedo_ext_snapcompact.extension(),
     albedo_ext_rolling.extension(),

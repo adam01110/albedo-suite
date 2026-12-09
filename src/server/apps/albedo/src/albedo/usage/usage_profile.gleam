@@ -4,21 +4,19 @@
 //// the window is narrowed.
 ////
 //// The hours are summed here rather than by SQLite's SUM(), which raises
-//// "integer overflow" past int64, and a bucket that already crossed int64 is
-//// stored as a REAL. Sums are exact BEAM integers, and each total the profile
-//// reports saturates at the int64 range the wire and the client hold.
+//// "integer overflow" past int64. A bucket that already crossed int64 is
+//// stored as a REAL and read back saturated at int64. Sums are exact BEAM
+//// integers, and each total the profile reports saturates at the int64 range
+//// the wire and the client hold.
 
+import albedo/generated/sql/usage/usage_profile_sql
 import albedo_clock
 import albedo_sdk/store
-import albedo_sqlite
-import gleam/dynamic/decode
-import gleam/float
 import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import sqlight
 
 const day_ms = 86_400_000
 
@@ -49,12 +47,6 @@ type Active {
   Active(day: Int, tokens: Int, calls: Int)
 }
 
-/// A count as SQLite holds it: an INTEGER, or the REAL an addition past int64
-/// leaves behind, truncated to the integer it approximates.
-fn count() -> decode.Decoder(Int) {
-  decode.one_of(decode.int, [decode.map(decode.float, float.truncate)])
-}
-
 /// Every provider call ever recorded, for a client whose clock is `offset_ms`
 /// ahead of UTC, read in one snapshot.
 pub fn read(
@@ -63,26 +55,12 @@ pub fn read(
   offset_ms: Int,
 ) -> Result(Profile, String) {
   store.snapshot(ledger, fn(db) {
-    use hours <- result.try(
-      albedo_sqlite.rows(
-        "SELECT (hour_ms+?)/86400000,input_tokens,output_tokens,calls FROM usage_hours ORDER BY 1",
-        on: db,
-        with: [sqlight.int(offset_ms)],
-        expecting: {
-          use day <- decode.field(0, decode.int)
-          use input <- decode.field(1, count())
-          use output <- decode.field(2, count())
-          use calls <- decode.field(3, count())
-          decode.success(Active(day, input + output, calls))
-        },
-      ),
-    )
-    use turns <- result.try(albedo_sqlite.rows(
-      "SELECT MAX(ended_at-started_at) FROM input_turns WHERE state='completed' AND ended_at IS NOT NULL",
-      on: db,
-      with: [],
-      expecting: decode.field(0, decode.optional(count()), decode.success),
-    ))
+    use hours <- result.try(usage_profile_sql.hours(db:, offset_ms:))
+    let hours =
+      list.map(hours, fn(hour) {
+        Active(hour.day, hour.input_tokens + hour.output_tokens, hour.calls)
+      })
+    use turns <- result.try(usage_profile_sql.longest_turn(db:))
     let longest_turn = list.first(turns) |> result.unwrap(None)
     let profile =
       summarise(
@@ -107,7 +85,7 @@ pub fn read(
 fn days(hours: List(Active)) -> List(Active) {
   list.chunk(hours, fn(hour) { hour.day })
   |> list.filter_map(fn(day) {
-    let assert [first, ..] = day
+    use first <- result.try(list.first(day))
     let total =
       list.fold(day, Active(first.day, 0, 0), fn(sum, hour) {
         Active(sum.day, sum.tokens + hour.tokens, sum.calls + hour.calls)

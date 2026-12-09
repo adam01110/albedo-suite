@@ -61,7 +61,7 @@ fn replay_item(value: json.Json, protocol: types.Protocol) -> types.ReplayItem {
   item
 }
 
-fn same_json(actual: json.Json, expected: json.Json) {
+fn same_json(actual: json.Json, expected: json.Json) -> Nil {
   json.parse(json.to_string(actual), decode.dynamic)
   |> should.equal(json.parse(json.to_string(expected), decode.dynamic))
 }
@@ -81,7 +81,7 @@ fn completed(output: List(json.Json)) -> String {
   |> json.to_string
 }
 
-fn assert_replayed(turn: types.Turn, first: json.Json, second: json.Json) {
+fn assert_replayed(turn: types.Turn, first: json.Json, second: json.Json) -> Nil {
   let assert [portable] = turn.output
   types.replay_protocol(portable) |> should.equal(types.ChatCompletions)
   let assert Ok([
@@ -107,7 +107,7 @@ fn assert_replayed(turn: types.Turn, first: json.Json, second: json.Json) {
   two_id |> should.equal("call-b")
 }
 
-fn legacy_details_replay_without_loss() {
+fn legacy_details_replay_without_loss() -> Nil {
   let first = reasoning("old-one", "opaque-old-one")
   let second = reasoning("old-two", "opaque-old-two")
   let portable =
@@ -140,7 +140,7 @@ fn legacy_details_replay_without_loss() {
   |> should.equal(Ok([types.Replay(native)]))
 }
 
-fn completed_output_preserves_indices_and_reasoning() {
+fn completed_output_preserves_indices_and_reasoning() -> Nil {
   let first = reasoning("new-one", "opaque-new-one")
   let second = reasoning("new-two", "opaque-new-two")
   let output = [first, message(), call("call-a"), second, call("call-b")]
@@ -151,7 +151,7 @@ fn completed_output_preserves_indices_and_reasoning() {
   assert_replayed(turn, first, second)
 }
 
-pub fn main() {
+pub fn main() -> Nil {
   legacy_details_replay_without_loss()
   completed_output_preserves_indices_and_reasoning()
   io.println(

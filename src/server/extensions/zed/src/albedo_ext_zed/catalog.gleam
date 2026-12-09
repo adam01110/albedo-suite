@@ -4,7 +4,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-pub const endpoint = "https://cloud.zed.dev"
+const endpoint = "https://cloud.zed.dev"
 
 pub fn catalog() -> extension.ModelCatalog {
   extension.ModelCatalog(

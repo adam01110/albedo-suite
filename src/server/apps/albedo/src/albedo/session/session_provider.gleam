@@ -76,34 +76,38 @@ pub fn profile_endpoint(
   home: String,
   provider: String,
 ) -> option.Option(String) {
-  configuration.settings(home, provider, base_url())
-  |> result.unwrap("")
-  |> extension.clean_endpoint
-  |> catalog_endpoint(home, provider, _)
+  configuration.settings(home, provider, endpoint_fields())
+  |> result.unwrap(#("", ""))
+  |> catalog_endpoint(provider, _)
 }
-
-@external(erlang, "albedo_zed_auth", "catalog_endpoint")
-fn catalog_endpoint(
-  home: String,
-  profile: String,
-  ordinary: option.Option(String),
-) -> option.Option(String)
 
 /// `profile_endpoint` for every saved profile, by name, from one read.
 pub fn profile_endpoints(
   home: String,
 ) -> dict.Dict(String, option.Option(String)) {
-  configuration.every_settings(home, base_url())
+  configuration.every_settings(home, endpoint_fields())
   |> result.unwrap(dict.new())
-  |> dict.map_values(fn(profile, url) {
-    result.unwrap(url, "")
-    |> extension.clean_endpoint
-    |> catalog_endpoint(home, profile, _)
+  |> dict.map_values(fn(profile, fields) {
+    catalog_endpoint(profile, result.unwrap(fields, #("", "")))
   })
 }
 
-fn base_url() -> decode.Decoder(String) {
-  decode.optional_field("baseUrl", "", decode.string, decode.success)
+/// A Zed profile has no base URL: its catalog follows the profile's own
+/// account, so it is keyed by profile (albedo-suite).
+fn catalog_endpoint(
+  profile: String,
+  fields: #(String, String),
+) -> option.Option(String) {
+  case fields {
+    #(_, "zed") -> option.Some("albedo:zed:profile:" <> profile)
+    #(url, _) -> extension.clean_endpoint(url)
+  }
+}
+
+fn endpoint_fields() -> decode.Decoder(#(String, String)) {
+  use url <- decode.optional_field("baseUrl", "", decode.string)
+  use owner <- decode.optional_field("extension", "", decode.string)
+  decode.success(#(url, owner))
 }
 
 /// The reasoning efforts a session on `provider` accepts for `model`.

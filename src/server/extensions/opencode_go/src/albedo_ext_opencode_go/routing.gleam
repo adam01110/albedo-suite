@@ -3,6 +3,7 @@
 
 import albedo_env
 import albedo_sdk/credentials
+import gleam/bool
 import gleam/list
 import gleam/string
 
@@ -30,8 +31,6 @@ fn resolve_base_url(url: String) -> String {
 }
 
 fn trim_slashes(url: String) -> String {
-  case string.ends_with(url, "/") {
-    True -> trim_slashes(string.drop_end(url, 1))
-    False -> url
-  }
+  use <- bool.guard(when: !string.ends_with(url, "/"), return: url)
+  trim_slashes(string.remove_suffix(url, "/"))
 }

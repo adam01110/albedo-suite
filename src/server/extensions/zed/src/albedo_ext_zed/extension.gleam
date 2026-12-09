@@ -81,10 +81,7 @@ fn resolve(
 }
 
 @external(erlang, "albedo_zed", "access")
-pub fn access(
-  home: String,
-  profile: String,
-) -> Result(#(String, String), String)
+fn access(home: String, profile: String) -> Result(#(String, String), String)
 
 @external(erlang, "albedo_zed", "route")
 fn route(

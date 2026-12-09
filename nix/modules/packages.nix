@@ -91,23 +91,9 @@
     inherit (built.legacyPackages.${system}.albedoSuite) workspaceLibraries;
     upstreamPkgs = upstream.inputs.nixpkgs.legacyPackages.${system};
 
-    # Upstream's registry filter keeps only packaged extensions' imports; the
-    # suite's extensions are daemon modules, so they join its list.
-    registryPackages = "-v packages='";
-    suiteExtensions = map (name: "albedo_ext_${name}/extension") [
-      # keep-sorted start
-      "formatter"
-      "linter"
-      "lsp"
-      "zed"
-      # keep-sorted end
-    ];
-
     # The suite ships neither the iMessage bridge nor the browser client.
     daemon = (upstreamPackages.daemon.override {photonPython = pkgs.emptyDirectory;}).overrideAttrs (old: {
       meta = old.meta // {inherit license;};
-      buildPhase = assert pkgs.lib.hasInfix registryPackages old.buildPhase;
-        builtins.replaceStrings [registryPackages] ["${registryPackages}${toString suiteExtensions} "] old.buildPhase;
       postInstall =
         (old.postInstall or "")
         + ''
@@ -248,6 +234,9 @@
             # The kernel's locked wheels, which loopback SSH scenarios install
             # offline.
             uvTestWheels = upstreamPackages.albedo-kernel-python.testWheels;
+            # Upstream's Gleam lint, built from the overlaid tree so the suite's
+            # reviewed registrations count.
+            lint = upstreamPackages.albedo-lint;
           }
           # The same composite without suite notices, which link the whole
           # tree, so E2E checks survive docs, test and Nix edits.

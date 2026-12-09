@@ -478,8 +478,11 @@ fn encode_tool(protocol: Protocol, tool: Tool) -> Json {
 /// schema that cannot make that claim is sent as non-strict: the provider
 /// rejects such a request outright rather than ignoring the claim.
 fn strict_schema(parameters: Json) -> Bool {
-  let assert Ok(value) = json.parse(json.to_string(parameters), decode.dynamic)
-  schema_value(value)
+  // A schema that does not round-trip cannot claim strictness.
+  case json.parse(json.to_string(parameters), decode.dynamic) {
+    Ok(value) -> schema_value(value)
+    Error(_) -> False
+  }
 }
 
 fn schema_value(value: Dynamic) -> Bool {
