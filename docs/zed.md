@@ -145,7 +145,13 @@ loopback test endpoints.
 
 The provider requires Zed's status-envelope NDJSON protocol. It waits for
 `stream_ended` after the native model finishes, so a late failure or truncated
-stream cannot be reported as success.
+stream cannot be reported as success. `keep_alive` and other status names it
+does not know carry no event.
+
+The Free plan includes no inference token. Zed's editor does not request one
+for a Free organization; Albedo has no plan check before the exchange, so when
+the token request is refused it reads the account's plan and, for a Free
+organization, says so instead of reporting the HTTP status.
 
 ## Wire parity with the editor
 
@@ -167,13 +173,16 @@ follow the editor because the wire shape decides whether the request works:
   nested under `functionResponse.parts` except for `gemini-2.5-pro`,
   `gemini-2.5-flash` and `gemini-2.5-flash-lite`, which take sibling parts.
   Function calls and responses carry their call ids. A model the local thinking
-  table does not list gets no thinking configuration, following upstream, so an
-  unlisted hosted Gemini model runs without `thinkingLevel`.
+  table does not list gets no thinking configuration, so an unlisted hosted
+  Gemini model runs without `thinkingLevel`. Gemini 4 Hydrogen and Neon accept
+  `XHIGH`; other level-based models stop at `HIGH`, and an effort a model does
+  not list is sent as its nearest listed level.
 - GPT: `reasoning.encrypted_content` is requested only when the request reasons
   or replays a reasoning item, `reasoning.summary` is `auto` whenever the
   request reasons, an effort of `none` sends no reasoning object, and
   provider-issued reasoning items are replayed ahead of the message they
-  preceded.
+  preceded. `prompt_cache_key` is the session id, which is also the request's
+  `thread_id`, as the editor keys it by its thread.
 - The status-message capability header is checked for presence, not for the
   value `true`.
 
@@ -187,9 +196,13 @@ integration does not carry:
   for cloud Responses requests.
 - `parallel_tool_calls` is omitted when the harness has no value; the editor
   always sends the model's capability alongside tools.
-- `prompt_cache_key` and the assistant `phase` are not sent on the Responses
-  route: the encoder has neither a session id nor a replayed phase, and the
-  field affects cache reuse only.
+- The assistant `phase` is not sent on the Responses route: the encoder has no
+  replayed phase.
+- Gemini long decode (`continuationToken` hops) is not used, as the editor's
+  cloud route does not use it either; a `CONTINUATION` finish is reported as an
+  unrecognised finish reason rather than continued.
+- The editor drops a Gemini effort its catalog entry does not list; Albedo sends
+  the nearest level the model accepts instead.
 - A Responses `input_image` carries an extra `detail: "auto"` key that the
   pinned request type does not have. OpenAI documents the key, so it is a
   compatible addition rather than a fabricated field.
@@ -249,8 +262,8 @@ the loopback HTTP base URLs described above are permitted.
 
 Protocol references:
 
-- [Zed cloud client at 99e70ee4](https://github.com/zed-industries/zed/blob/99e70ee4a02d8dcf1b72f487f81aaf0d3be74f76/crates/cloud_llm_client/src/cloud_llm_client.rs)
-- [Zed native model adapters](https://github.com/zed-industries/zed/blob/99e70ee4a02d8dcf1b72f487f81aaf0d3be74f76/crates/language_models_cloud/src/language_models_cloud.rs)
+- [Zed cloud client at c6e642ca](https://github.com/zed-industries/zed/blob/c6e642ca02a6442954dfb352d7b23ea243aa257b/crates/cloud_llm_client/src/cloud_llm_client.rs)
+- [Zed native model adapters](https://github.com/zed-industries/zed/blob/c6e642ca02a6442954dfb352d7b23ea243aa257b/crates/language_models_cloud/src/language_models_cloud.rs)
 - [Zed native browser protocol](https://github.com/zed-industries/zed/blob/main/crates/client/src/client.rs)
 - [RSA OAEP protocol](https://github.com/zed-industries/zed/blob/main/crates/rpc/src/auth.rs)
 - [Cloud account and token client](https://github.com/zed-industries/zed/blob/main/crates/cloud_api_client/src/cloud_api_client.rs)

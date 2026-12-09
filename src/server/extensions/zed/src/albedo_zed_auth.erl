@@ -320,7 +320,17 @@ refresh_token(Home, Accounts, C, Now) ->
                 _ -> {error, <<"Zed returned an invalid or expired inference token">>}
             end;
         {ok, _} -> {error, <<"Zed returned no inference token">>};
-        Error -> Error
+        Error -> free_plan(Id, Secret, Org, Error)
+    end.
+
+%% The Free plan includes no inference token, so the editor does not ask for
+%% one; a refused exchange names that plan when the account service reports it
+%% for the credential's organization, and keeps its own error otherwise.
+free_plan(Id, Secret, Org, Error) ->
+    case request(<<"GET">>, <<"/client/users/me">>, auth(Id, Secret), <<>>) of
+        {ok, #{<<"plans_by_organization">> := #{Org := <<"zed_free">>}}} ->
+            {error, <<"This Zed organization is on the Free plan, which includes no hosted models; subscribe in Zed or sign in with another account">>};
+        _ -> Error
     end.
 
 jwt_expiry(Jwt) ->

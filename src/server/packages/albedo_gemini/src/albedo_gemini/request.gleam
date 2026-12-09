@@ -188,6 +188,7 @@ fn thinking_config(
   let model = string.lowercase(model)
   let levels = Levels([types.Minimal, types.Low, types.Medium, types.High])
   let pro_levels = Levels([types.Low, types.Medium, types.High])
+  let extra_high = Levels([types.Low, types.Medium, types.High, types.XHigh])
   let flash = Budget(1024, 8192, 24_576, True)
   let policy =
     list.find(
@@ -206,6 +207,9 @@ fn thinking_config(
         #("gemini-3.8-flash", pro_levels),
         #("gemini-4-argon", pro_levels),
         #("gemini-4-argon-contributor", pro_levels),
+        #("gemini-4-carbon", pro_levels),
+        #("gemini-4-hydrogen", extra_high),
+        #("gemini-4-neon", extra_high),
       ],
       fn(entry) {
         model == entry.0

@@ -486,6 +486,10 @@ fn feed(
 fn reduction() -> Nil {
   let reducer = zed_stream.reducer("anthropic", "claude-sonnet-4-6", [])
   let #(reducer, _, _) = feed(reducer, "{\"status\":\"started\"}")
+  // Zed sends keepalives while a turn is quiet; they carry no event.
+  let #(reducer, events, turn) = feed(reducer, "{\"status\":\"keep_alive\"}")
+  events |> should.equal([])
+  turn |> should.equal(None)
   let #(reducer, _, _) =
     feed(
       reducer,
@@ -890,6 +894,40 @@ fn gemini_unknown_effort() -> Nil {
   |> should.be_false
 }
 
+/// Gemini 4 Hydrogen and Neon accept Extra High thinking; Argon tops out at
+/// High, so the same effort is sent as its nearest listed level.
+fn gemini_extra_high() -> Nil {
+  let options = types.Options(..types.defaults, effort: Some(types.XHigh))
+  let level = fn(model) {
+    request_body("google", model, [types.User("hi")], options)
+    |> sent_text([
+      Key("generationConfig"),
+      Key("thinkingConfig"),
+      Key("thinkingLevel"),
+    ])
+  }
+  level("gemini-4-hydrogen") |> should.equal("XHIGH")
+  level("gemini-4-neon") |> should.equal("XHIGH")
+  level("gemini-4-argon") |> should.equal("HIGH")
+  level("gemini-4-carbon") |> should.equal("HIGH")
+}
+
+/// The editor keys Responses prompt caching by its thread id; other routes
+/// carry no such field.
+fn responses_cache_key() -> Nil {
+  request_body("open_ai", "gpt-5.4", [types.User("hi")], types.defaults)
+  |> sent_text([Key("prompt_cache_key")])
+  |> should.equal("session")
+  request_body(
+    "anthropic",
+    "claude-sonnet-4-6",
+    [types.User("hi")],
+    types.defaults,
+  )
+  |> has([Key("prompt_cache_key")])
+  |> should.be_false
+}
+
 /// Encrypted reasoning is requested only when it will be replayed, a summary
 /// is asked for whenever the request reasons, and a recorded reasoning item
 /// returns with the next request.
@@ -1033,6 +1071,8 @@ pub fn main() -> Nil {
   gemini_signatures()
   gemini_tool_media()
   gemini_unknown_effort()
+  gemini_extra_high()
+  responses_cache_key()
   responses_reasoning()
   capability_header()
   strict_traversal()

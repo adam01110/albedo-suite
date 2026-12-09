@@ -209,6 +209,8 @@ wrap(Body, Session, Provider, Model) ->
         Decoded = json:decode(Body),
         Request = case Provider of
             <<"google">> -> Decoded#{<<"model">> => <<"models/", Model/binary>>};
+            %% The editor keys Responses prompt caching by its thread id.
+            <<"open_ai">> when Session =/= <<>> -> Decoded#{<<"prompt_cache_key">> => Session};
             _ -> Decoded
         end,
         Prompt = binary:encode_hex(crypto:strong_rand_bytes(16), lowercase),

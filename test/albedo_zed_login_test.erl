@@ -29,6 +29,7 @@ run() ->
         catalog_account_retry_cases(),
         confirmation_cases(),
         refresh_cases(),
+        free_plan_cases(),
         transport_cases(),
         home_cases(),
         io:format("Zed login: crypto, credential validation, callback contract, identity, status envelopes, catalog token refresh, malformed catalog entries, confirmation, persistence/logout, refresh isolation/concurrency, retry and bounded redirect refusal passed~n")
@@ -106,6 +107,15 @@ fixture_request(Socket) ->
         quota when Path =:= <<"/client/users/me">> ->
             {200, <<>>, <<"{\"plan\":{\"usage\":{\"edit_predictions\":{\"used\":25,\"limit\":100}}}}">>};
         models_denied when Path =:= <<"/models">> -> {401, <<>>, <<"denied">>};
+        %% A token exchange the service refuses, for an organization on the
+        %% Free plan or on a paid one.
+        Plan when (Plan =:= free_plan orelse Plan =:= paid_plan_denied), Path =:= <<"/client/llm_tokens">> ->
+            {403, <<>>, <<"forbidden">>};
+        Plan when (Plan =:= free_plan orelse Plan =:= paid_plan_denied), Path =:= <<"/client/users/me">> ->
+            [Id | _] = binary:split(Auth, <<" ">>),
+            Name = case Plan of free_plan -> <<"zed_free">>; _ -> <<"zed_pro">> end,
+            {200, <<>>, json:encode((identity_response(binary_to_integer(Id)))#{
+                <<"plans_by_organization">> => #{<<"org-", Id/binary>> => Name}})};
         models_failing when Path =:= <<"/models">> -> {500, <<>>, <<"catalog unavailable">>};
         models_levels_not_a_list when Path =:= <<"/models">> ->
             {200, <<>>, json:encode(#{<<"models">> => [
@@ -743,6 +753,22 @@ raw_request(Port, Request) ->
     Reply = response(Socket, <<>>),
     gen_tcp:close(Socket),
     Reply.
+
+%% The Free plan includes no inference token: a refused exchange names the
+%% plan when the account service reports it, and keeps its own error when the
+%% organization is on another plan.
+free_plan_cases() ->
+    Home = home(),
+    try
+        configure(Home, [credential(<<"61">>, <<"free-account">>)], #{<<"one">> => profile(<<"free-account">>)}),
+        mode(free_plan),
+        {error, Free} = albedo_zed_auth:access(Home, <<"one">>),
+        {match, _} = re:run(Free, <<"Free plan">>),
+        mode(paid_plan_denied),
+        {error, Denied} = albedo_zed_auth:access(Home, <<"one">>),
+        {match, _} = re:run(Denied, <<"HTTP 403">>),
+        nomatch = re:run(Denied, <<"Free plan">>)
+    after mode(normal), file:del_dir_r(Home) end.
 
 home() ->
     prepare_home(list_to_binary(filename:join("/tmp", "zed-login-home-" ++ os:getpid() ++ "-" ++ integer_to_list(erlang:unique_integer([positive]))))).
