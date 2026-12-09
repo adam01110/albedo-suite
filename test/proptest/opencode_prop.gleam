@@ -211,11 +211,11 @@ fn option_text(value: Option(String)) -> String {
 /// or padded.
 fn family_routes(model: String) -> Nil {
   let expected = family_route(model)
-  let route = route_name(wire.route(model))
+  let route = route_name(wire.route_for(model, None))
   proptest.bump(expected)
   expect(
     route == expected,
-    "wire.route(" <> model <> ") = " <> route <> ", expected " <> expected,
+    "wire.route_for(" <> model <> ", None) = " <> route <> ", expected " <> expected,
   )
 }
 
@@ -534,7 +534,7 @@ fn messages_shape(shaped: Shaped) -> Nil {
         <> " for "
         <> shaped.model,
       )
-      let route = wire.route(shaped.model)
+      let route = wire.route_for(shaped.model, None)
       let marks = list.length(wire.cache_marks(route, request))
       let messages_route = route == wire.MessagesRoute
       case messages_route {
@@ -715,7 +715,7 @@ fn endpoints_listed() -> Nil {
 fn option_endpoint(endpoint: Option(String)) -> String {
   case endpoint {
     Some(url) -> url
-    None -> catalog.default_base_url
+    None -> "https://opencode.ai/inference/go/v1"
   }
 }
 

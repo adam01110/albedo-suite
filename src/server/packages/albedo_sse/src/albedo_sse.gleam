@@ -6,6 +6,7 @@
 
 import albedo_bytes as byte_ops
 import gleam/bit_array
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -59,7 +60,10 @@ fn field(line: String) -> #(String, String) {
 
 pub fn new(max_event_bytes: Int) -> Parser {
   case max_event_bytes < 1 {
-    True -> panic as "max_event_bytes must be >= 1"
+    True -> {
+      // nolint: avoid_panic -- Public non-Result constructor rejects invalid static limit < 1.
+      panic as "max_event_bytes must be >= 1"
+    }
     False -> Nil
   }
   Parser(
@@ -159,34 +163,45 @@ fn scan(
     -1 -> bit_array.byte_size(chunk)
     _ -> offset
   }
-  case parser.line_bytes + length > parser.limit {
-    True -> Error(EventTooLarge)
-    False -> {
-      let assert <<prefix:bytes-size(length), rest:bytes>> = chunk
-      let fragments = case prefix {
-        <<>> -> parser.fragments
-        _ -> [byte_ops.compact(prefix), ..parser.fragments]
+  use <- bool.guard(
+    when: parser.line_bytes + length > parser.limit,
+    return: Error(EventTooLarge),
+  )
+  case chunk {
+    <<prefix:bytes-size(length), rest:bytes>> ->
+      scan_rest(parser, prefix, length, rest, events)
+    _ -> Error(InvalidUtf8)
+  }
+}
+
+fn scan_rest(
+  parser: Parser,
+  prefix: BitArray,
+  length: Int,
+  rest: BitArray,
+  events: List(Event),
+) -> Result(#(Parser, List(Event)), Error) {
+  let fragments = case prefix {
+    <<>> -> parser.fragments
+    _ -> [byte_ops.compact(prefix), ..parser.fragments]
+  }
+  let parser =
+    Parser(
+      ..parser,
+      fragments: fragments,
+      line_bytes: parser.line_bytes + length,
+    )
+  case rest {
+    <<>> -> Ok(#(parser, list.reverse(events)))
+    <<13>> -> Ok(#(Parser(..parser, pending_cr: True), list.reverse(events)))
+    _ -> {
+      use #(parser, events) <- result.try(complete_line(parser, events))
+      let rest = case rest {
+        <<13, 10, tail:bytes>> -> tail
+        <<_, tail:bytes>> -> tail
+        _ -> <<>>
       }
-      let parser =
-        Parser(
-          ..parser,
-          fragments: fragments,
-          line_bytes: parser.line_bytes + length,
-        )
-      case rest {
-        <<>> -> Ok(#(parser, list.reverse(events)))
-        <<13>> ->
-          Ok(#(Parser(..parser, pending_cr: True), list.reverse(events)))
-        _ -> {
-          use #(parser, events) <- result.try(complete_line(parser, events))
-          let rest = case rest {
-            <<13, 10, tail:bytes>> -> tail
-            <<_, tail:bytes>> -> tail
-            _ -> <<>>
-          }
-          scan(parser, rest, events)
-        }
-      }
+      scan(parser, rest, events)
     }
   }
 }

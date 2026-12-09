@@ -46,7 +46,7 @@ pub fn client(
   )
 }
 
-pub fn validate(client: Client) -> Result(Nil, Error) {
+fn validate(client: Client) -> Result(Nil, Error) {
   use _ <- result.try(albedo_openai.validate_client(client.connection))
   case
     string.trim(client.session_id) == ""
@@ -79,7 +79,7 @@ pub type Route {
 }
 
 /// Which upstream route OpenCode Go uses for `model`.
-pub fn route(model: String) -> Route {
+fn route(model: String) -> Route {
   let id = string.lowercase(string.trim(model))
   case
     string.starts_with(id, "gemini-"),
@@ -146,15 +146,6 @@ pub const clip_budget = 12_582_912
 /// only the gemini route's parts carry a video's frame rate
 pub fn frame_rate(route: Route) -> Bool {
   route == GeminiRoute
-}
-
-/// Send a request using the route and reducer selected for its model.
-pub fn stream(
-  client: Client,
-  request: types.Request,
-  on_event: fn(types.Event) -> types.Control,
-) -> Result(types.Turn, types.Error) {
-  stream_on(route(request.model), client, request, on_event)
 }
 
 /// Send a request on `route`, whatever the model's name suggests.
@@ -246,7 +237,7 @@ pub fn refusal(status: Int, body: String) -> Error {
 /// The lease OpenCode Go keeps on a marked prefix: its `/messages` route
 /// answered 200 to the hour-long beta on 2026-11-09 but still wrote
 /// five-minute entries, so that is what a request asks for.
-pub const cache_ttl_seconds = 300
+const cache_ttl_seconds = 300
 
 /// Explicit breakpoints sent by the selected route, as recorded in the ledger.
 pub fn cache_marks(route: Route, request: Request) -> List(types.CacheMark) {
@@ -295,6 +286,7 @@ pub fn encode_messages(
 
 /// Encodes a ChatCompletions-projected request into a Gemini
 /// `:streamGenerateContent?alt=sse` exchange via `gemini_request.encode_body`.
+/// Public for the suite's Gemini request-shape property.
 pub fn encode_gemini(
   client: albedo_openai.Client,
   headers: List(#(String, String)),
@@ -318,7 +310,7 @@ pub fn encode_gemini(
   )
 }
 
-pub fn stream_chat(
+fn stream_chat(
   client: Client,
   request: Request,
   on_event: fn(types.Event) -> types.Control,

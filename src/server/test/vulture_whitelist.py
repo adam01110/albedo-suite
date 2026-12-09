@@ -1,4 +1,4 @@
-"""Vulture whitelist for framework-invoked, wire-schema, and model-facing symbols.
+"""Vulture whitelist for framework-invoked and model-facing symbols.
 
 Vulture scans production code in `python/` statically without running the model,
 daemon, or test suites. Every entry here references the real symbol so `ty check`
@@ -13,16 +13,11 @@ from pydantic import BaseModel
 
 import albedo_api
 import albedo_cells
-import albedo_hook_command
 import albedo_lsp
-import albedo_nix
-import albedo_protocol
-import albedo_spare
 import albedo_spill
 from albedo_plugins import (
     agents,
     artifacts,
-    checklist,
     colab,
     commands,
     cua,
@@ -66,7 +61,6 @@ def _framework_and_api_symbols(
     answer_record: questions.AnswerRecord,
     question_set: questions.QuestionSet,
     skill_resources: skills.SkillResources,
-    skill_page: skills.SkillPage,
     webhook: webhooks.Hook,
     darwin_watcher: Any,
 ) -> tuple[object, ...]:
@@ -89,7 +83,6 @@ def _framework_and_api_symbols(
         python_api.attach_image,
         # Types referenced by stringified typing.cast("...", ...) calls (TC006)
         albedo_api.PythonPlugin,
-        albedo_spare._AdoptionIdentity,
         albedo_spill._SpillCodec,
         # Protobuf field-type constants exercised by cua_spaces tests
         cua_spaces.UINT64,
@@ -187,76 +180,25 @@ def _framework_and_api_symbols(
         question_set.updated_at,
         question_set.settled_at,
         skill_resources.diagnostics,
-        skill_page.encoding,
         webhook.intake_url,
         webhook.signature_header,
         webhook.signature_prefix,
     )
 
 
-def _typed_dict_wire_fields(
-    *,
-    host_media: albedo_api.HostMedia,
-    verdict: albedo_hook_command.Verdict,
-    verdict_fields: albedo_hook_command.VerdictFields,
-    flag_table: albedo_nix.FlagTable,
-    execute: albedo_protocol.Execute,
-    state: albedo_protocol.State,
-    mirror_state: albedo_protocol.MirrorState,
-    manifest_entry: artifacts._ManifestEntry,
-    node: observation.Node,
-    obs: observation.Observation,
-    checklist_item: checklist.ChecklistItem,
-    command_summary: commands.CommandSummary,
+def _external_wire_fields(
+    node: observation.Node, command: commands.CommandSummary
 ) -> tuple[object, ...]:
-    """Reference TypedDict wire keys validated by `ty check`."""
-    mime_type = host_media["mime_type"]
-    block = (verdict["block"], verdict_fields.get("block"))
-    halt = (verdict["halt"], verdict_fields.get("halt"))
-    short = flag_table["short"]
-    max_edge = execute.get("max_edge")
-    originals = state.get("originals")
-    tail_bytes = mirror_state.get("tail_bytes")
-    hash = manifest_entry["hash"]  # noqa: A001  # TypedDict wire key name
-    href = node.get("href")
-    disabled = node.get("disabled")
-    checked = node.get("checked")
-    readonly = node.get("readonly")
-    focused = node.get("focused")
-    level = node.get("level")
-    name_truncated = node.get("name_truncated")
-    captured_at = obs["captured_at"]
-    capture_ms = obs["capture_ms"]
-    coverage = obs["coverage"]
-    created_at = checklist_item["created_at"]
-    usage = command_summary.get("usage")
-    modelCallable = command_summary.get("modelCallable")  # noqa: N806  # wire key
-    userTurn = command_summary.get("userTurn")  # noqa: N806  # wire key
+    # capture_frames copies these AX properties through a runtime-selected key.
+    # The SDK also publishes userTurn for callers of Commands.catalog.
     return (
-        mime_type,
-        block,
-        halt,
-        short,
-        max_edge,
-        originals,
-        tail_bytes,
-        hash,
-        href,
-        disabled,
-        checked,
-        readonly,
-        focused,
-        level,
-        name_truncated,
-        captured_at,
-        capture_ms,
-        coverage,
-        created_at,
-        usage,
-        modelCallable,
-        userTurn,
+        node["disabled"],
+        node["checked"],
+        node["readonly"],
+        node["focused"],
+        node["level"],
+        command["userTurn"],
     )
-
 
 
 def _suite_symbols(*, lsp: albedo_lsp.Lsp, fff: files._FFF) -> tuple[object, ...]:
@@ -265,4 +207,4 @@ def _suite_symbols(*, lsp: albedo_lsp.Lsp, fff: files._FFF) -> tuple[object, ...
     return (lsp.symbols, fff.worker_pid)
 
 
-_ = (_framework_and_api_symbols, _typed_dict_wire_fields, _suite_symbols)
+_ = (_framework_and_api_symbols, _external_wire_fields, _suite_symbols)

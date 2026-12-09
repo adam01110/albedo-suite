@@ -14,8 +14,10 @@ fn gateway_route_test() -> Nil {
   wire.route_for("glm-5", option.None) |> should.equal(wire.ChatRoute)
   wire.route_for("gpt-5.7", option.Some("unknown"))
   |> should.equal(wire.ResponsesRoute)
-  wire.route("claude-5-unlisted") |> should.equal(wire.MessagesRoute)
-  wire.route("gemini-5-unlisted") |> should.equal(wire.GeminiRoute)
+  wire.route_for("claude-5-unlisted", option.None)
+  |> should.equal(wire.MessagesRoute)
+  wire.route_for("gemini-5-unlisted", option.None)
+  |> should.equal(wire.GeminiRoute)
 }
 
 pub fn main() -> Nil {

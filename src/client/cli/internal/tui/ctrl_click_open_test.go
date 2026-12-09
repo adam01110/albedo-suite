@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/testutil"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -27,9 +28,7 @@ func TestCtrlClickOpensTheNamedFileInTheEditor(t *testing.T) {
 	// here only writes down what it was asked to open.
 	bin, opened := t.TempDir(), filepath.Join(t.TempDir(), "opened")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + opened + ".tmp && mv " + opened + ".tmp " + opened + "\n"
-	if err := os.WriteFile(filepath.Join(bin, "zed"), []byte(script), 0o700); err != nil { //nolint:gosec // executable test stub script in TempDir
-		t.Fatal(err)
-	}
+	testutil.WriteExecutable(t, filepath.Join(bin, "zed"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TERM_PROGRAM", "zed")
 	t.Setenv("EDITOR", "false")

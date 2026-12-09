@@ -1,5 +1,6 @@
 //// Session listing and its bounded invalidation subscription.
 
+import albedo/history/conversation
 import albedo/http/http_api
 import albedo/http/http_session_resource
 import albedo/http/http_stream
@@ -167,168 +168,193 @@ pub fn read(
     )
     use filter <- result.try(collection_filter(config, host, parameters))
     case watching {
-      True -> {
-        use _ <- result.try(
-          session_collection.page(runtime.ledger(host), filter, None, 1)
-          |> result.map_error(refusal.failure),
-        )
-        use _ <- result.try(http_stream.configure(live.body))
-        let coded = http_stream.coded(live)
-        Ok(mist.chunked(
-          live,
-          http_stream.response(live, coded),
-          fn(subject) {
-            process.send(subject, StreamWake)
-            let _ = albedo_clock.send_after(subject, 5000, StreamTick)
-            CollectionStream(
-              None,
-              fn() {
-                open(config, host, parameters, fn() {
-                  process.send(subject, StreamWake)
-                })
-              },
-              subject,
-              http_stream.writer(live, coded),
-              True,
-            )
-          },
-          collection_stream_loop,
-        ))
-      }
-      False -> {
-        use limit <- result.try(http_api.limit_parameter(parameters, 50))
-        let binding = http_api.page_binding(req, parameters)
-        use cursor <- result.try(case list.key_find(parameters, "next") {
-          Error(_) -> Ok(None)
-          Ok(token) -> {
-            use state <- result.try(
-              sdk_http_api.page_state(config.token, binding, token)
-              |> result.map_error(fn(_) {
-                sdk_http_api.invalid(
-                  "session continuation does not belong to this query",
-                )
-              }),
-            )
-            json.parse(state, collection_key())
-            |> result.map(Some)
-            |> result.map_error(fn(_) {
-              sdk_http_api.invalid("invalid session continuation")
-            })
-          }
-        })
-        use page <- result.try(
-          session_collection.page(runtime.ledger(host), filter, cursor, limit)
-          |> result.map_error(refusal.failure),
-        )
-        let cost =
-          session_cost.totals(
-            runtime.ledger(host),
-            list.map(page.items, fn(durable) { durable.info.id }),
-          )
-        use items <- result.try(
-          list.try_map(page.items, fn(durable) {
-            use live <- result.try(
-              registry.existing(registry, durable.info.id)
-              |> result.map_error(refusal.failure),
-            )
-            use live <- result.try(case live {
-              None -> Ok(None)
-              Some(worker) ->
-                case session.summary(worker) {
-                  Ok(summary) -> Ok(Some(summary))
-                  Error(reason) ->
-                    // An unloading session can stop after the lookup.
-                    case session.alive(worker) {
-                      True -> Error(refusal.unavailable(reason))
-                      False -> Ok(None)
-                    }
-                }
-            })
-            Ok(http_wire.summary(
-              durable,
-              live,
-              usage.now(),
-              list.append(
-                http_session_resource.acp_field(
-                  runtime.ledger(host),
-                  durable.info.id,
-                ),
-                [
-                  #(
-                    "session_cost_usd",
-                    json.nullable(cost(durable.info.id), json.float),
-                  ),
-                  ..moves.moved_field(runtime.ledger(host), durable.info.id)
-                ],
-              ),
-            ))
-          }),
-        )
-        let next =
-          json.nullable(page.next, fn(key) {
-            json.string(sdk_http_api.page_token(
-              config.token,
-              binding,
-              json.to_string(
-                json.object([
-                  #("opens", json.int(key.opens)),
-                  #("activity", json.int(key.activity)),
-                  #("id", json.string(key.id)),
-                ]),
-              ),
-            ))
-          })
-        // The first page carries the cost of every stored session, so a
-        // client walking all pages reads the ledger total once.
-        let total = case cursor {
-          Some(_) -> []
-          None -> [
-            #(
-              "total_cost",
-              json.nullable(
-                session_cost.overall(runtime.ledger(host)),
-                fn(total) {
-                  json.object([
-                    #("usd", json.float(total.0)),
-                    #("partial", json.bool(total.1)),
-                  ])
-                },
-              ),
-            ),
-          ]
-        }
-        let family = case page.family {
-          None -> []
-          Some(family) -> [
-            #(
-              "family",
-              json.object([
-                #("root_id", json.string(family.root_id)),
-                #(
-                  "revision",
-                  json.string(
-                    "family-"
-                    <> family.root_id
-                    <> "-"
-                    <> int.to_string(family.revision),
-                  ),
-                ),
-              ]),
-            ),
-          ]
-        }
-        Ok(sdk_http_api.reply(
-          200,
-          json.object([
-            #("items", json.array(items, fn(value) { value })),
-            #("next", next),
-            ..list.append(family, total)
-          ]),
-        ))
-      }
+      True -> watch_collection(config, host, parameters, live, filter)
+      False -> page_collection(config, registry, host, req, parameters, filter)
     }
   }
   http_api.answer(outcome)
+}
+
+fn watch_collection(
+  config: Config,
+  host: runtime.Runtime,
+  parameters: List(#(String, String)),
+  live: request.Request(mist.Connection),
+  filter: session_collection.Filter,
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use _ <- result.try(
+    session_collection.page(runtime.ledger(host), filter, None, 1)
+    |> result.map_error(refusal.failure),
+  )
+  use _ <- result.try(http_stream.configure(live.body))
+  let coded = http_stream.coded(live)
+  Ok(mist.chunked(
+    live,
+    http_stream.response(live, coded),
+    fn(subject) {
+      process.send(subject, StreamWake)
+      let _timer = albedo_clock.send_after(subject, 5000, StreamTick)
+      CollectionStream(
+        None,
+        fn() {
+          open(config, host, parameters, fn() {
+            process.send(subject, StreamWake)
+          })
+        },
+        subject,
+        http_stream.writer(live, coded),
+        True,
+      )
+    },
+    collection_stream_loop,
+  ))
+}
+
+fn page_collection(
+  config: Config,
+  registry: Subject(Message),
+  host: runtime.Runtime,
+  req: request.Request(BitArray),
+  parameters: List(#(String, String)),
+  filter: session_collection.Filter,
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use limit <- result.try(http_api.limit_parameter(parameters, 50))
+  let binding = http_api.page_binding(req, parameters)
+  use cursor <- result.try(parse_collection_cursor(
+    config.token,
+    binding,
+    parameters,
+  ))
+  use page <- result.try(
+    session_collection.page(runtime.ledger(host), filter, cursor, limit)
+    |> result.map_error(refusal.failure),
+  )
+  let cost =
+    session_cost.totals(
+      runtime.ledger(host),
+      list.map(page.items, fn(durable) { durable.info.id }),
+    )
+  use items <- result.try(
+    list.try_map(page.items, collection_summary(registry, host, cost, _)),
+  )
+  let next =
+    json.nullable(page.next, fn(key) {
+      json.string(sdk_http_api.page_token(
+        config.token,
+        binding,
+        json.to_string(
+          json.object([
+            #("opens", json.int(key.opens)),
+            #("activity", json.int(key.activity)),
+            #("id", json.string(key.id)),
+          ]),
+        ),
+      ))
+    })
+  // The first page carries the cost of every stored session, so a client
+  // walking all pages reads the ledger total once.
+  let total = case cursor {
+    Some(_) -> []
+    None -> [
+      #(
+        "total_cost",
+        json.nullable(session_cost.overall(runtime.ledger(host)), fn(total) {
+          json.object([
+            #("usd", json.float(total.0)),
+            #("partial", json.bool(total.1)),
+          ])
+        }),
+      ),
+    ]
+  }
+  let family = case page.family {
+    None -> []
+    Some(family) -> [
+      #(
+        "family",
+        json.object([
+          #("root_id", json.string(family.root_id)),
+          #(
+            "revision",
+            json.string(
+              "family-"
+              <> family.root_id
+              <> "-"
+              <> int.to_string(family.revision),
+            ),
+          ),
+        ]),
+      ),
+    ]
+  }
+  Ok(sdk_http_api.reply(
+    200,
+    json.object([
+      #("items", json.array(items, fn(value) { value })),
+      #("next", next),
+      ..list.append(family, total)
+    ]),
+  ))
+}
+
+fn parse_collection_cursor(
+  token_secret: String,
+  binding: String,
+  parameters: List(#(String, String)),
+) -> Result(Option(session_collection.Key), sdk_http_api.Failure) {
+  case list.key_find(parameters, "next") {
+    Error(_) -> Ok(None)
+    Ok(token) -> {
+      use state <- result.try(
+        sdk_http_api.page_state(token_secret, binding, token)
+        |> result.replace_error(sdk_http_api.invalid(
+          "session continuation does not belong to this query",
+        )),
+      )
+      json.parse(state, collection_key())
+      |> result.map(Some)
+      |> result.replace_error(sdk_http_api.invalid(
+        "invalid session continuation",
+      ))
+    }
+  }
+}
+
+fn collection_summary(
+  registry: Subject(Message),
+  host: runtime.Runtime,
+  cost: fn(String) -> Option(Float),
+  durable: conversation.CapturedInfo,
+) -> Result(json.Json, sdk_http_api.Failure) {
+  use live <- result.try(
+    registry.existing(registry, durable.info.id)
+    |> result.map_error(refusal.failure),
+  )
+  use live <- result.try(case live {
+    None -> Ok(None)
+    Some(worker) ->
+      case session.summary(worker) {
+        Ok(summary) -> Ok(Some(summary))
+        Error(reason) ->
+          // An unloading session can stop after the lookup.
+          case session.alive(worker) {
+            True -> Error(refusal.unavailable(reason))
+            False -> Ok(None)
+          }
+      }
+  })
+  Ok(http_wire.summary(
+    durable,
+    live,
+    usage.now(),
+    list.append(
+      http_session_resource.acp_field(runtime.ledger(host), durable.info.id),
+      [
+        #("session_cost_usd", json.nullable(cost(durable.info.id), json.float)),
+        ..moves.moved_field(runtime.ledger(host), durable.info.id)
+      ],
+    ),
+  ))
 }
 
 type StreamMessage {
@@ -367,7 +393,7 @@ pub fn overflow_batch() -> String {
 }
 
 fn collection_overflow(writer: http_stream.Writer) -> mist.ChunkNext(a) {
-  let _ = http_stream.send(writer, overflow_batch())
+  let _sent = http_stream.send(writer, overflow_batch())
   http_stream.close(writer)
   mist.ChunkStop
 }
@@ -489,7 +515,7 @@ fn collection_stream_loop(
   }
   case batch {
     Error(_) -> {
-      let _ = result.map(opened, close)
+      let _closed = result.map(opened, close)
       collection_overflow(state.writer)
     }
     Ok(batch) -> {
@@ -500,25 +526,32 @@ fn collection_stream_loop(
       }
       case sent {
         Error(_) -> {
-          let _ = result.map(opened, close)
+          let _closed = result.map(opened, close)
           mist.ChunkStop
         }
         Ok(_) -> {
-          case state.initial {
-            True -> process.send(state.subject, StreamWake)
-            False -> {
-              let _ = result.map(opened, ack(_, message == StreamWake))
-              case message {
-                StreamWake -> Nil
-                StreamTick -> {
-                  let _ =
-                    albedo_clock.send_after(state.subject, 5000, StreamTick)
-                  Nil
-                }
-              }
-            }
-          }
+          finish_collection_step(state, opened, message)
           mist.ChunkContinue(CollectionStream(..state, initial: False))
+        }
+      }
+    }
+  }
+}
+
+fn finish_collection_step(
+  state: CollectionStream,
+  opened: Result(Follow, sdk_http_api.Failure),
+  message: StreamMessage,
+) -> Nil {
+  case state.initial {
+    True -> process.send(state.subject, StreamWake)
+    False -> {
+      let _acked = result.map(opened, ack(_, message == StreamWake))
+      case message {
+        StreamWake -> Nil
+        StreamTick -> {
+          let _timer = albedo_clock.send_after(state.subject, 5000, StreamTick)
+          Nil
         }
       }
     }

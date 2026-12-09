@@ -18,6 +18,7 @@ import albedo/workspace/changes
 import albedo/workspace/folders
 import albedo/workspace/hosts
 import albedo/workspace/ssh
+import albedo_bytes/term_codec
 import albedo_clock
 import albedo_model as types
 import albedo_process/within
@@ -59,7 +60,7 @@ pub fn hosts(
     )
     let targets = case list.key_find(parameters, "target") {
       Ok(target) -> [target]
-      Error(_) -> hosts.targets(sessions)
+      Error(_) -> hosts.targets(list.map(sessions, fn(info) { info.cwd }))
     }
     let revision = etag.strong(json.to_string(json.array(targets, json.string)))
     use offset <- result.try(http_api.page_offset(
@@ -246,11 +247,11 @@ fn folder_read(
   case within.run(folder_read_ms, read) {
     Ok(found) -> result.map_error(found, refuse)
     Error(Nil) ->
-      Error(sdk_http_api.Failure(
-        503,
-        "workspace_unavailable",
-        "the folder did not answer in time",
-      ))
+      Error(
+        refusal.failure(refusal.WorkspaceUnavailable(
+          "the folder did not answer in time",
+        )),
+      )
   }
 }
 
@@ -261,7 +262,12 @@ fn folder_failure(failure: folders.Failure) -> sdk_http_api.Failure {
       decode.field("error", decode.string, decode.success),
     )
     |> result.unwrap("workspace is unavailable")
-  sdk_http_api.Failure(failure.0, "workspace_unavailable", detail)
+  refusal.failure(case failure.0 {
+    400 -> refusal.WorkspaceUnavailableRequest(detail)
+    404 -> refusal.WorkspaceNotFound(detail)
+    502 -> refusal.WorkspaceGatewayFailed(detail)
+    _ -> refusal.WorkspaceUnavailable(detail)
+  })
 }
 
 pub fn workspaces(
@@ -281,170 +287,174 @@ pub fn workspaces(
     )
     use limit <- result.try(http_api.limit_parameter(parameters, 50))
     case list.key_find(parameters, "location") {
-      Error(_) -> {
-        use _ <- result.try(case list.key_find(parameters, "include") {
-          Error(_) -> Ok(Nil)
-          _ -> Error(sdk_http_api.invalid("include requires location"))
-        })
-        use worktree <- result.try(http_api.boolean_parameter(
-          parameters,
-          "worktree",
-        ))
-        use host <- result.try(
-          registry.host(registry) |> result.map_error(refusal.failure),
-        )
-        use workspaces <- result.try(
-          session_collection.workspaces(runtime.ledger(host), worktree)
-          |> result.map_error(refusal.unavailable),
-        )
-        let revision = etag.strong(string.inspect(workspaces))
-        use offset <- result.try(http_api.page_offset(
-          config.token,
-          req,
-          parameters,
-          revision,
-          0,
-        ))
-        let shown = list.drop(workspaces, offset) |> list.take(limit)
-        let next = case offset + list.length(shown) < list.length(workspaces) {
-          True ->
-            http_api.continuation(
-              config.token,
-              req,
-              parameters,
-              revision,
-              offset + list.length(shown),
-            )
-          False -> json.null()
-        }
-        Ok(sdk_http_api.reply(
-          200,
-          json.object([
-            #(
-              "items",
-              json.array(shown, fn(entry) {
-                json.object([
-                  #("location", json.string(entry.location)),
-                  #("use_count", json.int(entry.use_count)),
-                  #(
-                    "activity_at",
-                    json.nullable(entry.activity_at, fn(seconds) {
-                      http_wire.timestamp(seconds * 1000)
-                    }),
-                  ),
-                ])
-              }),
-            ),
-            #("next", next),
-          ]),
-        ))
-      }
-      Ok(at) -> {
-        use _ <- result.try(case list.key_find(parameters, "worktree") {
-          Error(_) -> Ok(Nil)
-          _ ->
-            Error(sdk_http_api.invalid(
-              "worktree only filters recent workspaces",
-            ))
-        })
-        use #(preview, files) <- result.try(
-          workspace_include(list.key_find(parameters, "include")),
-        )
-        use directory <- result.try(folder_read(
-          fn() { folders.directory(at, files) },
-          folder_failure,
-        ))
-        let revision = etag.strong(string.inspect(directory))
-        use offset <- result.try(http_api.page_offset(
-          config.token,
-          req,
-          parameters,
-          revision,
-          0,
-        ))
-        let shown = list.drop(directory.items, offset) |> list.take(limit)
-        let next = case
-          offset + list.length(shown) < list.length(directory.items)
-        {
-          True ->
-            http_api.continuation(
-              config.token,
-              req,
-              parameters,
-              revision,
-              offset + list.length(shown),
-            )
-          False -> json.null()
-        }
-        let host =
-          location.parse(directory.location)
-          |> result.map(location.ssh_target)
-          |> result.unwrap(Error(Nil))
-          |> option.from_result
-        let fields = [
-          #("directory", json.string(directory.location)),
-          #("parent", json.nullable(directory.parent, json.string)),
-          #("home", json.string(directory.home)),
-          #(
-            "host",
-            json.nullable(host, fn(target) {
-              sdk_http_api.host(ssh.observe(target, False))
-            }),
-          ),
-          #(
-            "items",
-            json.array(shown, fn(item) {
-              let listed = case files {
-                False -> []
-                True -> [
-                  #(
-                    "kind",
-                    json.string(case item.file {
-                      True -> "file"
-                      False -> "directory"
-                    }),
-                  ),
-                  #("size", case item.file {
-                    True -> json.int(item.size)
-                    False -> json.null()
-                  }),
-                  #("ignored", json.nullable(item.ignored, json.bool)),
-                ]
-              }
-              json.object([
-                #("name", json.string(item.name)),
-                #("location", json.string(item.location)),
-                #("vcs", json.nullable(item.vcs, json.string)),
-                #("modified_at", http_wire.timestamp(item.modified * 1000)),
-                #("hidden", json.bool(item.hidden)),
-                ..listed
-              ])
-            }),
-          ),
-          #("next", next),
-        ]
-        use fields <- result.try(case preview {
-          False -> Ok(fields)
-          True ->
-            folder_read(
-              fn() { folders.observe_preview(directory.location) },
-              folder_failure,
-            )
-            |> result.map(fn(preview) {
-              [
-                #(
-                  "preview",
-                  http_wire.workspace_preview(preview, directory.location),
-                ),
-                ..fields
-              ]
-            })
-        })
-        Ok(sdk_http_api.reply(200, json.object(fields)))
-      }
+      Error(_) -> recent_workspaces(config, registry, req, parameters, limit)
+      Ok(at) -> workspace_directory(config, req, parameters, limit, at)
     }
   }
   http_api.answer(outcome)
+}
+
+fn recent_workspaces(
+  config: Config,
+  registry: Subject(Message),
+  req: request.Request(BitArray),
+  parameters: List(#(String, String)),
+  limit: Int,
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use _ <- result.try(case list.key_find(parameters, "include") {
+    Error(_) -> Ok(Nil)
+    _ -> Error(sdk_http_api.invalid("include requires location"))
+  })
+  use worktree <- result.try(http_api.boolean_parameter(parameters, "worktree"))
+  use host <- result.try(
+    registry.host(registry) |> result.map_error(refusal.failure),
+  )
+  use workspaces <- result.try(
+    session_collection.workspaces(runtime.ledger(host), worktree)
+    |> result.map_error(refusal.unavailable),
+  )
+  let revision = etag.strong_bytes(term_codec.encode_deterministic(workspaces))
+  use offset <- result.try(http_api.page_offset(
+    config.token,
+    req,
+    parameters,
+    revision,
+    0,
+  ))
+  let shown = list.drop(workspaces, offset) |> list.take(limit)
+  let next = case offset + list.length(shown) < list.length(workspaces) {
+    True ->
+      http_api.continuation(
+        config.token,
+        req,
+        parameters,
+        revision,
+        offset + list.length(shown),
+      )
+    False -> json.null()
+  }
+  Ok(sdk_http_api.reply(
+    200,
+    json.object([
+      #(
+        "items",
+        json.array(shown, fn(entry) {
+          json.object([
+            #("location", json.string(entry.location)),
+            #("use_count", json.int(entry.use_count)),
+            #(
+              "activity_at",
+              json.nullable(entry.activity_at, fn(seconds) {
+                http_wire.timestamp(seconds * 1000)
+              }),
+            ),
+          ])
+        }),
+      ),
+      #("next", next),
+    ]),
+  ))
+}
+
+fn workspace_directory(
+  config: Config,
+  req: request.Request(BitArray),
+  parameters: List(#(String, String)),
+  limit: Int,
+  at: String,
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use _ <- result.try(case list.key_find(parameters, "worktree") {
+    Error(_) -> Ok(Nil)
+    _ -> Error(sdk_http_api.invalid("worktree only filters recent workspaces"))
+  })
+  use #(preview, files) <- result.try(
+    workspace_include(list.key_find(parameters, "include")),
+  )
+  use directory <- result.try(folder_read(
+    fn() { folders.directory(at, files) },
+    folder_failure,
+  ))
+  let revision = etag.strong_bytes(term_codec.encode_deterministic(directory))
+  use offset <- result.try(http_api.page_offset(
+    config.token,
+    req,
+    parameters,
+    revision,
+    0,
+  ))
+  let shown = list.drop(directory.items, offset) |> list.take(limit)
+  let next = case offset + list.length(shown) < list.length(directory.items) {
+    True ->
+      http_api.continuation(
+        config.token,
+        req,
+        parameters,
+        revision,
+        offset + list.length(shown),
+      )
+    False -> json.null()
+  }
+  let host =
+    location.parse(directory.location)
+    |> result.map(location.ssh_target)
+    |> result.unwrap(Error(Nil))
+    |> option.from_result
+  let fields = [
+    #("directory", json.string(directory.location)),
+    #("parent", json.nullable(directory.parent, json.string)),
+    #("home", json.string(directory.home)),
+    #(
+      "host",
+      json.nullable(host, fn(target) {
+        sdk_http_api.host(ssh.observe(target, False))
+      }),
+    ),
+    #("items", json.array(shown, directory_item_json(_, files))),
+    #("next", next),
+  ]
+  use fields <- result.try(case preview {
+    False -> Ok(fields)
+    True ->
+      folder_read(
+        fn() { folders.observe_preview(directory.location) },
+        folder_failure,
+      )
+      |> result.map(fn(preview) {
+        [
+          #("preview", http_wire.workspace_preview(preview, directory.location)),
+          ..fields
+        ]
+      })
+  })
+  Ok(sdk_http_api.reply(200, json.object(fields)))
+}
+
+fn directory_item_json(item: folders.DirectoryItem, files: Bool) -> json.Json {
+  let listed = case files {
+    False -> []
+    True -> [
+      #(
+        "kind",
+        json.string(case item.file {
+          True -> "file"
+          False -> "directory"
+        }),
+      ),
+      #("size", case item.file {
+        True -> json.int(item.size)
+        False -> json.null()
+      }),
+      #("ignored", json.nullable(item.ignored, json.bool)),
+    ]
+  }
+  json.object([
+    #("name", json.string(item.name)),
+    #("location", json.string(item.location)),
+    #("vcs", json.nullable(item.vcs, json.string)),
+    #("modified_at", http_wire.timestamp(item.modified * 1000)),
+    #("hidden", json.bool(item.hidden)),
+    ..listed
+  ])
 }
 
 /// Whether `include` asks for the preview and for files: `preview`,
@@ -492,7 +502,7 @@ pub fn changes(
     use workspace <- result.try(
       location.parse(info.cwd)
       |> result.map_error(fn(why) {
-        sdk_http_api.Failure(503, "workspace_unavailable", why)
+        refusal.failure(refusal.WorkspaceUnavailable(why))
       }),
     )
     use found <- result.try(
@@ -593,12 +603,10 @@ fn changes_json(found: changes.Changes) -> json.Json {
 fn changes_failure(failure: changes.Failure) -> sdk_http_api.Failure {
   case failure {
     changes.NotARepository(detail) ->
-      sdk_http_api.Failure(409, "not_a_repository", detail)
-    changes.NoUpstream(detail) ->
-      sdk_http_api.Failure(409, "no_upstream", detail)
-    changes.TimedOut(detail) -> sdk_http_api.Failure(504, "vcs_timeout", detail)
-    changes.CommandFailed(detail) ->
-      sdk_http_api.Failure(502, "vcs_failed", detail)
+      refusal.failure(refusal.NotARepository(detail))
+    changes.NoUpstream(detail) -> refusal.failure(refusal.NoUpstream(detail))
+    changes.TimedOut(detail) -> refusal.failure(refusal.VcsTimeout(detail))
+    changes.CommandFailed(detail) -> refusal.failure(refusal.VcsFailed(detail))
     changes.Unavailable(failure) -> folder_failure(failure)
   }
 }
@@ -626,7 +634,7 @@ pub fn file(
     use workspace <- result.try(
       location.parse(info.cwd)
       |> result.map_error(fn(why) {
-        sdk_http_api.Failure(503, "workspace_unavailable", why)
+        refusal.failure(refusal.WorkspaceUnavailable(why))
       }),
     )
     use file <- result.try(folder_read(
@@ -643,11 +651,11 @@ pub fn file(
     // Escaping can carry a file within the read limit past the response one.
     case sdk_http_api.encoded_size(body) > sdk_http_api.response_limit {
       True ->
-        Error(sdk_http_api.Failure(
-          413,
-          "file_too_large",
-          file.location <> " is too large to answer as JSON",
-        ))
+        Error(
+          refusal.failure(refusal.FileTooLarge(
+            file.location <> " is too large to answer as JSON",
+          )),
+        )
       False -> Ok(sdk_http_api.reply(200, body))
     }
   }
@@ -658,24 +666,17 @@ fn file_failure(failure: folders.FileFailure) -> sdk_http_api.Failure {
   case failure {
     folders.BadPath(detail) -> sdk_http_api.invalid(detail)
     folders.NotAFile(location, why) ->
-      sdk_http_api.Failure(404, "file_not_found", location <> " " <> why)
+      refusal.failure(refusal.FileNotFound(location <> " " <> why))
     folders.TooLarge(location, size) ->
-      sdk_http_api.Failure(
-        413,
-        "file_too_large",
+      refusal.failure(refusal.FileTooLarge(
         location
-          <> " is "
-          <> int.to_string(size)
-          <> " bytes, over the "
-          <> int.to_string(folders.file_limit)
-          <> " byte limit",
-      )
-    folders.NotText(location) ->
-      sdk_http_api.Failure(
-        415,
-        "file_not_text",
-        location <> " is not UTF-8 text",
-      )
+        <> " is "
+        <> int.to_string(size)
+        <> " bytes, over the "
+        <> int.to_string(folders.file_limit)
+        <> " byte limit",
+      ))
+    folders.NotText(location) -> refusal.failure(refusal.FileNotText(location))
     folders.FileUnavailable(failure) -> folder_failure(failure)
   }
 }
@@ -704,254 +705,280 @@ pub fn models(
     use limit <- result.try(http_api.limit_parameter(parameters, 50))
     let view = list.key_find(parameters, "view") |> result.unwrap("catalogue")
     case view {
-      "cache-policy" -> {
-        use _ <- result.try(
-          case
-            list.any(parameters, fn(pair) {
-              list.contains(
-                ["provider", "provider_profile", "endpoint"],
-                pair.0,
-              )
-            })
-          {
-            True ->
-              Error(sdk_http_api.invalid(
-                "cache-policy does not accept provider parameters",
-              ))
-            False -> Ok(Nil)
-          },
-        )
-        let table = cache_ttl.table()
-        let revision = etag.strong(json.to_string(cache_ttl.table_json(table)))
-        use offset <- result.try(http_api.page_offset(
-          config.token,
-          req,
-          parameters,
-          revision,
-          0,
-        ))
-        let shown = list.drop(table.entries, offset) |> list.take(limit)
-        let next = case
-          offset + list.length(shown) < list.length(table.entries)
-        {
-          True ->
-            http_api.continuation(
-              config.token,
-              req,
-              parameters,
-              revision,
-              offset + list.length(shown),
-            )
-          False -> json.null()
-        }
-        let matched =
-          cache_ttl.lookup(
-            list.key_find(parameters, "extension") |> result.unwrap(""),
-            list.key_find(parameters, "host") |> result.unwrap(""),
-            list.key_find(parameters, "model") |> result.unwrap(""),
-          )
-        Ok(sdk_http_api.reply(
-          200,
-          json.object([
-            #("entries", json.array(shown, cache_ttl.entry_json)),
-            #(
-              "layers",
-              json.array(table.layers, fn(layer) {
-                json.object([
-                  #("name", json.string(layer.name)),
-                  #("path", json.string(layer.path)),
-                  #("loaded", json.bool(layer.loaded)),
-                  #(
-                    "error",
-                    json.nullable(layer.error, fn(detail) {
-                      sdk_http_api.reason("cache_policy_layer_failed", detail)
-                    }),
-                  ),
-                ])
-              }),
-            ),
-            #("matched", json.nullable(matched, cache_ttl.entry_json)),
-            #("next", next),
-          ]),
-        ))
-      }
-      "catalogue" -> {
-        use _ <- result.try(
-          case
-            list.any(parameters, fn(pair) {
-              list.contains(["extension", "host"], pair.0)
-            })
-          {
-            True ->
-              Error(sdk_http_api.invalid(
-                "catalogue does not accept cache selectors",
-              ))
-            False -> Ok(Nil)
-          },
-        )
-        use host <- result.try(
-          registry.host(registry) |> result.map_error(refusal.failure),
-        )
-        use provider <- result.try(
-          case
-            list.key_find(parameters, "provider_profile"),
-            list.key_find(parameters, "provider"),
-            list.key_find(parameters, "endpoint")
-          {
-            Ok(profile), Error(_), Error(_) ->
-              configuration.named(config.home, profile)
-              |> result.map(fn(profile) {
-                #(
-                  profile.extension,
-                  session_provider.profile_endpoint(config.home, profile.name),
-                )
-              })
-              |> result.map_error(fn(why) {
-                refusal.failure(refusal.ProviderUnconfigured(why))
-              })
-            Error(_), Ok(provider), endpoint ->
-              Ok(#(provider, option.from_result(endpoint)))
-            _, _, _ ->
-              Error(sdk_http_api.invalid(
-                "choose exactly one of provider_profile or provider; endpoint requires provider",
-              ))
-          },
-        )
-        let models = case list.key_find(parameters, "model") {
-          Error(_) -> runtime.listed_models(host, provider.0, provider.1)
-          Ok(id) -> {
-            let info =
-              extension.model_info(
-                runtime.global(host) |> result.unwrap([]),
-                provider.0,
-                id,
-                provider.1,
-              )
-            [
-              runtime.ListedModel(
-                id,
-                info,
-                option.map(info, fn(info) { info.efforts }) |> option.unwrap([]),
-              ),
-            ]
-          }
-        }
-        let profile =
-          list.key_find(parameters, "provider_profile") |> option.from_result
-        let models =
-          list.map(models, fn(model) {
-            let override =
-              option.then(profile, fn(profile) {
-                runtime.profile_effort_override(
-                  host,
-                  config.home,
-                  profile,
-                  model.id,
-                )
-              })
-            case override {
-              Some(efforts) -> runtime.ListedModel(..model, efforts: efforts)
-              None -> model
-            }
-          })
-        let session = list.key_find(parameters, "session") |> result.unwrap("")
-        let initial = list.key_find(parameters, "initial") |> result.unwrap("")
-        use _ <- result.try(case initial, session {
-          "", "" -> Ok(Nil)
-          "", id ->
-            session_lookup.info(storage.host(runtime.ledger(host)), id)
-            |> result.map(fn(_) { Nil })
-            |> result.map_error(refusal.failure)
-          "true", id if id != "" && profile != None ->
-            case session_lookup.info(storage.host(runtime.ledger(host)), id) {
-              Ok(_) ->
-                Error(sdk_http_api.invalid(
-                  "initial preview requires a new session ID",
-                ))
-              Error(refusal.SessionNotFound) -> Ok(Nil)
-              Error(reason) -> Error(refusal.failure(reason))
-            }
-          _, _ ->
-            Error(sdk_http_api.invalid(
-              "initial=true requires session and provider_profile",
-            ))
-        })
-        // Resolve the selected account/bearer once: legacy rows trigger at
-        // most one unconditional refresh for this page, not one per model.
-        let catalog = case profile, provider.0 {
-          Some(profile_name), "codex" ->
-            Some(runtime.cyber_catalog(
-              host,
-              session,
-              config.home,
-              profile_name,
-              provider.0,
-              types.Responses,
-            ))
-          _, _ -> None
-        }
-        let catalog =
-          option.map(catalog, fn(snapshot) {
-            result.map(snapshot, dict.from_list)
-          })
-        let blue =
-          list.map(models, fn(model) {
-            let access = case catalog {
-              None -> None
-              Some(Error(reason)) -> Some(Error(reason))
-              Some(Ok(rows)) ->
-                Some(case dict.get(rows, model.id) {
-                  Error(_) -> Ok(False)
-                  Ok(Some(available)) -> Ok(available)
-                  Ok(None) ->
-                    Error(
-                      "ChatGPT account catalog does not advertise cyber-access metadata",
-                    )
-                })
-            }
-            #(model, access)
-          })
-        let encoded =
-          json.array(blue, fn(pair) {
-            model_json(pair.0, provider.0, provider.1, pair.1)
-          })
-        let revision = etag.strong(json.to_string(encoded))
-        use offset <- result.try(http_api.page_offset(
-          config.token,
-          req,
-          parameters,
-          revision,
-          0,
-        ))
-        let shown = list.drop(blue, offset) |> list.take(limit)
-        let next = case offset + list.length(shown) < list.length(models) {
-          True ->
-            http_api.continuation(
-              config.token,
-              req,
-              parameters,
-              revision,
-              offset + list.length(shown),
-            )
-          False -> json.null()
-        }
-        Ok(sdk_http_api.reply(
-          200,
-          json.object([
-            #(
-              "items",
-              json.array(shown, fn(pair) {
-                model_json(pair.0, provider.0, provider.1, pair.1)
-              }),
-            ),
-            #("next", next),
-          ]),
-        ))
-      }
+      "cache-policy" -> models_cache_policy(config, req, parameters, limit)
+      "catalogue" -> models_catalogue(config, registry, req, parameters, limit)
       _ -> Error(sdk_http_api.invalid("unknown model view"))
     }
   }
   http_api.answer(outcome)
+}
+
+fn models_cache_policy(
+  config: Config,
+  req: request.Request(BitArray),
+  parameters: List(#(String, String)),
+  limit: Int,
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use _ <- result.try(
+    case
+      list.any(parameters, fn(pair) {
+        list.contains(["provider", "provider_profile", "endpoint"], pair.0)
+      })
+    {
+      True ->
+        Error(sdk_http_api.invalid(
+          "cache-policy does not accept provider parameters",
+        ))
+      False -> Ok(Nil)
+    },
+  )
+  let table = cache_ttl.table()
+  let revision = etag.strong(json.to_string(cache_ttl.table_json(table)))
+  use offset <- result.try(http_api.page_offset(
+    config.token,
+    req,
+    parameters,
+    revision,
+    0,
+  ))
+  let shown = list.drop(table.entries, offset) |> list.take(limit)
+  let next = case offset + list.length(shown) < list.length(table.entries) {
+    True ->
+      http_api.continuation(
+        config.token,
+        req,
+        parameters,
+        revision,
+        offset + list.length(shown),
+      )
+    False -> json.null()
+  }
+  let matched =
+    cache_ttl.lookup(
+      list.key_find(parameters, "extension") |> result.unwrap(""),
+      list.key_find(parameters, "host") |> result.unwrap(""),
+      list.key_find(parameters, "model") |> result.unwrap(""),
+    )
+  Ok(sdk_http_api.reply(
+    200,
+    json.object([
+      #("entries", json.array(shown, cache_ttl.entry_json)),
+      #(
+        "layers",
+        json.array(table.layers, fn(layer) {
+          json.object([
+            #("name", json.string(layer.name)),
+            #("path", json.string(layer.path)),
+            #("loaded", json.bool(layer.loaded)),
+            #(
+              "error",
+              json.nullable(layer.error, fn(detail) {
+                sdk_http_api.reason("cache_policy_layer_failed", detail)
+              }),
+            ),
+          ])
+        }),
+      ),
+      #("matched", json.nullable(matched, cache_ttl.entry_json)),
+      #("next", next),
+    ]),
+  ))
+}
+
+fn models_catalogue(
+  config: Config,
+  registry: Subject(Message),
+  req: request.Request(BitArray),
+  parameters: List(#(String, String)),
+  limit: Int,
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use _ <- result.try(
+    case
+      list.any(parameters, fn(pair) {
+        list.contains(["extension", "host"], pair.0)
+      })
+    {
+      True ->
+        Error(sdk_http_api.invalid("catalogue does not accept cache selectors"))
+      False -> Ok(Nil)
+    },
+  )
+  use host <- result.try(
+    registry.host(registry) |> result.map_error(refusal.failure),
+  )
+  use provider <- result.try(catalogue_provider(config.home, parameters))
+  let models = case list.key_find(parameters, "model") {
+    Error(_) -> runtime.listed_models(host, provider.0, provider.1)
+    Ok(id) -> {
+      let info =
+        extension.model_info(
+          runtime.global(host) |> result.unwrap([]),
+          provider.0,
+          id,
+          provider.1,
+        )
+      [
+        runtime.ListedModel(
+          id,
+          info,
+          option.map(info, fn(info) { info.efforts }) |> option.unwrap([]),
+        ),
+      ]
+    }
+  }
+  let profile =
+    list.key_find(parameters, "provider_profile") |> option.from_result
+  let models =
+    list.map(models, fn(model) {
+      let override =
+        option.then(profile, fn(profile) {
+          runtime.profile_effort_override(host, config.home, profile, model.id)
+        })
+      case override {
+        Some(efforts) -> runtime.ListedModel(..model, efforts: efforts)
+        None -> model
+      }
+    })
+  let session = list.key_find(parameters, "session") |> result.unwrap("")
+  let initial = list.key_find(parameters, "initial") |> result.unwrap("")
+  use _ <- result.try(validate_catalogue_session(
+    host,
+    initial,
+    session,
+    profile,
+  ))
+  // Resolve the selected account/bearer once: legacy rows trigger at
+  // most one unconditional refresh for this page, not one per model.
+  let catalog = case profile, provider.0 {
+    Some(profile_name), "codex" ->
+      Some(runtime.cyber_catalog(
+        host,
+        session,
+        config.home,
+        profile_name,
+        provider.0,
+        types.Responses,
+      ))
+    _, _ -> None
+  }
+  let catalog =
+    option.map(catalog, fn(snapshot) { result.map(snapshot, dict.from_list) })
+  let blue =
+    list.map(models, fn(model) {
+      #(model, model_cyber_access(catalog, model.id))
+    })
+  let encoded =
+    json.array(blue, fn(pair) {
+      model_json(pair.0, provider.0, provider.1, pair.1)
+    })
+  let revision = etag.strong(json.to_string(encoded))
+  use offset <- result.try(http_api.page_offset(
+    config.token,
+    req,
+    parameters,
+    revision,
+    0,
+  ))
+  let shown = list.drop(blue, offset) |> list.take(limit)
+  let next = case offset + list.length(shown) < list.length(models) {
+    True ->
+      http_api.continuation(
+        config.token,
+        req,
+        parameters,
+        revision,
+        offset + list.length(shown),
+      )
+    False -> json.null()
+  }
+  Ok(sdk_http_api.reply(
+    200,
+    json.object([
+      #(
+        "items",
+        json.array(shown, fn(pair) {
+          model_json(pair.0, provider.0, provider.1, pair.1)
+        }),
+      ),
+      #("next", next),
+    ]),
+  ))
+}
+
+fn catalogue_provider(
+  home: String,
+  parameters: List(#(String, String)),
+) -> Result(#(String, Option(String)), sdk_http_api.Failure) {
+  case
+    list.key_find(parameters, "provider_profile"),
+    list.key_find(parameters, "provider"),
+    list.key_find(parameters, "endpoint")
+  {
+    Ok(profile), Error(_), Error(_) ->
+      configuration.named(home, profile)
+      |> result.map(fn(profile) {
+        #(
+          profile.extension,
+          session_provider.profile_endpoint(home, profile.name),
+        )
+      })
+      |> result.map_error(fn(why) {
+        refusal.failure(refusal.ProviderUnconfigured(why))
+      })
+    Error(_), Ok(provider), endpoint ->
+      Ok(#(provider, option.from_result(endpoint)))
+    _, _, _ ->
+      Error(sdk_http_api.invalid(
+        "choose exactly one of provider_profile or provider; endpoint requires provider",
+      ))
+  }
+}
+
+fn validate_catalogue_session(
+  host: runtime.Runtime,
+  initial: String,
+  session: String,
+  profile: Option(String),
+) -> Result(Nil, sdk_http_api.Failure) {
+  case initial, session {
+    "", "" -> Ok(Nil)
+    "", id ->
+      session_lookup.info(storage.host(runtime.ledger(host)), id)
+      |> result.map(fn(_) { Nil })
+      |> result.map_error(refusal.failure)
+    "true", id if id != "" && profile != None ->
+      case session_lookup.info(storage.host(runtime.ledger(host)), id) {
+        Ok(_) ->
+          Error(sdk_http_api.invalid(
+            "initial preview requires a new session ID",
+          ))
+        Error(refusal.SessionNotFound) -> Ok(Nil)
+        Error(reason) -> Error(refusal.failure(reason))
+      }
+    _, _ ->
+      Error(sdk_http_api.invalid(
+        "initial=true requires session and provider_profile",
+      ))
+  }
+}
+
+fn model_cyber_access(
+  catalog: Option(Result(dict.Dict(String, Option(Bool)), String)),
+  model_id: String,
+) -> Option(Result(Bool, String)) {
+  case catalog {
+    None -> None
+    Some(Error(reason)) -> Some(Error(reason))
+    Some(Ok(rows)) ->
+      Some(case dict.get(rows, model_id) {
+        Error(_) -> Ok(False)
+        Ok(Some(available)) -> Ok(available)
+        Ok(None) ->
+          Error(
+            "ChatGPT account catalog does not advertise cyber-access metadata",
+          )
+      })
+  }
 }
 
 fn model_json(
@@ -1156,7 +1183,8 @@ pub fn storage(
       |> list.append(
         list.map(files.old_backups, fn(file) { #(file, "backup", "old_backup") }),
       )
-    let file_revision = etag.strong(string.inspect(file_items))
+    let file_revision =
+      etag.strong_bytes(term_codec.encode_deterministic(file_items))
     let file_parameters = case list.key_find(parameters, "files_next") {
       Ok(token) -> [#("next", token), ..base]
       Error(_) -> base

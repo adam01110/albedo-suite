@@ -1,6 +1,6 @@
 {
  "harness.py": {
-  "sha256": "1007d833b7c8bbd667181675d32b2a7a90b46f53e5c1126a48df8fe6468c9fa5",
+  "sha256": "14b171eb19a776d07ab7e069393c3898f881abee5fca8db674fc47fc77d71e45",
   "replacements": [
    [
     "def prompt_text(request: dict[str, Any]) -> str:",

@@ -14,6 +14,7 @@ import albedo_bytes/scalars
 import albedo_clock
 import albedo_sdk/model_lists
 import albedo_sdk/profiles as configuration
+import gleam/bool
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -321,25 +322,19 @@ fn collect(
   enough: fn(dict.Dict(Int, b)) -> Bool,
   received: dict.Dict(Int, b),
 ) -> dict.Dict(Int, b) {
-  case remaining == 0 || enough(received) {
-    True -> received
-    False ->
-      case
-        process.receive(
-          answers,
-          int.max(0, deadline - albedo_clock.monotonic_ms()),
-        )
-      {
-        Ok(#(index, value)) ->
-          collect(
-            answers,
-            remaining - 1,
-            deadline,
-            enough,
-            dict.insert(received, index, value),
-          )
-        Error(Nil) -> received
-      }
+  use <- bool.guard(when: remaining == 0 || enough(received), return: received)
+  case
+    process.receive(answers, int.max(0, deadline - albedo_clock.monotonic_ms()))
+  {
+    Ok(#(index, value)) ->
+      collect(
+        answers,
+        remaining - 1,
+        deadline,
+        enough,
+        dict.insert(received, index, value),
+      )
+    Error(Nil) -> received
   }
 }
 

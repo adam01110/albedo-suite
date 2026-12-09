@@ -35,7 +35,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NoReturn, NotRequired, TypedDict, cast, override
+from typing import NoReturn, NotRequired, TypedDict, TypeIs, override
 
 import albedo_capture
 import albedo_direnv
@@ -307,7 +307,10 @@ class JobFailed(RuntimeError):
     ended before wait_for saw its pattern. `output` is what it printed."""
 
     def __init__(
-        self, job: Job, output: str, waiting: str | re.Pattern[str] | None = None
+        self,
+        job: JobOutput,
+        output: str,
+        waiting: str | re.Pattern[str] | None = None,
     ) -> None:
         self.job, self.exit_code, self.output = job, job.exit_code, output
         how = (
@@ -375,6 +378,30 @@ class _SavedJob(TypedDict):
     traced: bool
     read: bool
     output: dict[str, object]
+
+
+def _is_saved_job(value: object) -> TypeIs[_SavedJob]:
+    if not isinstance(value, dict):
+        return False
+    argv = value.get("argv")
+    output = value.get("output")
+    return (
+        isinstance(value.get("id"), str)
+        and isinstance(value.get("cell"), str | None)
+        and isinstance(argv, list)
+        and all(isinstance(arg, str) for arg in argv)
+        and isinstance(value.get("command"), str)
+        and "exit_code" in value
+        and isinstance(value["exit_code"], int | None)
+        and isinstance(value.get("duration"), int | float)
+        and isinstance(value.get("started"), int | float)
+        and all(
+            isinstance(value.get(key), bool)
+            for key in ("timed_out", "service", "traced", "read")
+        )
+        and isinstance(output, dict)
+        and all(isinstance(key, str) for key in output)
+    )
 
 
 class Job(JobOutput):
@@ -518,6 +545,7 @@ class Job(JobOutput):
         return run(program, *args, cwd=cwd, env=env, stdin=self, timeout=timeout)
 
     @property
+    @override
     def pipeline(self) -> str:
         """The command line this job ends, with every job piped into it."""
         return (
@@ -623,7 +651,9 @@ class Job(JobOutput):
                 self._done(ok=self.exit_code == 0 and not self.timed_out)
             if self._hooked is not None:
                 self.capture.write(
-                    await hook.job_ended(self._hooked, self.exit_code, self.timed_out)
+                    await hook.job_ended(
+                        self._hooked, self.exit_code, timed_out=self.timed_out
+                    )
                 )
             send(
                 {
@@ -895,30 +925,27 @@ class Job(JobOutput):
         }
 
     def _init_restored(self, saved: _SavedJob, capture: OutputCapture) -> None:
-        self.service, self.traced = bool(saved["service"]), bool(saved["traced"])
+        self.service, self.traced = saved["service"], saved["traced"]
         self.source, self.feed, self.outlet = None, None, Outlet()
         self._stages_unavailable = True
         self.outlet.close()
-        self.id, self.capture = str(saved["id"]), capture
+        self.id, self.capture = saved["id"], capture
         self.cell = saved.get("cell")
-        self.argv, self.command = (
-            list(saved["argv"]),
-            str(saved["command"]),
-        )
+        self.argv, self.command = list(saved["argv"]), saved["command"]
         # Nothing is left to route: the process went with the old kernel.
         self.requested_argv = list(self.argv)
         self.requested_command, self._executed_argv = self.command, list(self.argv)
         self._routed = False
         self.process, self.group, self._hooked = None, None, None
         self.exit_code = saved["exit_code"]
-        self.timed_out = bool(saved["timed_out"])
+        self.timed_out = saved["timed_out"]
         self.timeout = float(saved.get("timeout", 300))
         self.duration = float(saved["duration"])
         self.started = loop.time() - (time.time() - float(saved["started"]))
         self.termination = albedo_proc.Termination(None, (), gone=True)
         self.ending, self._done, self._remote = None, None, None
         self._awaited, self._waiters, self._starting = True, 0, False
-        self._read = bool(saved["read"])
+        self._read = saved["read"]
         self.task = loop.create_future()
         self.task.set_result(self)
 
@@ -1082,7 +1109,11 @@ def save_jobs(path: str) -> list[_SavedJob]:
 
 def restore_jobs(book: object, captures: Mapping[str, OutputCapture]) -> None:
     missing = []
-    for saved in cast("list[_SavedJob]", book):  # noqa: AL027
+    if not isinstance(book, list):
+        raise TypeError("invalid saved job book")
+    for saved in book:
+        if not _is_saved_job(saved):
+            raise ValueError("invalid saved job record")
         id = saved["id"]
         if id in jobs:
             continue

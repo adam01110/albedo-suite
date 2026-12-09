@@ -1,3 +1,4 @@
+import albedo_json/decoding
 import albedo_json/fields
 import albedo_model as types
 import albedo_model/cost
@@ -62,7 +63,7 @@ pub fn feed(
           json.parse(data, envelope_decoder())
           |> result.map_error(fn(error) {
             types.InvalidEvent(
-              "invalid Responses event: " <> string.inspect(error),
+              "invalid Responses event: " <> decoding.json_error(error),
             )
           })
           |> result.try(dispatch(state, _))
@@ -501,7 +502,7 @@ fn run(
 ) -> Result(a, types.Error) {
   decode.run(value, decoder)
   |> result.map_error(fn(error) {
-    types.InvalidEvent(context <> ": " <> string.inspect(error))
+    types.InvalidEvent(context <> ": " <> decoding.decode_errors(error))
   })
 }
 

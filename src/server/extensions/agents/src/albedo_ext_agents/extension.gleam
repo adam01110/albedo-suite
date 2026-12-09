@@ -30,6 +30,7 @@ import albedo_sdk/session_prompts
 import albedo_sdk/sessions as session_facts
 import albedo_sdk/storage
 import albedo_sdk/worktree.{type Worktrees}
+import gleam/bool
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -41,7 +42,7 @@ import gleam/result
 import gleam/string
 
 const instructions =
-  "Agents are sessions you spawn to work in parallel; every call is async. A lead session can keep a few long-lived peers for distinct areas, reusing useful context and starting fresh when context is unrelated; the right set depends on the project. agents.self is your handle (id, name, depth, parent). Call await agents.models() once before choosing an explicit model; every entry is provider/model, your own provider's included, and selecting one routes the child through that provider. Call await agents.models(cyber_access=\"daybreak_blue\") for only models that the currently resolved Codex account of each profile advertises as Blue; unknown account/catalog state raises an error, and the provider can still refuse at request time. Blue children require agents.self.spawn(..., model=\"provider/model\", cyber_access=\"daybreak_blue\"); children without that opt-in are standard. Within the same model tier and family, prefer the one with the newest version number or release date: later versions are generally better, while usually being no more expensive. This doesn't change what tier you pick for a task. If the user asks for a specific model, use that one. Optional effort selects a supported reasoning tier. Pass it when the task or loaded instructions specify a tier; otherwise omit it and let the harness choose rather than guessing from task difficulty. Use `prompts.PromptSet(system=..., compaction=prompts.CompactionPolicy(mode=\"augment\", instructions=\"...\"), sources=...)` for reusable values. `prompts.PromptSource(name=..., path=...)` records descriptive provenance, not permissions. `await prompts.load_files(paths)` reads explicitly named UTF-8 files, and `prompts.compose(a, b)` joins prompt text while clearing catalog id/revision in derived provenance. Optional `await personas.list()` and `await personas.load(id)` discover and resolve named catalog entries; the latter returns a PromptSet. Pass a value with prompts= and set assistant_name= separately. Prompts never choose a model or effort. Then child = await agents.self.spawn(task, name=\"scout\", model=<one of models()>, prompts=None, assistant_name=None, effort=None, deliverable=None, evidence_bar=None, falsifier=None, verifier=None, cyber_access=None, worktree=False): it returns as soon as the child exists, and its answer arrives later as <mail> and wakes your next turn, so spawn independent children back to back and end your turn (verifier is an optional shell command that must exit 0 before the child can mail its parent or finish; await child.set_verifier(command) replaces it and set_verifier(None) clears it, so drop one that can no longer pass). Talk with await mail.submit(child, text). await agents.self.children() and siblings() return live snapshots (running, closed). running=False means no active turn; a new child may still be waiting for its kernel and have no transcript yet. It does not prove spawn failed; wait for its mail rather than cancelling it on that snapshot. await child.switch(model) returns {model: provider/model, pending: bool}; it switches your own child or peer at its next request without stopping its turn, replacing any pending switch, and mails you if late history projection fails. await child.cancel() stops its turn, and child.cancel(tree=True) the turns of everything beneath it; await agents.cancel_all(tree=True) stops every child you have, and their descendants, in one call, so use it when the user says to stop the swarm; await child.close() when you are done with it keeps its messages and files and frees its kernel. await agents.get(to) returns a live handle for \"parent\", a family name, or any session id. On any handle, await h.messages(seq=0, offset=0, limit=4000) reads a page of that session's messages from row seq on (content, next_offset) and await h.search_messages(pattern) finds rows by seq: any session may read any other, so you can see what a child or another session did without waiting for mail. await agents.sessions(query=\"\", cwd=None, limit=20, offset=0, open_only=True, top_level_only=False) lists open sessions, most recently active first, as snapshots that also carry cwd, model, last_active, and matches; with a query it keeps sessions whose title or name contains it or whose messages do, and matches holds up to 3 of each one's newest matching rows as {seq, preview} to read with messages(seq=...). cwd keeps one directory. open_only keeps sessions that are not closed, including idle ones; set open_only=False for history. top_level_only keeps sessions with no parent. Both apply before limit and offset. When something is slow, a job looks stuck, or you want to see what you, a child, or another session still have running on this machine, check with await resources.query(query=\"\", process=None, cwd=None, session=None) (e.g. await resources.query() for every session's live processes, await resources.query(\"cargo\"), or await resources.query(session=\"self\")): it returns a record with .processes, .sessions, .cpu_percent, and .memory_bytes, listing each matching live process (each session's kernel, its run jobs, and what they started) with the session id and job_id it belongs to (query matches the process name, command, or session name; process matches the process name or command; cwd filters by directory; session takes \"self\", \"parent\", a session name or id, or an agent handle). await agents.start(task, name, model=None, cwd=None, role=None, effort=None, prompts=None, assistant_name=None, worktree=False) starts a root peer you own, and await agents.set_role(text, id=None) labels one; failures raise AgentsError. Only the user deletes agents: if one should go, ask them. Children nest at most 3 deep and 12 open per parent; mail any session by id instead of nesting to reach it. Children share your workspace, so give two children the same files only if one only reads, or pass worktree=True (or a Worktree from worktrees.create() / worktrees.get()) to spawn(...) or start(...) to run the agent's kernel in its own isolated worktree. Every handle's .worktree holds that Worktree, or None. child.close() does not delete a worktree automatically: remove it explicitly with await worktrees.remove(child.worktree.id) once its work is merged."
+  "Agents are sessions you spawn to work in parallel; every call is async. Delegate when a part needs its own context or runs long enough to overlap with other work. A child starts without your context and rereads what you already know, so a quick lookup or edit is cheaper to do yourself. A lead session can keep a few long-lived peers for distinct areas, reusing useful context and starting fresh when context is unrelated; the right set depends on the project. agents.self is your handle (id, name, depth, parent). Call await agents.models() once before choosing an explicit model; every entry is provider/model, your own provider's included, and selecting one routes the child through that provider. Call await agents.models(cyber_access=\"daybreak_blue\") for only models that the currently resolved Codex account of each profile advertises as Blue; unknown account/catalog state raises an error, and the provider can still refuse at request time. Blue children require agents.self.spawn(..., model=\"provider/model\", cyber_access=\"daybreak_blue\"); children without that opt-in are standard. Within the same model tier and family, prefer the one with the newest version number or release date: later versions are generally better, while usually being no more expensive. This doesn't change what tier you pick for a task. If the user asks for a specific model, use that one. Optional effort selects a supported reasoning tier. Pass it when the task or loaded instructions specify a tier; otherwise omit it and let the harness choose rather than guessing from task difficulty. Use `prompts.PromptSet(system=..., compaction=prompts.CompactionPolicy(mode=\"augment\", instructions=\"...\"), sources=...)` for reusable values. `prompts.PromptSource(name=..., path=...)` records descriptive provenance, not permissions. `await prompts.load_files(paths)` reads explicitly named UTF-8 files, and `prompts.compose(a, b)` joins prompt text while clearing catalog id/revision in derived provenance. Optional `await personas.list()` and `await personas.load(id)` discover and resolve named catalog entries; the latter returns a PromptSet. Pass a value with prompts= and set assistant_name= separately. Prompts never choose a model or effort. Then child = await agents.self.spawn(task, name=\"scout\", model=<one of models()>, prompts=None, assistant_name=None, effort=None, deliverable=None, evidence_bar=None, falsifier=None, verifier=None, cyber_access=None, worktree=False): it returns as soon as the child exists, and its answer arrives later as <mail> and wakes your next turn, so spawn independent children back to back and end your turn (verifier is an optional shell command that must exit 0 before the child can mail its parent or finish; await child.set_verifier(command) replaces it and set_verifier(None) clears it, so drop one that can no longer pass). Talk with await mail.submit(child, text). await agents.self.children() and siblings() return live snapshots (running, closed). running=False means no active turn; a new child may still be waiting for its kernel and have no transcript yet. It does not prove spawn failed; wait for its mail rather than cancelling it on that snapshot. await child.switch(model) returns {model: provider/model, pending: bool}; it switches your own child or peer at its next request without stopping its turn, replacing any pending switch, and mails you if late history projection fails. await child.cancel() stops its turn, and child.cancel(tree=True) the turns of everything beneath it; await agents.cancel_all(tree=True) stops every child you have, and their descendants, in one call, so use it when the user says to stop the swarm; await child.close() when you are done with it keeps its messages and files and frees its kernel. await agents.get(to) returns a live handle for \"parent\", a family name, or any session id. On any handle, await h.messages(seq=0, offset=0, limit=4000) reads a page of that session's messages from row seq on (content, next_offset) and await h.search_messages(pattern) finds rows by seq: any session may read any other, so you can see what a child or another session did without waiting for mail. await agents.sessions(query=\"\", cwd=None, limit=20, offset=0, open_only=True, top_level_only=False) lists open sessions, most recently active first, as snapshots that also carry cwd, model, last_active, and matches; with a query it keeps sessions whose title or name contains it or whose messages do, and matches holds up to 3 of each one's newest matching rows as {seq, preview} to read with messages(seq=...). cwd keeps one directory. open_only keeps sessions that are not closed, including idle ones; set open_only=False for history. top_level_only keeps sessions with no parent. Both apply before limit and offset. When something is slow, a job looks stuck, or you want to see what you, a child, or another session still have running on this machine, check with await resources.query(query=\"\", process=None, cwd=None, session=None) (e.g. await resources.query() for every session's live processes, await resources.query(\"cargo\"), or await resources.query(session=\"self\")): it returns a record with .processes, .sessions, .cpu_percent, and .memory_bytes, listing each matching live process (each session's kernel, its run jobs, and what they started) with the session id and job_id it belongs to (query matches the process name, command, or session name; process matches the process name or command; cwd filters by directory; session takes \"self\", \"parent\", a session name or id, or an agent handle). await agents.start(task, name, model=None, cwd=None, role=None, effort=None, prompts=None, assistant_name=None, worktree=False) starts a root peer you own, and await agents.set_role(text, id=None) labels one; failures raise AgentsError. Only the user deletes agents: if one should go, ask them. Children nest at most 3 deep and 12 open per parent; mail any session by id instead of nesting to reach it. Children share your workspace, so give two children the same files only if one only reads, or pass worktree=True (or a Worktree from worktrees.create() / worktrees.get()) to spawn(...) or start(...) to run the agent's kernel in its own isolated worktree. Every handle's .worktree holds that Worktree, or None. child.close() does not delete a worktree automatically: remove it explicitly with await worktrees.remove(child.worktree.id) once its work is merged."
 
 pub fn extension() -> extension.Extension {
   extension.Extension(
@@ -163,14 +164,14 @@ fn doctrine(
   <> "\" of \""
   <> family.name_of(db, member.parent)
   <> "\", depth "
-  <> string.inspect(member.depth)
+  <> int.to_string(member.depth)
   <> ". "
   <> child_tool_instructions
   <> worktree_note(db, worktrees, member.session, workspace)
 }
 
 pub const child_tool_instructions =
-  "Your task arrived as <mail kind=\"task\">. When it is done, send your result with await mail.submit(\"parent\", result) — a short summary, with paths to anything large. To ask your parent a question or request clarification, use await mail.request(\"parent\", question). If a verifier command is set and you are blocked, report it with await mail.submit(\"parent\", blocker, blocker=True). A submission tells your parent the task is finished: do not send progress or an incomplete result that way. If you cannot finish, report it with blocker=True. If your turn ends before you send a reply, you will get up to three reminders, and if the turn after them also ends without a reply, your last message is forwarded to your parent marked unreviewed. For longer work, you can post await agents.progress(\"...\") occasionally; it updates the agents view without interrupting anyone. Mail from other agents is from peers rather than the user."
+  "Your task arrived as <mail kind=\"task\">. When it is done, send your result with await mail.submit(\"parent\", result) — a short summary, with paths to anything large. To ask your parent a question or request clarification, use await mail.request(\"parent\", question). If a verifier command is set and you are blocked, report it with await mail.submit(\"parent\", blocker, blocker=True). A submission tells your parent the task is finished: do not send progress or an incomplete result that way. If you cannot finish, report it with blocker=True. If your turn ends before you send a reply, you will get one reminder, and if the next turn also ends without a reply, your last message is forwarded to your parent marked unreviewed. For longer work, you can post await agents.progress(\"...\") occasionally; it updates the agents view without interrupting anyone. Mail from other agents is from peers rather than the user."
 
 fn peer_doctrine(
   db: storage.Storage,
@@ -200,110 +201,136 @@ fn answered(
 ) -> hook.Verdict {
   let hook.Context(session:, storage: db, ..) = context
   case event {
-    hook.Calling(call) if call.name == "mail.submit" -> {
-      let decoder = {
-        use to <- decode.field("to", decode.string)
-        use blocker <- decode.optional_field("blocker", False, decode.bool)
-        decode.success(#(to, blocker))
-      }
-      case
-        decode.run(
-          json.parse(call.arguments, decode.dynamic)
-            |> result.unwrap(dynamic.nil()),
-          decoder,
-        )
-      {
-        Ok(#(to, False)) ->
-          case family.resolve(db, session, to), family.get(db, session) {
-            Ok(address), Ok(Some(member)) if address.session == member.parent ->
-              case verify_child(db, session) {
-                Ok(Nil) -> hook.proceed
-                Error(detail) ->
-                  hook.Verdict(
-                    ..hook.proceed,
-                    block: Some(
-                      detail
-                      <> "\n\nYou cannot submit task completion while the verifier is failing. Fix the failure, ask a question with await mail.request(\"parent\", <question>), or report a blocker with await mail.submit(\"parent\", <blocker>, blocker=True).",
-                    ),
-                  )
-              }
-            _, _ -> hook.proceed
-          }
-        _ -> hook.proceed
-      }
-    }
+    hook.Calling(call) if call.name == "mail.submit" ->
+      check_submit_verifier(db, session, call)
     hook.Stopping(held:, quieted:, awaiting:, ..) ->
-      case letters.owed_requesters(db, session) {
-        Ok([_, ..] as requesters) -> {
-          let member = family.get(db, session)
-          let parent = case member {
-            Ok(Some(member)) -> Some(member.parent)
-            _ -> None
-          }
-          case requesters, member {
-            [only], Ok(Some(member)) if member.parent == only ->
-              case awaiting {
-                True -> hook.proceed
-                False ->
-                  case verify_child(db, session) {
-                    Error(detail) ->
-                      hook.Verdict(
-                        ..hook.proceed,
-                        block: Some(
-                          detail
-                          <> "\n\nFix the failure so the verifier exits 0, then send your result with await mail.submit(\"parent\", result).\nIf you need help from your parent, ask with await mail.request(\"parent\", <question>), or report a blocker with await mail.submit(\"parent\", <blocker>, blocker=True).",
-                        ),
-                      )
-                    Ok(Nil) if held < reminders ->
-                      hook.Verdict(
-                        ..hook.proceed,
-                        block: Some(child_reminder(held)),
-                      )
-                    Ok(Nil) -> hook.proceed
-                  }
-              }
-            _, _ if awaiting || quieted || held > 0 -> hook.proceed
-            _, _ -> {
-              let uncrossed =
-                list.filter(requesters, fn(requester) {
-                  Some(requester) == parent
-                  || letters.crossed(db, session, requester) != Ok(True)
-                })
-              case uncrossed {
-                [] -> hook.proceed
-                _ ->
-                  hook.Verdict(
-                    ..hook.proceed,
-                    block: Some(
-                      "You owe a reply to "
-                      <> string.join(uncrossed, ", ")
-                      <> ". Send it with await mail.submit(\"<id>\", result) before you finish.",
-                    ),
-                  )
-              }
-            }
-          }
-        }
-        _ -> hook.proceed
+      check_stopping(letters, db, session, held, quieted, awaiting)
+    _ -> hook.proceed
+  }
+}
+
+fn check_submit_verifier(
+  db: storage.Storage,
+  session: String,
+  call: hook.Call,
+) -> hook.Verdict {
+  let decoder = {
+    use to <- decode.field("to", decode.string)
+    use blocker <- decode.optional_field("blocker", False, decode.bool)
+    decode.success(#(to, blocker))
+  }
+  case
+    decode.run(
+      json.parse(call.arguments, decode.dynamic)
+        |> result.unwrap(dynamic.nil()),
+      decoder,
+    )
+  {
+    Ok(#(to, False)) ->
+      case family.resolve(db, session, to), family.get(db, session) {
+        Ok(address), Ok(Some(member)) if address.session == member.parent ->
+          verify_submit_verdict(db, session)
+        _, _ -> hook.proceed
       }
     _ -> hook.proceed
   }
 }
 
-/// How many times a session that still owes a reply is kept going before its
-/// last words are forwarded as unreviewed.
-const reminders = 3
-
-/// What a child that stopped without answering is told. Weak models answer a
-/// bare reminder with a progress note and stop, so it says what a submission
-/// means and names the other ways to report.
-fn child_reminder(held: Int) -> String {
-  "You have not answered your parent yet (reminder "
-  <> int.to_string(held + 1)
-  <> " of "
-  <> int.to_string(reminders)
-  <> "). If the task is finished, send your result with await mail.submit(\"parent\", result). If it is not finished, keep working: a submission tells your parent you are done, so do not use it for progress (use await agents.progress(\"...\")). If you cannot continue, report that with await mail.submit(\"parent\", reason, blocker=True), or ask with await mail.request(\"parent\", question)."
+fn verify_submit_verdict(db: storage.Storage, session: String) -> hook.Verdict {
+  case verify_child(db, session) {
+    Ok(Nil) -> hook.proceed
+    Error(detail) ->
+      hook.Verdict(
+        ..hook.proceed,
+        block: Some(
+          detail
+          <> "\n\nYou cannot submit task completion while the verifier is failing. Fix the failure, ask a question with await mail.request(\"parent\", <question>), or report a blocker with await mail.submit(\"parent\", <blocker>, blocker=True).",
+        ),
+      )
+  }
 }
+
+fn check_stopping(
+  letters: mail.Letters,
+  db: storage.Storage,
+  session: String,
+  held: Int,
+  quieted: Bool,
+  awaiting: Bool,
+) -> hook.Verdict {
+  case letters.owed_requesters(db, session) {
+    Ok([_, ..] as requesters) -> {
+      let member = family.get(db, session)
+      let parent = case member {
+        Ok(Some(member)) -> Some(member.parent)
+        _ -> None
+      }
+      case requesters, member {
+        [only], Ok(Some(member)) if member.parent == only ->
+          check_parent_stop(db, session, held, awaiting)
+        _, _ if awaiting || quieted || held > 0 -> hook.proceed
+        _, _ -> check_peer_stop(letters, db, session, parent, requesters)
+      }
+    }
+    _ -> hook.proceed
+  }
+}
+
+fn check_parent_stop(
+  db: storage.Storage,
+  session: String,
+  held: Int,
+  awaiting: Bool,
+) -> hook.Verdict {
+  use <- bool.guard(when: awaiting, return: hook.proceed)
+  case verify_child(db, session) {
+    Error(detail) ->
+      hook.Verdict(
+        ..hook.proceed,
+        block: Some(
+          detail
+          <> "\n\nFix the failure so the verifier exits 0, then send your result with await mail.submit(\"parent\", result).\nIf you need help from your parent, ask with await mail.request(\"parent\", <question>), or report a blocker with await mail.submit(\"parent\", <blocker>, blocker=True).",
+        ),
+      )
+    Ok(Nil) if held < reminders ->
+      hook.Verdict(..hook.proceed, block: Some(child_reminder))
+    Ok(Nil) -> hook.proceed
+  }
+}
+
+fn check_peer_stop(
+  letters: mail.Letters,
+  db: storage.Storage,
+  session: String,
+  parent: Option(String),
+  requesters: List(String),
+) -> hook.Verdict {
+  let uncrossed =
+    list.filter(requesters, fn(requester) {
+      Some(requester) == parent
+      || letters.crossed(db, session, requester) != Ok(True)
+    })
+  case uncrossed {
+    [] -> hook.proceed
+    _ ->
+      hook.Verdict(
+        ..hook.proceed,
+        block: Some(
+          "You owe a reply to "
+          <> string.join(uncrossed, ", ")
+          <> ". Send it with await mail.submit(\"<id>\", result) before you finish.",
+        ),
+      )
+  }
+}
+
+/// How many times a child that still owes its parent a reply is kept going
+/// before its last words are forwarded as unreviewed. Peers get the same one.
+const reminders = 1
+
+/// What a child that stopped without answering is told.
+const child_reminder =
+  "You have not sent your parent a result. Submit it with await mail.submit(\"parent\", result), report a blocker with blocker=True, or keep working."
 
 fn verify_child(db: storage.Storage, session: String) -> Result(Nil, String) {
   case family.verifier(db, session) {
@@ -539,18 +566,62 @@ fn with_worktree(
       Ok(value)
     }
     Error(error) -> {
-      case request, wt {
-        AutoWorktree, Some(w) ->
-          case session_at(db, w.workspace) {
-            True -> Nil
-            False -> {
-              let _ = worktrees.remove(db, base, w.id, True)
-              Nil
-            }
-          }
-        _, _ -> Nil
-      }
+      cleanup_auto_worktree(db, worktrees, base, request, wt)
       Error(error)
+    }
+  }
+}
+
+fn cleanup_auto_worktree(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  base: String,
+  request: WorktreeRequest,
+  wt: Option(worktree.Worktree),
+) -> Nil {
+  case request, wt {
+    AutoWorktree, Some(worktree) -> {
+      use <- bool.guard(when: session_at(db, worktree.workspace), return: Nil)
+      let _removed = worktrees.remove(db, base, worktree.id, True)
+      Nil
+    }
+    _, _ -> Nil
+  }
+}
+
+fn siblings_json(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  control: agents.Control,
+  session: String,
+) -> Result(json.Json, String) {
+  case family.get(db, session) {
+    Ok(Some(me)) -> {
+      use members <- result.try(family.children(db, me.parent))
+      members
+      |> list.filter(fn(member) { member.session != session })
+      |> members_json(db, worktrees, control, _)
+    }
+    _ -> Ok(json.array([], json.string))
+  }
+}
+
+fn resolve_resource_owners(
+  db: storage.Storage,
+  kernels: kernel.Resources,
+  session: String,
+  to: String,
+) -> Result(List(resources.Owner), String) {
+  case to {
+    "" -> resources.all(db, kernels)
+    "self" -> resources.one(db, kernels, session) |> result.map(list.wrap)
+    _ -> {
+      let id =
+        family.resolve(db, session, to)
+        |> result.map(fn(address) { address.session })
+        |> result.unwrap(to)
+      use owner <- result.try(resources.one(db, kernels, id))
+      Ok([owner])
     }
   }
 }
@@ -768,15 +839,7 @@ fn dispatch(
     }
     "agents.siblings" -> {
       use _ <- result.try(validate_args(args, []))
-      case family.get(db, session) {
-        Ok(Some(me)) -> {
-          use members <- result.try(family.children(db, me.parent))
-          members
-          |> list.filter(fn(member) { member.session != session })
-          |> members_json(db, worktrees, control, _)
-        }
-        _ -> Ok(json.array([], json.string))
-      }
+      siblings_json(db, worktrees, control, session)
     }
     "agents.switch" -> {
       use _ <- result.try(validate_args(args, ["id", "model"]))
@@ -895,18 +958,7 @@ fn dispatch(
         )
         |> result.unwrap("")
         |> string.trim
-      use owners <- result.try(case to {
-        "" -> resources.all(db, kernels)
-        "self" -> resources.one(db, kernels, session) |> result.map(list.wrap)
-        _ -> {
-          let id =
-            family.resolve(db, session, to)
-            |> result.map(fn(address) { address.session })
-            |> result.unwrap(to)
-          use owner <- result.try(resources.one(db, kernels, id))
-          Ok([owner])
-        }
-      })
+      use owners <- result.try(resolve_resource_owners(db, kernels, session, to))
       Ok(json.array(owners, resources.to_json))
     }
     "agents.delete" ->
@@ -1332,7 +1384,7 @@ fn found_json(
 /// that moved to another daemon. It lists every session and a session's
 /// children, reads and searches other sessions' messages, and reads where
 /// every session's kernel and jobs run.
-pub const uses = [
+const uses = [
   capability.Correspondence,
   capability.History,
   capability.Inbox,

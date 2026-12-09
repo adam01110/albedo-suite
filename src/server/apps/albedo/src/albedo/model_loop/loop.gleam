@@ -46,7 +46,6 @@ import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/io
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -576,10 +575,11 @@ fn converse(
       cache_loss,
     )
   // Each report teaches the route's estimate how the provider counts.
-  let _ =
-    option.map(turn.usage, fn(usage) {
-      size.observe(route(state), usage.input_tokens, request)
-    })
+  case turn.usage {
+    Some(reported_usage) ->
+      size.observe(route(state), reported_usage.input_tokens, request)
+    None -> Nil
+  }
   let replay = list.map(turn.output, types.Replay)
   // The request row learns the seq of the row it produced, and the session
   // its usage, in the response's own commit.
@@ -654,29 +654,16 @@ fn converse(
       use #(ran, _) <- result.try(
         plain(
           list.try_fold(calls, #([], held), fn(acc, call) {
-            let #(ran, held) = acc
-            let output_index =
-              list.find(turn.call_indices, fn(binding) { binding.0 == call.id })
-            case output_index {
-              Ok(binding) -> {
-                let room = limits.clip_budget - held
-                use item <- result.map(run_tool(
-                  state,
-                  id,
-                  step,
-                  attempt,
-                  binding.1,
-                  call,
-                  room,
-                ))
-                #(
-                  [item, ..ran],
-                  held + runtime.clips_held(state.host, limits, [item.0.input]),
-                )
-              }
-              Error(_) ->
-                Error("provider completed a tool call without its output index")
-            }
+            run_tool_step(
+              state,
+              id,
+              step,
+              attempt,
+              limits,
+              turn.call_indices,
+              acc,
+              call,
+            )
           }),
         )
         |> result.map(fn(folded) { #(list.reverse(folded.0), folded.1) }),
@@ -738,6 +725,45 @@ fn converse(
   }
 }
 
+fn run_tool_step(
+  state: Loop,
+  id: String,
+  step: Int,
+  attempt: Int,
+  limits: types.ImageLimits,
+  call_indices: List(#(String, Int)),
+  acc: #(
+    List(#(transcript.Entry, List(Told), Result(repetition.Cell, Nil))),
+    Int,
+  ),
+  call: types.ToolCall,
+) -> Result(
+  #(List(#(transcript.Entry, List(Told), Result(repetition.Cell, Nil))), Int),
+  String,
+) {
+  let #(ran, held) = acc
+  use binding <- result.try(
+    list.find(call_indices, fn(binding) { binding.0 == call.id })
+    |> result.replace_error(
+      "provider completed a tool call without its output index",
+    ),
+  )
+  let room = limits.clip_budget - held
+  use item <- result.map(run_tool(
+    state,
+    id,
+    step,
+    attempt,
+    binding.1,
+    call,
+    room,
+  ))
+  #(
+    [item, ..ran],
+    held + runtime.clips_held(state.host, limits, [item.0.input]),
+  )
+}
+
 /// Runs `Stopping` hooks and continues when hooks or steering added input;
 /// otherwise finishes the turn cleanly.
 fn stop_or_continue(
@@ -757,30 +783,7 @@ fn stop_or_continue(
     [] -> {
       use held <- result.try(plain(stopping(state, output)))
       case held {
-        [] -> {
-          let answer = case state.external_answer && !state.quieted() {
-            False -> None
-            True ->
-              output
-              |> list.map(types.Replay)
-              |> list.filter_map(fn(item) {
-                case message_content.assistant_phase(item, Some("final")) {
-                  Some("final") ->
-                    message_content.visible_assistant_text(item)
-                    |> option.to_result(Nil)
-                  _ -> Error(Nil)
-                }
-              })
-              |> string.join("\n\n")
-              |> fn(text) {
-                case string.trim(text) {
-                  "" -> None
-                  _ -> Some(text)
-                }
-              }
-          }
-          Ok(answer)
-        }
+        [] -> Ok(external_answer(state, output))
         _ -> {
           state.unquiet()
           let state = Loop(..state, held: state.held + 1)
@@ -793,6 +796,32 @@ fn stop_or_continue(
         }
       }
     }
+  }
+}
+
+fn external_answer(
+  state: Loop,
+  output: List(types.ReplayItem),
+) -> Option(String) {
+  use <- bool.guard(
+    when: !state.external_answer || state.quieted(),
+    return: None,
+  )
+  let text =
+    output
+    |> list.map(types.Replay)
+    |> list.filter_map(fn(item) {
+      case message_content.assistant_phase(item, Some("final")) {
+        Some("final") ->
+          message_content.visible_assistant_text(item)
+          |> option.to_result(Nil)
+        _ -> Error(Nil)
+      }
+    })
+    |> string.join("\n\n")
+  case string.trim(text) {
+    "" -> None
+    _ -> Some(text)
   }
 }
 
@@ -843,7 +872,7 @@ pub fn compact(
   // A source-backed fold can change the projection while its verbatim tail
   // still covers every original input. Report that committed change as well.
   let changed = prepared.compacted || evicted > 0
-  let _ = case changed {
+  let _published = case changed {
     True -> {
       // The summary replaced the history the pinned prompt was cached with.
       case state.pin {
@@ -1035,31 +1064,15 @@ fn run_tool(
         conversation.no_follow,
       ))
       let saved = saved_trace(state, output)
-      let _ = case output {
-        types.ToolOutput(_, body, images) -> {
-          let trace = option.map(saved, types.encode_value)
-          case position {
-            Some(position) ->
-              state.publish(view.ToolWithImages(
-                call,
-                body,
-                trace,
-                progress_id,
-                position,
-                images,
-                failed,
-                tool_count.total(runtime.ledger(state.host), state.session),
-              ))
-            None ->
-              state.publish(view.Failure(
-                Some(state.run_id),
-                view.ToolPublicationFailed,
-                "committed tool result identity could not be observed",
-              ))
-          }
-        }
-        _ -> True
-      }
+      publish_tool_output(
+        state,
+        call,
+        output,
+        saved,
+        progress_id,
+        position,
+        failed,
+      )
       case halt {
         Some(reason) -> Error("stopped by a hook: " <> reason)
         None ->
@@ -1308,31 +1321,63 @@ fn stopping(
   state: Loop,
   output: List(types.ReplayItem),
 ) -> Result(List(transcript.Entry), String) {
-  case state.held >= max_held {
-    True -> Ok([])
-    False -> {
-      let reply =
-        output
-        |> list.map(message_content.output_text)
-        |> list.filter(fn(text) { text != "" })
-        |> string.join("\n\n")
-      let awaiting = case
-        runtime.observe_loaded(state.host, state.session, waiting: 5000)
-      {
-        Ok(runtime_state.LoadedObservation(kernel: Some(observed), ..)) ->
-          python.awaits_wake(observed)
-        _ -> False
-      }
-      use hook.Answer(verdict, by, given) <- result.try(hooked(
-        state,
-        hook.Stopping(reply, state.held, state.quieted(), awaiting),
-      ))
-      let block = option.map(verdict.block, hook.Given(by, _))
-      let held =
-        list.map(list.append(option.values([block]), given), given_told)
-      commit_hooked(state, held, session_info.Model)
-    }
+  use <- bool.guard(when: state.held >= max_held, return: Ok([]))
+  let reply =
+    output
+    |> list.map(message_content.output_text)
+    |> list.filter(fn(text) { text != "" })
+    |> string.join("\n\n")
+  let awaiting = case
+    runtime.observe_loaded(state.host, state.session, waiting: 5000)
+  {
+    Ok(runtime_state.LoadedObservation(kernel: Some(observed), ..)) ->
+      python.awaits_wake(observed)
+    _ -> False
   }
+  use hook.Answer(verdict, by, given) <- result.try(hooked(
+    state,
+    hook.Stopping(reply, state.held, state.quieted(), awaiting),
+  ))
+  let block = option.map(verdict.block, hook.Given(by, _))
+  let held = list.map(list.append(option.values([block]), given), given_told)
+  commit_hooked(state, held, session_info.Model)
+}
+
+fn publish_tool_output(
+  state: Loop,
+  call: types.ToolCall,
+  output: types.Input,
+  saved: Option(Dynamic),
+  progress_id: String,
+  position: Option(Int),
+  failed: Bool,
+) -> Nil {
+  let _published = case output {
+    types.ToolOutput(_, body, images) -> {
+      let trace = option.map(saved, types.encode_value)
+      case position {
+        Some(position) ->
+          state.publish(view.ToolWithImages(
+            call,
+            body,
+            trace,
+            progress_id,
+            position,
+            images,
+            failed,
+            tool_count.total(runtime.ledger(state.host), state.session),
+          ))
+        None ->
+          state.publish(view.Failure(
+            Some(state.run_id),
+            view.ToolPublicationFailed,
+            "committed tool result identity could not be observed",
+          ))
+      }
+    }
+    _ -> True
+  }
+  Nil
 }
 
 const max_held = 8
@@ -1360,7 +1405,7 @@ fn warn_small(
   case observation, state.warned_small {
     Some(compaction.Observation(status: "window_too_small", source:, ..)), False
     -> {
-      let _ = state.publish(view.note("compaction", source))
+      let _published = state.publish(view.note("compaction", source))
       Loop(..state, warned_small: True)
     }
     _, _ -> state
@@ -1598,10 +1643,8 @@ fn display_text(items: List(types.Input)) -> String {
 
 /// Truncated views of oversized text: `limit` scalars, then why it ends.
 fn bounded(text: String, limit: Int, note: String) -> String {
-  case scalars.length(text) > limit {
-    True -> scalars.take(text, limit) <> note
-    False -> text
-  }
+  use <- bool.guard(when: scalars.length(text) <= limit, return: text)
+  scalars.take(text, limit) <> note
 }
 
 /// Streams one provider call, recording one provider request per attempt: what
@@ -1714,7 +1757,7 @@ fn call(
       let row = case row {
         Ok(id) -> Some(id)
         Error(error) -> {
-          io.println_error(
+          log.warning(
             "provider request record failed for session "
             <> state.session
             <> ": "
@@ -1764,10 +1807,11 @@ fn restart_or(
   outcome: Result(Attempt(a), types.Error),
   restart: Option(turn.Latch),
 ) -> Result(Attempt(a), types.Error) {
-  case option.map(restart, turn.take_request_restart) |> option.unwrap(False) {
-    True -> Ok(Restarted)
-    False -> outcome
-  }
+  use <- bool.guard(
+    when: option.map(restart, turn.take_request_restart) |> option.unwrap(False),
+    return: Ok(Restarted),
+  )
+  outcome
 }
 
 fn allow_stream_event(gate: Option(turn.Request), event: types.Event) -> Bool {
@@ -1848,7 +1892,7 @@ fn overflowed(
     Error(ProviderFailed(types.Refused(types.ContextTooLong, ..), _) as failure),
       False
     -> {
-      let _ =
+      let _published =
         state.publish(view.note(
           "daemon",
           "the provider said the request is too long for the model; compacting and sending it again",
@@ -1975,63 +2019,58 @@ pub fn retry_stream(
   accepted_timeouts: Int,
 ) -> Result(Attempt(a), types.Error) {
   case run(attempt) {
+    Ok(value) -> Ok(Answered(value))
     Error(error) -> {
       let accepted = accepted_timeout(error)
       let accepted_timeouts = case accepted {
         True -> accepted_timeouts + 1
         False -> accepted_timeouts
       }
-      case
-        attempt < attempts
-        && retryable(error)
-        && accepted_timeouts <= accepted_timeout_retries
-      {
-        False -> Error(error)
-        True -> {
-          let reason = case accepted {
-            True -> "provider went silent after accepting the request"
-            False -> "transient provider request failure"
-          }
-          let delay = int.bitwise_shift_left(250, attempt - 1)
-          // Before the retry notice, which discards the attempt's live output.
-          let #(salvage_ts, kept) = case salvage(reason) {
-            Ok(kept) -> kept
-            Error(error) -> {
-              io.println_error(
-                "keeping a broken stream's output failed for run "
-                <> run_id
-                <> ": "
-                <> error,
-              )
-              #(0, [])
-            }
-          }
-          case publish(view.Retry(run_id, attempt + 1, reason, delay)) {
-            False -> Error(types.Cancelled)
-            True -> {
-              reset_progress(attempt)
-              sleep(delay)
-              case kept {
-                [] ->
-                  retry_stream(
-                    run,
-                    publish,
-                    run_id,
-                    reset_progress,
-                    salvage,
-                    sleep,
-                    attempt + 1,
-                    accepted_timeouts,
-                  )
-                kept ->
-                  Ok(Resumed(salvage_ts, kept, attempt + 1, accepted_timeouts))
-              }
-            }
-          }
+      use <- bool.guard(
+        when: attempt >= attempts
+          || !retryable(error)
+          || accepted_timeouts > accepted_timeout_retries,
+        return: Error(error),
+      )
+      let reason = case accepted {
+        True -> "provider went silent after accepting the request"
+        False -> "transient provider request failure"
+      }
+      let delay = int.bitwise_shift_left(250, attempt - 1)
+      // Before the retry notice, which discards the attempt's live output.
+      let #(salvage_ts, kept) = case salvage(reason) {
+        Ok(kept) -> kept
+        Error(error) -> {
+          log.warning(
+            "keeping a broken stream's output failed for run "
+            <> run_id
+            <> ": "
+            <> error,
+          )
+          #(0, [])
         }
       }
+      use <- bool.guard(
+        when: !publish(view.Retry(run_id, attempt + 1, reason, delay)),
+        return: Error(types.Cancelled),
+      )
+      reset_progress(attempt)
+      sleep(delay)
+      case kept {
+        [] ->
+          retry_stream(
+            run,
+            publish,
+            run_id,
+            reset_progress,
+            salvage,
+            sleep,
+            attempt + 1,
+            accepted_timeouts,
+          )
+        kept -> Ok(Resumed(salvage_ts, kept, attempt + 1, accepted_timeouts))
+      }
     }
-    Ok(value) -> Ok(Answered(value))
   }
 }
 
@@ -2040,7 +2079,7 @@ pub fn retry_stream(
 /// the wait ends at once and the next attempt finds the run cancelled, rather
 /// than holding an interrupted turn for up to 16 s.
 pub fn backoff(delay_ms: Int) -> Nil {
-  let _ =
+  let _woken =
     process.new_selector()
     |> turn.select_stop(Nil)
     |> process.selector_receive(albedo_clock.delay_ms(delay_ms))
@@ -2181,14 +2220,13 @@ fn projected_history(
   images: types.ImageLimits,
   rendered: python_view.Rendered,
 ) -> #(List(transcript.Entry), List(types.Input)) {
-  case projected == original {
-    True -> #(entries, original_view)
-    False -> {
-      let matched = match_entries(entries, projected)
-      let #(view, _) = request_entries(matched, images, rendered)
-      #(matched, view)
-    }
-  }
+  use <- bool.guard(when: projected == original, return: #(
+    entries,
+    original_view,
+  ))
+  let matched = match_entries(entries, projected)
+  let #(view, _) = request_entries(matched, images, rendered)
+  #(matched, view)
 }
 
 fn rendered_request(

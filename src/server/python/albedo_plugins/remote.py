@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, NotRequired, Protocol, TypedDict, cast, override
+from typing import Any, NotRequired, Protocol, TypedDict, override
 
 import albedo_hook as hook
 import albedo_notices
@@ -112,7 +112,8 @@ _fallback_done: dict[str, FallbackJob] = {}  # finished degraded-mode jobs, olde
 def _live_job(
     id: str,
     command: str,
-    service: bool,  # noqa: FBT001  # called positionally by tests
+    *,
+    service: bool,
     cell: str | None = None,
 ) -> LiveJob:
     return {
@@ -680,6 +681,18 @@ SHELL_ONLY_DEGRADED = (
 )
 
 
+class _CommandRunner(Protocol):
+    def __call__(
+        self,
+        program: object,
+        *args: object,
+        cwd: str | None = None,
+        env: dict[str, object] | None = None,
+        stdin: object = None,
+        timeout: float = 300,
+    ) -> FallbackJob: ...
+
+
 class _ShellRunner(Protocol):
     def __call__(
         self,
@@ -954,7 +967,7 @@ class RemoteConnection:
         self._started[job_id] = None
         for id in list(self._started)[: -4 * MAX_LISTED_JOBS]:
             del self._started[id]
-        self._live[job_id] = _live_job(job_id, command, service)
+        self._live[job_id] = _live_job(job_id, command, service=service)
         _report_live()
 
     def _dispatch(self, frame: RemoteMessage) -> None:
@@ -1607,7 +1620,7 @@ class RemoteConnection:
     # --- degraded mode ---
 
     @property
-    def run(self) -> Any:  # noqa: ANN401
+    def run(self) -> _RemoteCall | _CommandRunner:
         """rem.run: the remote binding in kernel mode, command mode otherwise."""
         self._require_open()
         if self.degraded is None:
@@ -1618,7 +1631,7 @@ class RemoteConnection:
             *args: object,
             cwd: str | None = None,
             env: dict[str, object] | None = None,
-            stdin: str | bytes | None = None,
+            stdin: object = None,
             timeout: float = 300,
         ) -> FallbackJob:
             self._require_open()
@@ -1956,7 +1969,9 @@ class FallbackJob(JobOutput):
             transport.close()
             if self._hooked is not None:
                 self.capture.write(
-                    await hook.job_ended(self._hooked, self.exit_code, self.timed_out)
+                    await hook.job_ended(
+                        self._hooked, self.exit_code, timed_out=self.timed_out
+                    )
                 )
             self.capture.finish()
             self.duration = loop.time() - self.started
@@ -2058,11 +2073,6 @@ class FallbackJob(JobOutput):
                 self._owe_unread()
         return self
 
-    @property
-    def pipeline(self) -> str:
-        """The command line this job ran, matching `Job.pipeline`."""
-        return self.command
-
     def text(self, *, check: bool = True) -> PendingText:
         """Wait for the command and return its whole output as plain text:
         escape codes dropped, a redrawn line at its last draw. Nonzero
@@ -2073,7 +2083,7 @@ class FallbackJob(JobOutput):
         await self
         output = plain(self.read())
         if check and (self.exit_code != 0 or self.timed_out):
-            raise JobFailed(cast("Any", self), output)  # noqa: AL027
+            raise JobFailed(self, output)
         return Text(output)
 
     def poll(self) -> int | None:

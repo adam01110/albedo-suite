@@ -4,6 +4,7 @@ import albedo_model.{
   UserImage,
 } as types
 import albedo_openai/replay
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -295,24 +296,7 @@ fn encode_input(
       )
     Assistant(text) -> Ok(message(protocol, "assistant", text))
     ToolOutput(id, text, images) ->
-      Ok(case protocol {
-        Responses ->
-          json.object([
-            #("type", json.string("function_call_output")),
-            #("call_id", json.string(id)),
-            #("output", case images {
-              [] -> json.string(text)
-              _ -> {
-                let parts = list.map(images, image_part(Responses, _))
-                json.preprocessed_array(case text {
-                  "" -> parts
-                  _ -> [text_part(Responses, text), ..parts]
-                })
-              }
-            }),
-          ])
-        ChatCompletions -> chat_tool_message(id, text, images)
-      })
+      Ok(encode_tool_output(protocol, id, text, images))
     Replay(item) -> {
       let item = replay.repair(item)
       case types.replay_protocol(item) == protocol {
@@ -326,6 +310,32 @@ fn encode_input(
         False -> Error(InvalidRequest("cannot replay output across protocols"))
       }
     }
+  }
+}
+
+fn encode_tool_output(
+  protocol: Protocol,
+  id: String,
+  text: String,
+  images: List(types.Image),
+) -> Json {
+  case protocol {
+    Responses ->
+      json.object([
+        #("type", json.string("function_call_output")),
+        #("call_id", json.string(id)),
+        #("output", case images {
+          [] -> json.string(text)
+          _ -> {
+            let parts = list.map(images, image_part(Responses, _))
+            json.preprocessed_array(case text {
+              "" -> parts
+              _ -> [text_part(Responses, text), ..parts]
+            })
+          }
+        }),
+      ])
+    ChatCompletions -> chat_tool_message(id, text, images)
   }
 }
 
@@ -581,10 +591,8 @@ fn declares(fields: Dict(String, Dynamic), kind: String) -> Bool {
 
 /// OpenAI rejects `parallel_tool_calls` on a request without tools.
 fn when_tools(tools: Bool, value: Option(Bool)) -> Option(Bool) {
-  case tools {
-    True -> value
-    False -> None
-  }
+  use <- bool.guard(when: !tools, return: None)
+  value
 }
 
 fn sampling(

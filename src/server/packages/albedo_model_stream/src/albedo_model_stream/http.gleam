@@ -11,6 +11,7 @@ import albedo_http
 import albedo_model as types
 import albedo_model_stream.{type Reducer}
 import gleam/bit_array
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -129,43 +130,61 @@ pub fn exchange_with_status(
   use <- with_connection(connection, wire.discard_on_error)
   use first <- result.try(receive(connection, wait, types.AwaitingHeaders))
   case first {
-    albedo_http.Headers(status, headers, final) -> {
-      let status = response_status(status, headers)
-      use _ <- result.try(notify([types.Responded(status)], on_event))
-      let failed = fn() {
-        http_error(connection, wait, exchange.refusal, status, final, [], 0)
-      }
-      case status >= 200 && status < 300 {
-        False -> {
-          use _ <- result.try(notify(
-            [types.RefusalHeaders(status, headers)],
-            on_event,
-          ))
-          failed()
-        }
-        True ->
-          case wire.body(headers) {
-            FailureBody -> failed()
-            Refuse(message) -> Error(types.InvalidEvent(message))
-            Pump ->
-              case final {
-                True -> Error(types.UnexpectedEnd)
-                False ->
-                  pump(
-                    connection,
-                    wait,
-                    types.AwaitingFirstEvent,
-                    wire.start(exchange.max_event_bytes),
-                    wire,
-                    reducer,
-                    Thinking(0, sent, None),
-                    on_event,
-                  )
-              }
-          }
-      }
-    }
+    albedo_http.Headers(status, headers, final) ->
+      handle_headers(
+        connection,
+        wait,
+        sent,
+        exchange,
+        wire,
+        reducer,
+        on_event,
+        response_status(status, headers),
+        headers,
+        final,
+      )
     _ -> Error(types.InvalidEvent("HTTP data arrived before headers"))
+  }
+}
+
+fn handle_headers(
+  connection: albedo_http.Connection,
+  wait: Wait,
+  sent: Int,
+  exchange: Exchange,
+  wire: Wire(parser, frame),
+  reducer: Reducer,
+  on_event: fn(types.Event) -> types.Control,
+  status: Int,
+  headers: List(#(String, String)),
+  final: Bool,
+) -> Result(types.Turn, types.Error) {
+  use _ <- result.try(notify([types.Responded(status)], on_event))
+  let failed = fn() {
+    http_error(connection, wait, exchange.refusal, status, final, [], 0)
+  }
+  use <- bool.lazy_guard(when: status < 200 || status >= 300, return: fn() {
+    use _ <- result.try(notify(
+      [types.RefusalHeaders(status, headers)],
+      on_event,
+    ))
+    failed()
+  })
+  case wire.body(headers), final {
+    FailureBody, _ -> failed()
+    Refuse(message), _ -> Error(types.InvalidEvent(message))
+    Pump, True -> Error(types.UnexpectedEnd)
+    Pump, False ->
+      pump(
+        connection,
+        wait,
+        types.AwaitingFirstEvent,
+        wire.start(exchange.max_event_bytes),
+        wire,
+        reducer,
+        Thinking(0, sent, None),
+        on_event,
+      )
   }
 }
 
@@ -198,22 +217,8 @@ fn pump(
       ))
       case done, final {
         Some(turn), _ -> Ok(timed(turn, thinking, now))
-        None, True -> {
-          use frames <- result.try(wire.finish(parser))
-          use #(reducer, thinking, done) <- result.try(deliver(
-            wire,
-            reducer,
-            thinking,
-            now,
-            frames,
-            on_event,
-          ))
-          case done {
-            Some(turn) -> Ok(turn)
-            None -> reducer.finish()
-          }
-          |> result.map(timed(_, thinking, now))
-        }
+        None, True ->
+          finish_stream(wire, parser, reducer, thinking, now, on_event)
         None, False ->
           pump(
             connection,
@@ -229,6 +234,30 @@ fn pump(
     }
     _ -> Error(types.InvalidEvent("unexpected HTTP headers inside stream"))
   }
+}
+
+fn finish_stream(
+  wire: Wire(parser, frame),
+  parser: parser,
+  reducer: Reducer,
+  thinking: Thinking,
+  now: Int,
+  on_event: fn(types.Event) -> types.Control,
+) -> Result(types.Turn, types.Error) {
+  use frames <- result.try(wire.finish(parser))
+  use #(reducer, thinking, done) <- result.try(deliver(
+    wire,
+    reducer,
+    thinking,
+    now,
+    frames,
+    on_event,
+  ))
+  case done {
+    Some(turn) -> Ok(turn)
+    None -> reducer.finish()
+  }
+  |> result.map(timed(_, thinking, now))
 }
 
 fn deliver(
@@ -377,42 +406,34 @@ fn http_error(
   chunks: List(BitArray),
   size: Int,
 ) -> Result(a, types.Error) {
-  case final || size >= max_error_bytes {
-    True -> {
-      let body =
-        chunks
-        |> list.reverse
-        |> bit_array.concat
-        |> bit_array.to_string
-        |> result.unwrap("<non-UTF-8 response body>")
-      Error(refusal(status, body))
-    }
-    False -> {
-      use message <- result.try(receive(
+  use <- bool.lazy_guard(when: final || size >= max_error_bytes, return: fn() {
+    let body =
+      chunks
+      |> list.reverse
+      |> bit_array.concat
+      |> bit_array.to_string
+      |> result.unwrap("<non-UTF-8 response body>")
+    Error(refusal(status, body))
+  })
+  use message <- result.try(receive(connection, wait, types.AwaitingFirstEvent))
+  case message {
+    albedo_http.Data(bytes, final) -> {
+      let remaining = max_error_bytes - size
+      let bytes = case bit_array.byte_size(bytes) > remaining {
+        True -> bit_array.slice(bytes, 0, remaining) |> result.unwrap(<<>>)
+        False -> bytes
+      }
+      http_error(
         connection,
         wait,
-        types.AwaitingFirstEvent,
-      ))
-      case message {
-        albedo_http.Data(bytes, final) -> {
-          let remaining = max_error_bytes - size
-          let bytes = case bit_array.byte_size(bytes) > remaining {
-            True -> bit_array.slice(bytes, 0, remaining) |> result.unwrap(<<>>)
-            False -> bytes
-          }
-          http_error(
-            connection,
-            wait,
-            refusal,
-            status,
-            final,
-            [bytes, ..chunks],
-            size + bit_array.byte_size(bytes),
-          )
-        }
-        _ -> Error(refusal(status, "unexpected response framing"))
-      }
+        refusal,
+        status,
+        final,
+        [bytes, ..chunks],
+        size + bit_array.byte_size(bytes),
+      )
     }
+    _ -> Error(refusal(status, "unexpected response framing"))
   }
 }
 
@@ -490,33 +511,28 @@ fn collect(
   size: Int,
   limit: Int,
 ) -> Result(BitArray, types.Error) {
-  case final {
-    True -> Ok(chunks |> list.reverse |> bit_array.concat)
-    False -> {
-      use message <- result.try(receive(connection, wait, phase))
-      case message {
-        albedo_http.Data(bytes, final) -> {
-          let size = size + bit_array.byte_size(bytes)
-          case size > limit {
-            True -> Error(types.EventTooLarge)
-            False ->
-              collect(
-                connection,
-                wait,
-                case bytes {
-                  <<>> -> phase
-                  _ -> types.Streaming
-                },
-                final,
-                [bytes, ..chunks],
-                size,
-                limit,
-              )
-          }
-        }
-        _ -> Error(types.InvalidEvent("unexpected HTTP headers inside body"))
-      }
+  use <- bool.lazy_guard(when: final, return: fn() {
+    Ok(chunks |> list.reverse |> bit_array.concat)
+  })
+  use message <- result.try(receive(connection, wait, phase))
+  case message {
+    albedo_http.Data(bytes, final) -> {
+      let size = size + bit_array.byte_size(bytes)
+      use <- bool.guard(when: size > limit, return: Error(types.EventTooLarge))
+      collect(
+        connection,
+        wait,
+        case bytes {
+          <<>> -> phase
+          _ -> types.Streaming
+        },
+        final,
+        [bytes, ..chunks],
+        size,
+        limit,
+      )
     }
+    _ -> Error(types.InvalidEvent("unexpected HTTP headers inside body"))
   }
 }
 

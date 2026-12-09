@@ -19,6 +19,7 @@
 import albedo/accounts/quota_schedule as schedule
 import albedo/generated/sql/accounts/quota_sql
 import albedo_clock
+import albedo_env/log
 import albedo_ext_zed/quota as zed_quota
 import albedo_process
 import albedo_protect
@@ -31,9 +32,9 @@ import albedo_sdk/store
 import albedo_sdk/usage_feed.{type Limit, type Report, type Target}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
+import gleam/erlang/atom
 import gleam/erlang/process.{type Subject}
 import gleam/int
-import gleam/io
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -217,7 +218,7 @@ pub fn start_with(
   worker_timeout_ms: Int,
 ) -> Result(actor.Started(Subject(Message)), actor.StartError) {
   actor.new_with_initialiser(30_000, fn(self) {
-    albedo_process.label("albedo_quota", home)
+    albedo_process.label(atom.create("albedo_quota"), home)
     let timer = albedo_clock.send_after(self, 0, Tick(0))
     Ok(
       actor.initialised(State(
@@ -359,7 +360,7 @@ fn fell(
 ) -> State {
   case state.enumerating, dict.get(state.polls, pid) {
     Some(enumerating), _ if enumerating == pid -> {
-      io.println_error("quota account discovery failed: " <> message)
+      log.warning("quota account discovery failed: " <> message)
       State(
         ..state,
         schedule: schedule.enumeration_ended(state.schedule),
@@ -402,8 +403,8 @@ fn run_effect(
             Enumerated(process.self(), enumerate(home, sources, keys)),
           )
         })
-      let _ = process.monitor(pid)
-      let _ =
+      let _monitor = process.monitor(pid)
+      let _timer =
         albedo_clock.send_after(
           self,
           state.worker_timeout_ms * 5 / 2,
@@ -423,8 +424,8 @@ fn run_effect(
               let #(failed, busy) = run(fetch, database, watched, home)
               process.send(self, Polled(key, process.self(), failed, busy, now))
             })
-          let _ = process.monitor(pid)
-          let _ =
+          let _monitor = process.monitor(pid)
+          let _timer =
             albedo_clock.send_after(
               self,
               state.worker_timeout_ms,
@@ -604,7 +605,7 @@ pub fn record(
     })
   case outcome {
     Ok(_) -> Nil
-    Error(message) -> io.println_error("quota sample write failed: " <> message)
+    Error(message) -> log.warning("quota sample write failed: " <> message)
   }
 }
 

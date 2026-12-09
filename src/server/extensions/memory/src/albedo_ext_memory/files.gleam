@@ -397,16 +397,15 @@ pub fn read(workspace: String) -> Result(String, String) {
 
 /// Replaces the curated memory atomically.
 pub fn save(workspace: String, text: String) -> Result(String, String) {
-  case string.code_unit_size(text) > max_file {
-    True -> Error("memory.md cannot exceed 1 MiB")
-    False -> {
-      let path = join([root(workspace), "memory.md"])
-      locked(workspace, fn() {
-        use _ <- result.try(recover_import(path))
-        write_atomically(path, <<text:utf8>>)
-      })
-    }
-  }
+  use <- bool.guard(
+    when: string.code_unit_size(text) > max_file,
+    return: Error("memory.md cannot exceed 1 MiB"),
+  )
+  let path = join([root(workspace), "memory.md"])
+  locked(workspace, fn() {
+    use _ <- result.try(recover_import(path))
+    write_atomically(path, <<text:utf8>>)
+  })
 }
 
 pub fn append(workspace: String, note: String) -> Result(String, String) {
@@ -427,25 +426,24 @@ pub fn journal(
   date: String,
   note: String,
 ) -> Result(String, String) {
-  case journal_date(date) {
-    False -> Error("journal date must be YYYY-MM-DD")
-    True -> {
-      // The final newline PCRE's `$` lets through is not part of the day.
-      let day = string.remove_suffix(date, "\n")
-      append_with_fallback(
-        workspace,
-        join(["journal", day <> ".md"]),
-        "journal file cannot exceed 1 MiB",
-        fn(path) {
-          case info(path) {
-            Found(_, size) -> Ok(size)
-            _ -> Ok(0)
-          }
-        },
-        note,
-      )
-    }
-  }
+  use <- bool.guard(
+    when: !journal_date(date),
+    return: Error("journal date must be YYYY-MM-DD"),
+  )
+  // The final newline PCRE's `$` lets through is not part of the day.
+  let day = string.remove_suffix(date, "\n")
+  append_with_fallback(
+    workspace,
+    join(["journal", day <> ".md"]),
+    "journal file cannot exceed 1 MiB",
+    fn(path) {
+      case info(path) {
+        Found(_, size) -> Ok(size)
+        _ -> Ok(0)
+      }
+    },
+    note,
+  )
 }
 
 fn append_with_fallback(
@@ -542,7 +540,7 @@ fn adopt_from(hashed: String, legacy: String) -> Result(Nil, String) {
   case copied {
     Ok(Nil) -> Ok(Nil)
     Error(reason) -> {
-      let _ = albedo_file.delete_tree(staging)
+      let _deleted = albedo_file.delete_tree(staging)
       Error(reason)
     }
   }
@@ -738,10 +736,8 @@ fn entry(size: Int, note: String) -> String {
 
 /// Drops trailing newlines, including the newline of a final `\r\n`.
 fn trim_newlines(text: String) -> String {
-  case string.ends_with(text, "\n") {
-    True -> trim_newlines(string.remove_suffix(text, "\n"))
-    False -> text
-  }
+  use <- bool.guard(when: !string.ends_with(text, "\n"), return: text)
+  trim_newlines(string.remove_suffix(text, "\n"))
 }
 
 fn write(path: String, entry: String) -> Result(String, String) {
@@ -1280,37 +1276,7 @@ pub fn decode_receipt(bytes: BitArray) -> Result(Receipt, String) {
         }
       _ -> Error(Nil)
     })
-    case state {
-      [tag, sources] ->
-        case tag_name(tag), list_of(sources) {
-          Ok("done"), Ok(sources) ->
-            Ok(#(sources, fn(sources) { Done(sources) }))
-          _, _ -> Error(Nil)
-        }
-      [tag, sources, before, after] ->
-        case
-          tag_name(tag),
-          list_of(sources),
-          term_codec.binary(before),
-          term_codec.binary(after)
-        {
-          Ok("pending"), Ok(sources), Ok(before), Ok(after) ->
-            // A payload memory could not read back as text is refused, so
-            // recovery never replaces a readable file with it.
-            case
-              bit_array.byte_size(before) <= max_file
-              && bit_array.byte_size(after) <= max_file
-              && bit_array.is_utf8(before)
-              && bit_array.is_utf8(after)
-            {
-              True ->
-                Ok(#(sources, fn(sources) { Pending(sources, before, after) }))
-              False -> Error(Nil)
-            }
-          _, _, _, _ -> Error(Nil)
-        }
-      _ -> Error(Nil)
-    }
+    decode_receipt_state(state)
   }
   case shape {
     Error(Nil) -> Error(invalid)
@@ -1319,6 +1285,49 @@ pub fn decode_receipt(bytes: BitArray) -> Result(Receipt, String) {
         Ok(sources) -> Ok(receipt(sources))
         Error(Nil) -> Error("invalid memory import sources")
       }
+  }
+}
+
+fn decode_receipt_state(
+  state: List(Dynamic),
+) -> Result(#(List(Dynamic), fn(List(#(BitArray, BitArray))) -> Receipt), Nil) {
+  case state {
+    [tag, sources] ->
+      case tag_name(tag), list_of(sources) {
+        Ok("done"), Ok(sources) -> Ok(#(sources, fn(sources) { Done(sources) }))
+        _, _ -> Error(Nil)
+      }
+    [tag, sources, before, after] ->
+      decode_pending_receipt(tag, sources, before, after)
+    _ -> Error(Nil)
+  }
+}
+
+fn decode_pending_receipt(
+  tag: Dynamic,
+  sources: Dynamic,
+  before: Dynamic,
+  after: Dynamic,
+) -> Result(#(List(Dynamic), fn(List(#(BitArray, BitArray))) -> Receipt), Nil) {
+  case
+    tag_name(tag),
+    list_of(sources),
+    term_codec.binary(before),
+    term_codec.binary(after)
+  {
+    Ok("pending"), Ok(sources), Ok(before), Ok(after) -> {
+      // A payload memory could not read back as text is refused, so
+      // recovery never replaces a readable file with it.
+      use <- bool.guard(
+        when: bit_array.byte_size(before) > max_file
+          || bit_array.byte_size(after) > max_file
+          || !bit_array.is_utf8(before)
+          || !bit_array.is_utf8(after),
+        return: Error(Nil),
+      )
+      Ok(#(sources, fn(sources) { Pending(sources, before, after) }))
+    }
+    _, _, _, _ -> Error(Nil)
   }
 }
 

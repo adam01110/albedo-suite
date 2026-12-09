@@ -21,6 +21,9 @@ import proptest
 import qcheck
 import sqlight
 
+/// The line cap usage_hours applies to a summary (private upstream).
+const most_usage_lines = 100
+
 const day = 86_400_000
 
 const hour = 3_600_000
@@ -677,13 +680,13 @@ pub fn main() -> Nil {
         })
       let assert Ok(summary) = found
       let lines = expected_lines(c, uses)
-      proptest.bump(case list.length(lines) > usage_hours.most_lines {
+      proptest.bump(case list.length(lines) > most_usage_lines {
         True -> "lines_cut"
         False -> "lines_whole"
       })
-      assert summary.lines == list.take(lines, usage_hours.most_lines)
+      assert summary.lines == list.take(lines, most_usage_lines)
       assert summary.lines_truncated
-        == { list.length(lines) > usage_hours.most_lines }
+        == { list.length(lines) > most_usage_lines }
       assert summary.scopes == expected_scopes(c, uses)
       assert summary.scopes_truncated == False
       Nil
@@ -712,7 +715,7 @@ pub fn main() -> Nil {
       assert inside == 2
       assert summary.days == expected_days(c, uses)
       assert summary.lines
-        == list.take(expected_lines(c, uses), usage_hours.most_lines)
+        == list.take(expected_lines(c, uses), most_usage_lines)
       Nil
     },
   )
@@ -832,9 +835,9 @@ pub fn main() -> Nil {
         _ -> "used_scope"
       })
       assert summary.days == expected_days(c, narrowed)
-      assert summary.lines == list.take(lines, usage_hours.most_lines)
+      assert summary.lines == list.take(lines, most_usage_lines)
       assert summary.lines_truncated
-        == { list.length(lines) > usage_hours.most_lines }
+        == { list.length(lines) > most_usage_lines }
       // The scopes are what the window saw, not what the filter kept.
       assert summary.scopes == expected_scopes(c, uses)
       Nil

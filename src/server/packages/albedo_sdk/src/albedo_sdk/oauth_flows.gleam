@@ -20,6 +20,7 @@ import albedo_protect
 import albedo_sdk/auth_accounts
 import albedo_sdk/credential_store
 import albedo_sdk/http_api
+import albedo_sdk/log
 import albedo_sdk/network
 import albedo_sdk/network_context
 import albedo_sdk/oauth.{type Account, type Keep, type Login}
@@ -27,6 +28,7 @@ import albedo_sdk/oauth_page
 import albedo_sdk/settings_store
 import albedo_web/etag
 import gleam/bit_array
+import gleam/bool
 import gleam/crypto
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -34,6 +36,7 @@ import gleam/dynamic/decode
 import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
@@ -490,42 +493,44 @@ fn ensure(
   failure: Failure,
   next: fn() -> Result(a, Failure),
 ) -> Result(a, Failure) {
-  case condition {
-    True -> next()
-    False -> Error(failure)
-  }
+  use <- bool.guard(when: !condition, return: Error(failure))
+  next()
 }
 
 /// A flow's next record after `status`. A terminal record never changes.
 fn update(owner: Owner, id: String, status: Status) -> Dict(String, Active) {
   case dict.get(owner.flows, id) {
-    Ok(Active(home:, pid:, record:, ..) as active) -> {
-      let next = case status {
-        // Completion and credential publish share one commit.
-        Done(_) -> record
-        Failed(reason) -> {
-          log_failure(record, reason)
-          failed_record(owner, record, "Provider authorization failed.")
-        }
-        Waiting(text) ->
-          Record(..record, state: "waiting", progress: bounded(text, 4096))
-        Exchanging(text) ->
-          Record(..record, state: "exchanging", progress: bounded(text, 4096))
-      }
-      case terminal(record) {
-        True -> owner.flows
-        False ->
-          case persisted(home, id, next) {
-            Ok(stored) ->
-              dict.insert(owner.flows, id, Active(..active, record: stored))
-            Error(Nil) -> {
-              process.kill(pid)
-              owner.flows
-            }
-          }
-      }
-    }
     Error(Nil) -> owner.flows
+    Ok(active) -> update_active(owner, id, active, status)
+  }
+}
+
+fn update_active(
+  owner: Owner,
+  id: String,
+  active: Active,
+  status: Status,
+) -> Dict(String, Active) {
+  let Active(home:, pid:, record:, ..) = active
+  let next = case status {
+    // Completion and credential publish share one commit.
+    Done(_) -> record
+    Failed(reason) -> {
+      log_failure(record, reason)
+      failed_record(owner, record, "Provider authorization failed.")
+    }
+    Waiting(text) ->
+      Record(..record, state: "waiting", progress: bounded(text, 4096))
+    Exchanging(text) ->
+      Record(..record, state: "exchanging", progress: bounded(text, 4096))
+  }
+  use <- bool.guard(when: terminal(record), return: owner.flows)
+  case persisted(home, id, next) {
+    Ok(stored) -> dict.insert(owner.flows, id, Active(..active, record: stored))
+    Error(Nil) -> {
+      process.kill(pid)
+      owner.flows
+    }
   }
 }
 
@@ -652,132 +657,208 @@ fn create(
       use encoded <- result.map(encode_login(home, record, logins))
       #(#(False, encoded), flows)
     }
-    New(record, login) -> {
-      let owner_pid = process.self()
-      let ready = process.new_subject()
-      let save = fn(store, credential, account) {
-        let join = case login.kind, keep {
-          oauth.Model, None ->
-            Joins(case profile_uses(home, login.provider) {
-              True -> None
-              False -> first_profile()
-            })
-          _, _ -> NoJoin
-        }
-        store_with_owner(
-          owner_pid,
-          owner.direct,
-          id,
-          home,
-          store,
-          credential,
-          account,
-          keep,
-          join,
-        )
+    New(record, login) ->
+      start_new_flow(
+        owner,
+        home,
+        id,
+        provider,
+        record,
+        login,
+        keep,
+        first_profile,
+      )
+  }
+}
+
+fn start_new_flow(
+  owner: Owner,
+  home: String,
+  id: String,
+  provider: String,
+  record: Record,
+  login: Login,
+  keep: Option(Keep),
+  first_profile: FirstProfile,
+) -> Result(#(#(Bool, String), Dict(String, Active)), Failure) {
+  let ready = process.new_subject()
+  let pid =
+    spawn_flow(owner, home, id, provider, login, keep, first_profile, ready)
+  process.monitor(pid)
+  let started = await_started(owner, pid, record, login, ready)
+  publish_started(owner, home, id, pid, started, login)
+}
+
+fn spawn_flow(
+  owner: Owner,
+  home: String,
+  id: String,
+  provider: String,
+  login: Login,
+  keep: Option(Keep),
+  first_profile: FirstProfile,
+  ready: Subject(Started),
+) -> Pid {
+  let owner_pid = process.self()
+  let save = fn(store, credential, account) {
+    let join = flow_join(home, login, keep, first_profile)
+    store_with_owner(
+      owner_pid,
+      owner.direct,
+      id,
+      home,
+      store,
+      credential,
+      account,
+      keep,
+      join,
+    )
+  }
+  process.spawn_unlinked(fn() {
+    start_flow_process(
+      owner_pid,
+      owner.direct,
+      id,
+      provider,
+      login,
+      save,
+      ready,
+    )
+  })
+}
+
+fn flow_join(
+  home: String,
+  login: Login,
+  keep: Option(Keep),
+  first_profile: FirstProfile,
+) -> Join {
+  case login.kind, keep {
+    oauth.Model, None ->
+      Joins(case profile_uses(home, login.provider) {
+        True -> None
+        False -> first_profile()
+      })
+    _, _ -> NoJoin
+  }
+}
+
+fn start_flow_process(
+  owner_pid: Pid,
+  direct: Subject(Message),
+  id: String,
+  provider: String,
+  login: Login,
+  save: Save,
+  ready: Subject(Started),
+) -> Nil {
+  let service = case provider {
+    "mcp:" <> _ -> network.Mcp
+    name -> network.Extension(name)
+  }
+  case network.resolve(service) {
+    Ok(route) ->
+      network_context.with_route(route, fn() {
+        run_flow(owner_pid, direct, id, login, save, ready)
+      })
+    Error(reason) -> {
+      process.send(ready, StartFailed(reason))
+      report(owner_pid, direct, id, Failed(reason))
+    }
+  }
+}
+
+fn await_started(
+  owner: Owner,
+  pid: Pid,
+  record: Record,
+  login: Login,
+  ready: Subject(Started),
+) -> Record {
+  case process.receive(ready, start_ms) {
+    Ok(Ready(url, instructions)) ->
+      ready_record(owner, pid, record, url, instructions)
+    Ok(Refused(reason)) ->
+      finish(
+        owner,
+        Record(..record, state: "failed", failure: Some(bounded(reason, 4096))),
+      )
+    Ok(StartFailed(reason)) -> {
+      let failure = case login.callback, reason {
+        oauth.Device(..), reason if reason != "" -> bounded(reason, 4096)
+        _, _ -> "Could not open the provider callback listener."
       }
-      let pid =
-        process.spawn_unlinked(fn() {
-          let service = case provider {
-            "mcp:" <> _ -> network.Mcp
-            name -> network.Extension(name)
-          }
-          case network.resolve(service) {
-            Ok(route) ->
-              network_context.with_route(route, fn() {
-                run_flow(owner_pid, owner.direct, id, login, save, ready)
-              })
-            Error(reason) -> {
-              process.send(ready, StartFailed(reason))
-              report(owner_pid, owner.direct, id, Failed(reason))
-            }
-          }
-        })
-      process.monitor(pid)
-      let started = case process.receive(ready, start_ms) {
-        Ok(Ready(url, instructions)) ->
-          case string.code_unit_size(url) <= 4096 {
-            True ->
-              Record(..record, url: Some(url), instructions: case instructions {
-                Some(text) -> bounded(text, 4096)
-                None -> record.instructions
-              })
-            False -> {
-              process.kill(pid)
+      finish(owner, Record(..record, state: "failed", failure: Some(failure)))
+    }
+    Error(Nil) -> {
+      process.kill(pid)
+      finish(
+        owner,
+        Record(
+          ..record,
+          state: "failed",
+          failure: Some("Provider sign-in did not start."),
+        ),
+      )
+    }
+  }
+}
+
+fn ready_record(
+  owner: Owner,
+  pid: Pid,
+  record: Record,
+  url: String,
+  instructions: Option(String),
+) -> Record {
+  use <- bool.lazy_guard(when: string.code_unit_size(url) > 4096, return: fn() {
+    process.kill(pid)
+    failed_record(owner, record, "Provider authorization URL is invalid.")
+  })
+  Record(..record, url: Some(url), instructions: case instructions {
+    Some(text) -> bounded(text, 4096)
+    None -> record.instructions
+  })
+}
+
+fn publish_started(
+  owner: Owner,
+  home: String,
+  id: String,
+  pid: Pid,
+  started: Record,
+  login: Login,
+) -> Result(#(#(Bool, String), Dict(String, Active)), Failure) {
+  case persisted(home, id, started) {
+    Error(Nil) -> {
+      process.kill(pid)
+      Error(storage_unavailable)
+    }
+    Ok(published) ->
+      case encode_login(home, published, [login]) {
+        Ok(encoded) ->
+          Ok(#(
+            #(True, encoded),
+            dict.insert(owner.flows, id, Active(home, pid, published, False)),
+          ))
+        // The flow runs and its record is saved, but the caller cannot
+        // hear of it: stop the flow and settle the record, so it is
+        // neither untracked nor left waiting on a flow nobody owns.
+        Error(failure) -> {
+          process.kill(pid)
+          let _settled =
+            persisted(
+              home,
+              id,
               failed_record(
                 owner,
-                record,
-                "Provider authorization URL is invalid.",
-              )
-            }
-          }
-        Ok(Refused(reason)) ->
-          finish(
-            owner,
-            Record(
-              ..record,
-              state: "failed",
-              failure: Some(bounded(reason, 4096)),
-            ),
-          )
-        Ok(StartFailed(reason)) -> {
-          let failure = case login.callback, reason {
-            oauth.Device(..), reason if reason != "" -> bounded(reason, 4096)
-            _, _ -> "Could not open the provider callback listener."
-          }
-          finish(
-            owner,
-            Record(..record, state: "failed", failure: Some(failure)),
-          )
-        }
-        Error(Nil) -> {
-          process.kill(pid)
-          finish(
-            owner,
-            Record(
-              ..record,
-              state: "failed",
-              failure: Some("Provider sign-in did not start."),
-            ),
-          )
+                published,
+                "Provider sign-in could not be described.",
+              ),
+            )
+          Error(failure)
         }
       }
-      case persisted(home, id, started) {
-        Error(Nil) -> {
-          process.kill(pid)
-          Error(storage_unavailable)
-        }
-        Ok(published) ->
-          case encode_login(home, published, [login]) {
-            Ok(encoded) ->
-              Ok(#(
-                #(True, encoded),
-                dict.insert(
-                  owner.flows,
-                  id,
-                  Active(home, pid, published, False),
-                ),
-              ))
-            // The flow runs and its record is saved, but the caller cannot
-            // hear of it: stop the flow and settle the record, so it is
-            // neither untracked nor left waiting on a flow nobody owns.
-            Error(failure) -> {
-              process.kill(pid)
-              let _ =
-                persisted(
-                  home,
-                  id,
-                  failed_record(
-                    owner,
-                    published,
-                    "Provider sign-in could not be described.",
-                  ),
-                )
-              Error(failure)
-            }
-          }
-      }
-    }
   }
 }
 
@@ -800,64 +881,7 @@ fn identified(
         }
         Ok(stored) -> {
           use stored <- result.try(decode_record(stored))
-          case terminal(stored) {
-            True ->
-              case stored.retain_until {
-                Some(until) -> {
-                  use <- ensure(
-                    until > albedo_clock.system_ms(),
-                    identity_expired,
-                  )
-                  Ok(stored)
-                }
-                None -> Error(storage_unavailable)
-              }
-            False -> {
-              let next = case dict.get(owner.flows, id) {
-                Ok(Active(home: active_home, pid:, ..)) if active_home == home ->
-                  case stored.expires > albedo_clock.system_ms() {
-                    False -> {
-                      process.kill(pid)
-                      finish(
-                        owner,
-                        Record(
-                          ..stored,
-                          state: "expired",
-                          failure: Some("Provider sign-in expired."),
-                          progress: "",
-                        ),
-                      )
-                    }
-                    True ->
-                      case process.is_alive(pid) {
-                        True -> stored
-                        False ->
-                          failed_record(
-                            owner,
-                            stored,
-                            "Provider sign-in stopped.",
-                          )
-                      }
-                  }
-                _ ->
-                  finish(
-                    owner,
-                    Record(
-                      ..stored,
-                      state: "failed",
-                      failure: Some("daemon_restarted"),
-                      progress: "",
-                    ),
-                  )
-              }
-              case next == stored {
-                True -> Nil
-                False ->
-                  write_records(home, dict.insert(all, id, encode_record(next)))
-              }
-              Ok(next)
-            }
-          }
+          settle_stored_record(owner, home, id, all, stored)
         }
       }
     }),
@@ -866,6 +890,80 @@ fn identified(
     True -> dict.delete(owner.flows, id)
     False -> owner.flows
   })
+}
+
+fn settle_stored_record(
+  owner: Owner,
+  home: String,
+  id: String,
+  all: Dict(String, Dynamic),
+  stored: Record,
+) -> Result(Record, Failure) {
+  case terminal(stored) {
+    True -> retained_record(stored)
+    False -> {
+      let next = settle_active_record(owner, home, id, stored)
+      case next == stored {
+        True -> Nil
+        False -> write_records(home, dict.insert(all, id, encode_record(next)))
+      }
+      Ok(next)
+    }
+  }
+}
+
+fn retained_record(stored: Record) -> Result(Record, Failure) {
+  case stored.retain_until {
+    Some(until) -> {
+      use <- ensure(until > albedo_clock.system_ms(), identity_expired)
+      Ok(stored)
+    }
+    None -> Error(storage_unavailable)
+  }
+}
+
+fn settle_active_record(
+  owner: Owner,
+  home: String,
+  id: String,
+  stored: Record,
+) -> Record {
+  case dict.get(owner.flows, id) {
+    Ok(Active(home: active_home, pid:, ..)) if active_home == home ->
+      settle_live_flow(owner, pid, stored)
+    _ ->
+      finish(
+        owner,
+        Record(
+          ..stored,
+          state: "failed",
+          failure: Some("daemon_restarted"),
+          progress: "",
+        ),
+      )
+  }
+}
+
+fn settle_live_flow(owner: Owner, pid: Pid, stored: Record) -> Record {
+  use <- bool.lazy_guard(
+    when: stored.expires <= albedo_clock.system_ms(),
+    return: fn() {
+      process.kill(pid)
+      finish(
+        owner,
+        Record(
+          ..stored,
+          state: "expired",
+          failure: Some("Provider sign-in expired."),
+          progress: "",
+        ),
+      )
+    },
+  )
+  case process.is_alive(pid) {
+    True -> stored
+    False -> failed_record(owner, stored, "Provider sign-in stopped.")
+  }
 }
 
 fn input(
@@ -1068,80 +1166,138 @@ fn run_flow(
   let _ = put_flow(flow_key(), FlowContext(owner:, direct:, id:))
   let settle = fn(status) { report(owner, direct, id, status) }
   case login.callback {
-    oauth.Device(start) ->
-      case albedo_protect.attempt(start) {
-        Ok(Ok(#(url, instructions, complete))) -> {
-          process.send(ready, Ready(url, Some(instructions)))
-          complete_with(login, save, settle, fn() {
-            complete(fn(text) { settle(Waiting(text)) })
-          })
-        }
-        Ok(Error(reason)) -> process.send(ready, StartFailed(reason))
-        Error(crash) ->
-          process.send(ready, StartFailed("sign-in failed: " <> crash))
-      }
-    oauth.Callback(host:, port:, path:, fixed:) -> {
-      let callbacks = process.new_subject()
-      case
-        listener.listen(host:, port:, fixed:, path:, pages: pages(), callbacks:)
-      {
-        Error(listener.ListenError(reason)) ->
-          process.send(
-            ready,
-            StartFailed(
-              "could not listen for the "
-              <> login.provider
-              <> " sign-in callback on 127.0.0.1:"
-              <> int.to_string(port)
-              <> " ("
-              <> atom.to_string(reason)
-              <> ")",
-            ),
-          )
-        Ok(open) -> {
-          let verifier = digest.base64_url(crypto.strong_random_bytes(64))
-          let grant =
-            oauth.Grant(
-              redirect: "http://"
-                <> host
-                <> ":"
-                <> int.to_string(listener.port(open))
-                <> path,
-              state: ids.random_hex(16),
-              verifier:,
-              challenge: digest.base64_url(
-                digest.sha256(bit_array.from_string(verifier)),
-              ),
-              issuer: None,
-            )
-          case login.authorize(grant) {
-            Error(reason) -> {
-              listener.close(open)
-              process.send(ready, Refused(reason))
-            }
-            Ok(url) -> {
-              process.send(ready, Ready(url, None))
-              let timeout = process.new_subject()
-              albedo_clock.send_after(timeout, flow_timeout_ms, TimedOut)
-              let outcome = wait(grant.state, callbacks, timeout)
-              listener.close(open)
-              case outcome {
-                Error(reason) -> settle(Failed(reason))
-                Ok(#(code, issuer)) -> {
-                  settle(Exchanging("exchanging authorization code"))
-                  complete_with(login, save, settle, fn() {
-                    login.exchange(
-                      oauth.Grant(..grant, issuer:),
-                      code,
-                      fn(text) { settle(Exchanging(text)) },
-                    )
-                  })
-                }
-              }
-            }
-          }
-        }
-      }
+    oauth.Device(start) -> run_device_flow(login, save, settle, ready, start)
+    oauth.Callback(host:, port:, path:, fixed:) ->
+      run_callback_flow(login, save, settle, ready, host, port, path, fixed)
+  }
+}
+
+fn run_device_flow(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  ready: Subject(Started),
+  start: fn() ->
+    Result(
+      #(
+        String,
+        String,
+        fn(fn(String) -> Nil) -> Result(Dict(String, Dynamic), String),
+      ),
+      String,
+    ),
+) -> Nil {
+  case albedo_protect.attempt(start) {
+    Ok(Ok(#(url, instructions, complete))) -> {
+      process.send(ready, Ready(url, Some(instructions)))
+      complete_with(login, save, settle, fn() {
+        complete(fn(text) { settle(Waiting(text)) })
+      })
+    }
+    Ok(Error(reason)) -> process.send(ready, StartFailed(reason))
+    Error(crash) ->
+      process.send(ready, StartFailed("sign-in failed: " <> crash))
+  }
+}
+
+fn run_callback_flow(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  ready: Subject(Started),
+  host: String,
+  port: Int,
+  path: String,
+  fixed: Bool,
+) -> Nil {
+  let callbacks = process.new_subject()
+  case
+    listener.listen(host:, port:, fixed:, path:, pages: pages(), callbacks:)
+  {
+    Error(listener.ListenError(reason)) ->
+      process.send(
+        ready,
+        StartFailed(
+          "could not listen for the "
+          <> login.provider
+          <> " sign-in callback on 127.0.0.1:"
+          <> int.to_string(port)
+          <> " ("
+          <> atom.to_string(reason)
+          <> ")",
+        ),
+      )
+    Ok(open) -> {
+      let verifier = digest.base64_url(crypto.strong_random_bytes(64))
+      let grant =
+        oauth.Grant(
+          redirect: "http://"
+            <> host
+            <> ":"
+            <> int.to_string(listener.port(open))
+            <> path,
+          state: ids.random_hex(16),
+          verifier:,
+          challenge: digest.base64_url(
+            digest.sha256(bit_array.from_string(verifier)),
+          ),
+          issuer: None,
+        )
+      authorize_callback_flow(
+        login,
+        save,
+        settle,
+        ready,
+        open,
+        callbacks,
+        grant,
+      )
+    }
+  }
+}
+
+fn authorize_callback_flow(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  ready: Subject(Started),
+  open: listener.Listener,
+  callbacks: Subject(Dict(String, String)),
+  grant: oauth.Grant,
+) -> Nil {
+  case login.authorize(grant) {
+    Error(reason) -> {
+      listener.close(open)
+      process.send(ready, Refused(reason))
+    }
+    Ok(url) -> {
+      process.send(ready, Ready(url, None))
+      await_callback_flow(login, save, settle, open, callbacks, grant)
+    }
+  }
+}
+
+fn await_callback_flow(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  open: listener.Listener,
+  callbacks: Subject(Dict(String, String)),
+  grant: oauth.Grant,
+) -> Nil {
+  let timeout = process.new_subject()
+  albedo_clock.send_after(timeout, flow_timeout_ms, TimedOut)
+  let outcome = wait(grant.state, callbacks, timeout)
+  listener.close(open)
+  case outcome {
+    Error(reason) -> settle(Failed(reason))
+    Ok(#(code, issuer)) -> {
+      settle(Exchanging("exchanging authorization code"))
+      complete_with(login, save, settle, fn() {
+        login.exchange(oauth.Grant(..grant, issuer:), code, fn(text) {
+          settle(Exchanging(text))
+        })
+      })
     }
   }
 }
@@ -1407,11 +1563,14 @@ fn bounded(text: String, max: Int) -> String {
 
 /// Kept out of the API, which only says the sign-in failed.
 fn log_failure(record: Record, reason: String) -> Nil {
-  log_warning("provider sign-in ~ts (~ts) failed: ~tp", [
-    record.id,
-    record.provider,
-    reason,
-  ])
+  log.warning(
+    "provider sign-in "
+    <> record.id
+    <> " ("
+    <> record.provider
+    <> ") failed: "
+    <> json.to_string(json.string(reason)),
+  )
 }
 
 fn decode_record(value: Dynamic) -> Result(Record, Failure) {
@@ -1603,23 +1762,28 @@ fn persist(
 ) -> Result(Record, Failure) {
   locked(home, fn() {
     use all <- result.try(records(home))
-    case dict.get(all, id) {
-      Ok(stored) -> {
-        use stored <- result.try(decode_record(stored))
-        case terminal(stored) {
-          True -> Ok(stored)
-          False -> {
-            write_records(home, dict.insert(all, id, encode_record(record)))
-            Ok(record)
-          }
-        }
-      }
-      Error(Nil) -> {
-        write_records(home, dict.insert(all, id, encode_record(record)))
-        Ok(record)
-      }
-    }
+    persist_into(home, id, record, all)
   })
+}
+
+fn persist_into(
+  home: String,
+  id: String,
+  record: Record,
+  all: Dict(String, Dynamic),
+) -> Result(Record, Failure) {
+  case dict.get(all, id) {
+    Ok(stored) -> {
+      use stored <- result.try(decode_record(stored))
+      use <- bool.guard(when: terminal(stored), return: Ok(stored))
+      write_records(home, dict.insert(all, id, encode_record(record)))
+      Ok(record)
+    }
+    Error(Nil) -> {
+      write_records(home, dict.insert(all, id, encode_record(record)))
+      Ok(record)
+    }
+  }
 }
 
 /// `persist`'s record, or an error when the login file is unavailable.
@@ -1788,6 +1952,3 @@ fn account_projection(
 ) -> Result(List(Dynamic), Failure) {
   auth_accounts.saved_accounts(home, logins)
 }
-
-@external(erlang, "logger", "warning")
-fn log_warning(format: String, arguments: List(String)) -> Nil

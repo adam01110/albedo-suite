@@ -3,6 +3,7 @@
 import albedo_bytes/term
 import albedo_model as types
 import albedo_sdk/extension
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -37,23 +38,39 @@ pub fn select(
   providers: Dict(String, Provider),
   host: String,
 ) -> Result(extension.ModelInfo, LookupError) {
-  let matched = case host {
-    "" -> Error(Nil)
-    "chatgpt.com" -> list.find(candidates, fn(entry) { entry.0 == "openai" })
-    _ ->
-      list.find(candidates, fn(entry) {
-        // A candidate's provider must exist in the same cached index.
-        let assert Ok(provider) = dict.get(providers, entry.0)
-        provider.0 == host
-      })
-  }
+  use matched <- result.try(case host {
+    "" -> Ok(None)
+    "chatgpt.com" ->
+      list.find(candidates, fn(entry) { entry.0 == "openai" })
+      |> option.from_result
+      |> Ok
+    _ -> find_by_host(candidates, providers, host)
+  })
   case matched {
-    Ok(entry) ->
+    Some(entry) ->
       attributed(entry, providers, case host {
         "chatgpt.com" -> "provider identity"
         _ -> "provider endpoint"
       })
-    Error(_) -> unattributed(candidates)
+    None -> unattributed(candidates)
+  }
+}
+
+fn find_by_host(
+  candidates: List(Candidate),
+  providers: Dict(String, Provider),
+  host: String,
+) -> Result(Option(Candidate), LookupError) {
+  case candidates {
+    [] -> Ok(None)
+    [entry, ..rest] -> {
+      use provider <- result.try(
+        dict.get(providers, entry.0)
+        |> result.replace_error(Unavailable("models catalog lookup failed")),
+      )
+      use <- bool.guard(when: provider.0 == host, return: Ok(Some(entry)))
+      find_by_host(rest, providers, host)
+    }
   }
 }
 
@@ -83,10 +100,10 @@ pub fn candidates_for(
     Error(_) ->
       case string.split(model, "/") {
         [_] -> []
-        parts -> {
-          let assert Ok(alias) = list.last(parts)
-          dict.get(index, alias) |> result.unwrap([])
-        }
+        parts ->
+          list.last(parts)
+          |> result.try(dict.get(index, _))
+          |> result.unwrap([])
       }
   }
 }
@@ -312,16 +329,8 @@ fn project_provider(
         |> term.unique_sorted
       use index <- result.try(
         list.try_fold(models, acc.1, fn(index, entry) {
-          use model <- result.try(project_model(entry.1))
-          let candidate = #(name, model)
-          let index = add(index, entry.0, candidate)
-          case string.split(entry.0, "/") {
-            [_] -> Ok(index)
-            parts -> {
-              let assert Ok(alias) = list.last(parts)
-              Ok(add(index, alias, candidate))
-            }
-          }
+          use model <- result.map(project_model(entry.1))
+          add_with_alias(index, entry.0, #(name, model))
         }),
       )
       let api = raw_field(fields, "api")
@@ -383,6 +392,22 @@ fn model_efforts(fields: Dict(String, Dynamic)) -> Result(List(String), Nil) {
   })
   |> result.unwrap([])
   |> Ok
+}
+
+fn add_with_alias(
+  index: Dict(String, List(Candidate)),
+  key: String,
+  candidate: Candidate,
+) -> Dict(String, List(Candidate)) {
+  let index = add(index, key, candidate)
+  case string.split(key, "/") {
+    [_] -> index
+    parts ->
+      case list.last(parts) {
+        Ok(alias) -> add(index, alias, candidate)
+        Error(Nil) -> index
+      }
+  }
 }
 
 fn add(

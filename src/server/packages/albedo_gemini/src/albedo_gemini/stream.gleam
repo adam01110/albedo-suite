@@ -105,18 +105,16 @@ fn decode_chunk(
         decode.success(error)
       }),
     )
-    |> result.map_error(fn(_) {
-      types.InvalidEvent("invalid Gemini stream error")
-    }),
+    |> result.replace_error(types.InvalidEvent("invalid Gemini stream error")),
   )
   case error {
     Some(_) -> Error(refusal.event(value, "unknown Gemini stream error"))
     None -> {
       use chunk <- result.try(
         decode.run(value, chunk_decoder())
-        |> result.map_error(fn(_) {
-          types.InvalidEvent("invalid Gemini stream chunk")
-        }),
+        |> result.replace_error(types.InvalidEvent(
+          "invalid Gemini stream chunk",
+        )),
       )
       apply(state, chunk)
     }

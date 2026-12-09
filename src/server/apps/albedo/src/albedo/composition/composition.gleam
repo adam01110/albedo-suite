@@ -5,15 +5,16 @@
 
 import albedo/acp/acp_overlay
 import albedo/composition/prompt_docs
-import albedo/http/webhook_intake
 import albedo/kernel/base
 import albedo/kernel/tool as cell_tool
+import albedo/network/webhook_intake
 import albedo/observation/bus
 import albedo/settings/capability_preferences
 import albedo/storage/mail
 import albedo/workspace/instruction_files
 import albedo/workspace/locations
 import albedo/workspace/worktree
+import albedo_env/log
 import albedo_model as types
 import albedo_protect
 import albedo_sdk/client_api
@@ -26,7 +27,6 @@ import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/worktree as sdk_worktree
 import gleam/bool
-import gleam/io
 import gleam/list
 import gleam/option
 import gleam/result
@@ -279,7 +279,7 @@ fn supported(
 }
 
 /// Every contribution in order: static, managed, then the broken ones.
-pub fn contributions(composition: Composition) -> List(extension.Prepared) {
+fn contributions(composition: Composition) -> List(extension.Prepared) {
   list.flatten([composition.static, composition.managed, composition.failures])
 }
 
@@ -298,7 +298,7 @@ fn split(
 /// One extension's static contributions, with its context loaded. An
 /// extension whose context will not load contributes only its warning: the
 /// rest of the session composes without it.
-pub fn loaded(
+fn loaded(
   ext: extension.Extension,
   workspace: String,
 ) -> List(Result(extension.Prepared, extension.Prepared)) {
@@ -361,7 +361,7 @@ fn scope(
   }
 }
 
-pub fn value(prepared: extension.Prepared) -> extension.Managed {
+fn value(prepared: extension.Prepared) -> extension.Managed {
   prepared.value
 }
 
@@ -391,26 +391,32 @@ pub fn adopt(composition: Composition) -> Result(Nil, String) {
 
 /// Publish the accepted composition before its waiters can start work.
 pub fn published(composition: Composition, session: String) -> Nil {
-  list.each(composition.managed, fn(item) {
-    case item.value.published {
-      option.None -> Nil
-      option.Some(run) -> {
-        let outcome = {
-          use owner <- result.try(
-            extension.named(composition.extensions, item.extension)
-            |> result.replace_error("missing extension owner"),
-          )
-          albedo_protect.guarded(fn() {
-            run(extension.session_storage_of(owner, composition.ledger, session))
-          })
-        }
-        case outcome {
-          Ok(_) -> Nil
-          Error(reason) -> report(item.extension, "publication", reason)
-        }
+  list.each(composition.managed, publish_managed(composition, session, _))
+}
+
+fn publish_managed(
+  composition: Composition,
+  session: String,
+  item: extension.Prepared,
+) -> Nil {
+  case item.value.published {
+    option.None -> Nil
+    option.Some(run) -> {
+      let outcome = {
+        use owner <- result.try(
+          extension.named(composition.extensions, item.extension)
+          |> result.replace_error("missing extension owner"),
+        )
+        albedo_protect.guarded(fn() {
+          run(extension.session_storage_of(owner, composition.ledger, session))
+        })
+      }
+      case outcome {
+        Ok(_) -> Nil
+        Error(reason) -> report(item.extension, "publication", reason)
       }
     }
-  })
+  }
 }
 
 /// Every contribution's observer, in registry order, each guarded: these run
@@ -652,23 +658,27 @@ pub fn client_commands(
 ) -> List(#(String, client_api.Command, command.Command(command.Context))) {
   let commands = command_entries(composition)
   composition.extensions
-  |> list.flat_map(fn(item) {
-    item.plugins
-    |> list.flat_map(fn(plugin) {
-      case plugin {
-        extension.ClientPlugin(bindings) ->
-          bindings
-          |> list.map(fn(binding) {
-            // Composition validates this owner/name relationship before publication.
-            let assert Ok(entry) =
-              list.find(commands, fn(entry) {
-                entry.0 == item.name && entry.1.name == binding.slash_name
-              })
-            #(item.name, binding, entry.1)
-          })
-        _ -> []
-      }
-    })
+  |> list.flat_map(extension_client_commands(_, commands))
+}
+
+fn extension_client_commands(
+  item: extension.Extension,
+  commands: List(#(String, command.Command(command.Context))),
+) -> List(#(String, client_api.Command, command.Command(command.Context))) {
+  item.plugins
+  |> list.flat_map(fn(plugin) {
+    case plugin {
+      extension.ClientPlugin(bindings) ->
+        list.filter_map(bindings, fn(binding) {
+          use entry <- result.map(
+            list.find(commands, fn(entry) {
+              entry.0 == item.name && entry.1.name == binding.slash_name
+            }),
+          )
+          #(item.name, binding, entry.1)
+        })
+      _ -> []
+    }
   })
 }
 
@@ -768,7 +778,5 @@ fn close_prepared(prepared: List(extension.Prepared)) -> Nil {
 
 /// What an extension's crash leaves in the daemon's log.
 fn report(name: String, stage: String, crash: String) -> Nil {
-  io.println_error(
-    "extension " <> name <> " " <> stage <> " crashed, " <> crash,
-  )
+  log.error("extension " <> name <> " " <> stage <> " crashed, " <> crash)
 }

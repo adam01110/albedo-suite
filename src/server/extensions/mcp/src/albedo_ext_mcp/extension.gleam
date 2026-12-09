@@ -17,6 +17,7 @@ import albedo_ext_mcp/sign_in
 import albedo_ext_mcp/transfer
 import albedo_ext_mcp/watcher
 import albedo_model as types
+import albedo_process
 import albedo_sdk/capability
 import albedo_sdk/editor_mcp
 import albedo_sdk/extension
@@ -426,7 +427,7 @@ fn save_catalogue(
   fingerprint: String,
   catalogue: BitArray,
 ) -> Nil {
-  let _ =
+  let _saved =
     storage.writing(scope, extension_sql.save_catalogue(
       db: _,
       server: Some(server),
@@ -715,7 +716,7 @@ fn encode_env_values(values: Dict(String, EnvValue)) -> Json {
 /// MCP overlay. Configured MCP posts Events and channel events and asks which
 /// sessions select it (`Inbox`, `Selection`), and enumerates the sessions a
 /// channel listener may reach (`Sessions`).
-pub const editor_uses = [capability.EditorOverlay]
+const editor_uses = [capability.EditorOverlay]
 
 /// The daemon's listeners, not a session's prepared tool bundle: the Events
 /// poll loop and the channel listeners share one supervisor.
@@ -777,7 +778,8 @@ fn start_listeners(
         |> supervisor.start
         |> result.map(fn(started) { started.pid })
         |> result.map_error(fn(reason) {
-          "MCP listener supervisor failed: " <> string.inspect(reason)
+          "MCP listener supervisor failed: "
+          <> albedo_process.describe_start_error(reason)
         })
       },
       fn(stop) { storage.stop_before_close(host.storage, stop) },
@@ -805,7 +807,7 @@ fn start_listeners(
 /// events to sessions and asks which sessions select it (`Inbox`,
 /// `Selection`), and posts filter frames to any session's kernel
 /// (`KernelEvents` with `Sessions`).
-pub const uses = [
+const uses = [
   capability.Inbox,
   capability.KernelEvents,
   capability.Selection,

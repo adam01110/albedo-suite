@@ -4,6 +4,7 @@
 import albedo_model as types
 import albedo_sdk/credential_store
 import albedo_sdk/settings_store
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -657,8 +658,6 @@ fn valid_endpoint(endpoint: String, extension: String) -> Bool {
 }
 
 fn trim_endpoint_slashes(endpoint: String) -> String {
-  case string.ends_with(endpoint, "/") {
-    True -> trim_endpoint_slashes(string.remove_suffix(endpoint, "/"))
-    False -> endpoint
-  }
+  use <- bool.guard(when: !string.ends_with(endpoint, "/"), return: endpoint)
+  trim_endpoint_slashes(string.remove_suffix(endpoint, "/"))
 }

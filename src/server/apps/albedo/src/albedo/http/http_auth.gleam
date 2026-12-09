@@ -13,6 +13,7 @@ import albedo/settings/composition
 import albedo/settings/core_settings
 import albedo/settings/settings
 import albedo_bytes/scalars
+import albedo_env/log
 import albedo_json
 import albedo_sdk/auth_accounts
 import albedo_sdk/extension
@@ -28,7 +29,6 @@ import gleam/erlang/process.{type Subject}
 import gleam/http.{Delete, Get, Patch, Put}
 import gleam/http/request
 import gleam/http/response
-import gleam/io
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -60,9 +60,7 @@ pub fn settings(
         case runtime.reconcile_defaults(host) {
           Ok(Nil) -> Nil
           Error(reason) ->
-            io.println_error(
-              "extension defaults were not published: " <> reason,
-            )
+            log.warning("extension defaults were not published: " <> reason)
         }
         use observed <- result.try(
           settings.observe_group(
@@ -78,177 +76,189 @@ pub fn settings(
           Some(etag) -> response |> response.set_header("etag", etag)
         })
       }
-      _ -> {
-        let allowed = case group {
-          "providers" -> ["default_profile", "profiles", "renames"]
-          "mcp" -> ["definitions", "validate_connection"]
-          "extensions" -> ["defaults"]
-          "extension_settings" -> ["values"]
-          "capabilities" -> [
-            "catalog_session_id",
-            "catalog_revision",
-            "choices",
-          ]
-          "models" -> ["raised_caps", "compact_at"]
-          _ -> [
-            "assistant_name",
-            "thinking",
-            "tools",
-            "dismissed_notices",
-            "web_allow",
-            "proxy_allow",
-          ]
-        }
-        use patch <- result.try(sdk_http_api.body(req, allowed, decode.dynamic))
-        use host <- result.try(
-          registry.host(registry) |> result.map_error(refusal.failure),
-        )
-        let logins = runtime.logins(host)
-        let providers =
-          runtime.installed(host)
-          |> list.filter(fn(item) {
-            list.any(item.plugins, fn(plugin) {
-              case plugin {
-                extension.ModelProviderPlugin(_) -> True
-                _ -> False
-              }
-            })
-          })
-          |> list.map(fn(item) { item.name })
-        let composes =
-          settings.parse_group(group)
-          |> result.map(settings.composes)
-          |> result.unwrap(False)
-        use before <- result.try(case composes {
-          True ->
-            composition.composition_revision(config.home)
-            |> result.map(Some)
-            |> result.map_error(refusal.unavailable)
-          False -> Ok(None)
-        })
-        let patch_group = fn(commit_defaults) {
-          settings.patch_group(
-            config.home,
-            group,
-            request.get_header(req, "if-match") |> result.unwrap(""),
-            albedo_json.encode(patch),
-            providers,
-            logins,
-            fn(patch) { resolve_global_capabilities(config.home, host, patch) },
-            fn(current, changes) {
-              selection.change_defaults(
-                runtime.installed(host),
-                runtime.base_defaults(host),
-                current,
-                changes,
-              )
-              |> result.map_error(fn(error) {
-                case error {
-                  selection.ConflictingStrategies -> #(
-                    400,
-                    "selection_conflict",
-                    "choose one compaction strategy in each patch",
-                  )
-                  selection.InvalidSelection(detail) -> #(
-                    400,
-                    "selection_invalid",
-                    detail,
-                  )
-                }
-              })
-            },
-            commit_defaults,
-            core_settings.all(runtime.installed(host)),
-            extension.mcp_servers(runtime.installed(host)),
-            runtime.key_environment(host),
-          )
-        }
-        use changed <- result.try({
-          case group {
-            // Even an unchanged patch republishes the saved selection.
-            "extensions" ->
-              patch_group(fn(choices, save) {
-                let installed = runtime.installed(host)
-                let built_in = runtime.base_defaults(host)
-                selection.save_then_publish(
-                  runtime.ledger(host),
-                  config.home,
-                  fn() { selection.defaults_with(installed, built_in, choices) },
-                  save,
-                )
-                |> result.map_error(fn(stopped) {
-                  case stopped {
-                    selection.Unpublished(_) -> #(
-                      503,
-                      "settings_unavailable",
-                      "extension selection saved. Delivery settings are pending.",
-                    )
-                    selection.Unsaved(refusal) -> refusal
-                  }
-                })
-              })
-            _ -> patch_group(fn(_, publish) { publish() })
-          }
-          |> result.map_error(http_api.native_failure)
-        })
-        use fields <- result.try(sdk_http_api.fields(changed))
-        let warnings = case group {
-          "providers" -> follow_renames(registry, host, patch)
-          _ -> []
-        }
-        use revision <- result.try(
-          composition.composition_revision(config.home)
-          |> result.map_error(refusal.unavailable),
-        )
-        use enabled <- result.try(
-          runtime.global(host) |> result.map_error(refusal.unavailable),
-        )
-        let service_names =
-          list.filter_map(enabled, fn(item) {
-            case extension.service(enabled, item.name) {
-              Ok(_) -> Ok(item.name)
-              Error(_) -> Error(Nil)
-            }
-          })
-        let service_revision =
-          etag.strong(json.array(service_names, json.string) |> json.to_string)
-        let application =
-          json.object([
-            #("desired_revision", json.string(revision)),
-            #("active_service_revision", json.string(service_revision)),
-            // Which sessions are behind is asked separately, through
-            // GET /sessions?needs_reload=true: it observes every loaded one.
-            #(
-              "composition_changed",
-              json.bool(composes && before != Some(revision)),
-            ),
-            #(
-              "validation",
-              list.key_find(fields, "validation")
-                |> result.unwrap(json.string("not_applicable")),
-            ),
-            #("warnings", json.array(warnings, fn(value) { value })),
-          ])
-        let fields = list.filter(fields, fn(field) { field.0 != "validation" })
-        case
-          group,
-          decode.run(
-            patch,
-            decode.field("assistant_name", decode.string, decode.success),
-          )
-        {
-          "ui", Ok(_) -> registry.chat_name_changed(registry)
-          _, _ -> Nil
-        }
-        bus.invalidate(["/settings", "/sessions"], [], True)
-        Ok(sdk_http_api.reply(
-          200,
-          json.object([#("application", application), ..fields]),
-        ))
-      }
+      _ -> patch_settings_group(config, registry, group, req)
     }
   }
   http_api.answer(outcome)
+}
+
+fn patch_settings_group(
+  config: Config,
+  registry: Subject(Message),
+  group: String,
+  req: request.Request(BitArray),
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  let allowed = case group {
+    "providers" -> ["default_profile", "profiles", "renames"]
+    "mcp" -> ["definitions", "validate_connection"]
+    "extensions" -> ["defaults"]
+    "extension_settings" -> ["values"]
+    "capabilities" -> ["catalog_session_id", "catalog_revision", "choices"]
+    "models" -> ["raised_caps", "compact_at"]
+    _ -> [
+      "assistant_name",
+      "thinking",
+      "tools",
+      "dismissed_notices",
+      "web_allow",
+      "proxy_allow",
+    ]
+  }
+  use patch <- result.try(sdk_http_api.body(req, allowed, decode.dynamic))
+  use host <- result.try(
+    registry.host(registry) |> result.map_error(refusal.failure),
+  )
+  let logins = runtime.logins(host)
+  let providers =
+    runtime.installed(host)
+    |> list.filter(fn(item) {
+      list.any(item.plugins, fn(plugin) {
+        case plugin {
+          extension.ModelProviderPlugin(_) -> True
+          _ -> False
+        }
+      })
+    })
+    |> list.map(fn(item) { item.name })
+  let composes =
+    settings.parse_group(group)
+    |> result.map(settings.composes)
+    |> result.unwrap(False)
+  use before <- result.try(case composes {
+    True ->
+      composition.composition_revision(config.home)
+      |> result.map(Some)
+      |> result.map_error(refusal.unavailable)
+    False -> Ok(None)
+  })
+  use changed <- result.try(
+    apply_settings_patch(config, host, group, req, patch, providers, logins)
+    |> result.map_error(http_api.native_failure),
+  )
+  use fields <- result.try(sdk_http_api.fields(changed))
+  let warnings = case group {
+    "providers" -> follow_renames(registry, host, patch)
+    _ -> []
+  }
+  use revision <- result.try(
+    composition.composition_revision(config.home)
+    |> result.map_error(refusal.unavailable),
+  )
+  use enabled <- result.try(
+    runtime.global(host) |> result.map_error(refusal.unavailable),
+  )
+  let service_names =
+    list.filter_map(enabled, fn(item) {
+      case extension.service(enabled, item.name) {
+        Ok(_) -> Ok(item.name)
+        Error(_) -> Error(Nil)
+      }
+    })
+  let service_revision =
+    etag.strong(json.array(service_names, json.string) |> json.to_string)
+  let application =
+    json.object([
+      #("desired_revision", json.string(revision)),
+      #("active_service_revision", json.string(service_revision)),
+      // Which sessions are behind is asked separately, through
+      // GET /sessions?needs_reload=true: it observes every loaded one.
+      #("composition_changed", json.bool(composes && before != Some(revision))),
+      #(
+        "validation",
+        list.key_find(fields, "validation")
+          |> result.unwrap(json.string("not_applicable")),
+      ),
+      #("warnings", json.array(warnings, fn(value) { value })),
+    ])
+  let fields = list.filter(fields, fn(field) { field.0 != "validation" })
+  case
+    group,
+    decode.run(
+      patch,
+      decode.field("assistant_name", decode.string, decode.success),
+    )
+  {
+    "ui", Ok(_) -> registry.chat_name_changed(registry)
+    _, _ -> Nil
+  }
+  bus.invalidate(["/settings", "/sessions"], [], True)
+  Ok(sdk_http_api.reply(
+    200,
+    json.object([#("application", application), ..fields]),
+  ))
+}
+
+fn apply_settings_patch(
+  config: Config,
+  host: runtime.Runtime,
+  group: String,
+  req: request.Request(BitArray),
+  patch: Dynamic,
+  providers: List(String),
+  logins: List(oauth.Login),
+) -> Result(String, #(Int, String, String)) {
+  let patch_group = fn(commit_defaults) {
+    settings.patch_group(
+      config.home,
+      group,
+      request.get_header(req, "if-match") |> result.unwrap(""),
+      albedo_json.encode(patch),
+      providers,
+      logins,
+      fn(patch) { resolve_global_capabilities(config.home, host, patch) },
+      fn(current, changes) {
+        selection.change_defaults(
+          runtime.installed(host),
+          runtime.base_defaults(host),
+          current,
+          changes,
+        )
+        |> result.map_error(fn(error) {
+          case error {
+            selection.ConflictingStrategies -> #(
+              400,
+              "selection_conflict",
+              "choose one compaction strategy in each patch",
+            )
+            selection.InvalidSelection(detail) -> #(
+              400,
+              "selection_invalid",
+              detail,
+            )
+          }
+        })
+      },
+      commit_defaults,
+      core_settings.all(runtime.installed(host)),
+      extension.mcp_servers(runtime.installed(host)),
+      runtime.key_environment(host),
+    )
+  }
+  case group {
+    // Even an unchanged patch republishes the saved selection.
+    "extensions" ->
+      patch_group(fn(choices, save) {
+        let installed = runtime.installed(host)
+        let built_in = runtime.base_defaults(host)
+        selection.save_then_publish(
+          runtime.ledger(host),
+          config.home,
+          fn() { selection.defaults_with(installed, built_in, choices) },
+          save,
+        )
+        |> result.map_error(fn(stopped) {
+          case stopped {
+            selection.Unpublished(_) -> #(
+              503,
+              "settings_unavailable",
+              "extension selection saved. Delivery settings are pending.",
+            )
+            selection.Unsaved(refusal) -> refusal
+          }
+        })
+      })
+    _ -> patch_group(fn(_, publish) { publish() })
+  }
 }
 
 /// Sessions on a renamed profile take its new name, once the settings that
@@ -446,12 +456,12 @@ pub fn login(
             #("values", json.object([])),
           ])
           |> json.to_string
-        use #(login, keep) <- result.try(
-          case list.find(logins, fn(login) { login.provider == provider }) {
-            Ok(login) -> Ok(#(Some(login), None))
-            Error(Nil) -> resolved_login(config, registry, provider)
-          },
-        )
+        use #(login, keep) <- result.try(resolve_login_provider(
+          config,
+          registry,
+          logins,
+          provider,
+        ))
         use host <- result.try(
           registry.host(registry) |> result.map_error(refusal.failure),
         )
@@ -540,6 +550,18 @@ pub fn login(
   http_api.answer(outcome)
 }
 
+fn resolve_login_provider(
+  config: Config,
+  registry: Subject(Message),
+  logins: List(oauth.Login),
+  provider: String,
+) -> Result(#(Option(oauth.Login), Option(oauth.Keep)), sdk_http_api.Failure) {
+  case list.find(logins, fn(login) { login.provider == provider }) {
+    Ok(login) -> Ok(#(Some(login), None))
+    Error(Nil) -> resolved_login(config, registry, provider)
+  }
+}
+
 /// A sign-in an extension names at request time, such as an MCP server's,
 /// and how it keeps the credential. One it names but cannot start yet is
 /// refused with its reason.
@@ -555,7 +577,7 @@ fn resolved_login(
     None -> Ok(#(None, None))
     Some(Ok(#(login, keep))) -> Ok(#(Some(login), Some(keep)))
     Some(Error(reason)) ->
-      Error(sdk_http_api.Failure(409, "sign_in_unavailable", reason))
+      Error(refusal.failure(refusal.SignInUnavailable(reason)))
   }
 }
 

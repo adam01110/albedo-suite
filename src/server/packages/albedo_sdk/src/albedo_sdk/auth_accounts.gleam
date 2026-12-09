@@ -654,55 +654,7 @@ fn saved_projection(
     |> list.flat_map(fn(store) {
       credential_store.values(updated, store)
       |> list.filter_map(fn(credential) {
-        case field(credential, "type") == dyn("key") {
-          True -> Error(Nil)
-          False ->
-            case
-              dict.get(credential, "_albedo_account_id"),
-              dict.get(credential, "_albedo_account_meta")
-            {
-              Ok(id), Ok(meta) -> {
-                use meta <- result.try(credential_store.object(meta))
-                use meta_label <- result.map(dict.get(meta, "label"))
-                let label =
-                  dict.get(credential, "label") |> result.unwrap(meta_label)
-                let #(email, plan, refused) = case
-                  list.find(logins, fn(login) { login.store == store })
-                {
-                  Ok(login) -> {
-                    let described = login.account(dyn(credential))
-                    #(described.email, described.plan, described.needs_sign_in)
-                  }
-                  Error(_) -> #(None, None, False)
-                }
-                meta
-                |> dict.insert("id", id)
-                |> dict.insert("label", label)
-                |> dict.insert("source", dyn("saved"))
-                |> dict.insert("endpoint", credential_store.null())
-                |> dict.insert("limited_until", limited_until(credential))
-                |> dict.insert("email", reported(email, 320))
-                |> dict.insert("plan", reported(plan, 64))
-                |> dict.insert(
-                  "needs_sign_in",
-                  dyn(refused || credential_store.needs_sign_in(credential)),
-                )
-                |> dict.insert(
-                  "enabled",
-                  dyn(!account_pools.disabled(dyn(credential))),
-                )
-                |> dict.insert(
-                  "selected_by_profiles",
-                  dyn(selected_profiles(entries, id)),
-                )
-                |> dict.insert(
-                  "rotated_by_profiles",
-                  dyn(rotated_profiles(entries, id)),
-                )
-              }
-              _, _ -> Error(Nil)
-            }
-        }
+        project_oauth_account(store, credential, logins, entries)
       })
     })
   let key_accounts =
@@ -1093,38 +1045,83 @@ pub fn joined(
     _, _ -> {
       let updated =
         list.map(entries, fn(entry) {
-          let #(name, profile) = entry
-          let joins = list.contains(own, entry)
-          let pinned = field(profile, "accountId") != null
-          let listed =
-            decode.run(
-              field(profile, "accountIds"),
-              decode.list(decode.dynamic),
-            )
-          let next = case joins, pinned, listed {
-            False, _, _ | _, True, _ -> profile
-            True, False, Ok([_, ..] as ids) ->
-              case list.contains(ids, dyn(id)) {
-                True -> profile
-                False ->
-                  dict.insert(
-                    profile,
-                    "accountIds",
-                    dyn(list.append(ids, [dyn(id)])),
-                  )
-              }
-            True, False, _ ->
-              case dict.has_key(keys, name) || has_inline_key(profile) {
-                True -> profile
-                False -> dict.insert(profile, "accountIds", dyn(signed_in_ids))
-              }
-          }
-          #(name, dyn(next))
+          join_existing_profile(entry, own, keys, id, signed_in_ids, null)
         })
       dict.insert(config, "providers", object(updated))
     }
   }
   Ok(dyn(next))
+}
+
+fn project_oauth_account(
+  store: String,
+  credential: Object,
+  logins: List(Login),
+  entries: List(#(String, Object)),
+) -> Result(Object, Nil) {
+  use <- bool.guard(
+    when: field(credential, "type") == dyn("key"),
+    return: Error(Nil),
+  )
+  use id <- result.try(dict.get(credential, "_albedo_account_id"))
+  use meta_raw <- result.try(dict.get(credential, "_albedo_account_meta"))
+  use meta <- result.try(credential_store.object(meta_raw))
+  use meta_label <- result.map(dict.get(meta, "label"))
+  let label = dict.get(credential, "label") |> result.unwrap(meta_label)
+  let #(email, plan, refused) = case
+    list.find(logins, fn(login) { login.store == store })
+  {
+    Ok(login) -> {
+      let described = login.account(dyn(credential))
+      #(described.email, described.plan, described.needs_sign_in)
+    }
+    Error(_) -> #(None, None, False)
+  }
+  meta
+  |> dict.insert("id", id)
+  |> dict.insert("label", label)
+  |> dict.insert("source", dyn("saved"))
+  |> dict.insert("endpoint", credential_store.null())
+  |> dict.insert("limited_until", limited_until(credential))
+  |> dict.insert("email", reported(email, 320))
+  |> dict.insert("plan", reported(plan, 64))
+  |> dict.insert(
+    "needs_sign_in",
+    dyn(refused || credential_store.needs_sign_in(credential)),
+  )
+  |> dict.insert("enabled", dyn(!account_pools.disabled(dyn(credential))))
+  |> dict.insert("selected_by_profiles", dyn(selected_profiles(entries, id)))
+  |> dict.insert("rotated_by_profiles", dyn(rotated_profiles(entries, id)))
+}
+
+fn join_existing_profile(
+  entry: #(String, Object),
+  own: List(#(String, Object)),
+  keys: Object,
+  id: String,
+  signed_in_ids: List(String),
+  null: Dynamic,
+) -> #(String, Dynamic) {
+  let #(name, profile) = entry
+  let joins = list.contains(own, entry)
+  let pinned = field(profile, "accountId") != null
+  let listed =
+    decode.run(field(profile, "accountIds"), decode.list(decode.dynamic))
+  let next = case joins, pinned, listed {
+    False, _, _ | _, True, _ -> profile
+    True, False, Ok([_, ..] as ids) ->
+      case list.contains(ids, dyn(id)) {
+        True -> profile
+        False ->
+          dict.insert(profile, "accountIds", dyn(list.append(ids, [dyn(id)])))
+      }
+    True, False, _ ->
+      case dict.has_key(keys, name) || has_inline_key(profile) {
+        True -> profile
+        False -> dict.insert(profile, "accountIds", dyn(signed_in_ids))
+      }
+  }
+  #(name, dyn(next))
 }
 
 fn has_inline_key(profile: Object) -> Bool {
@@ -1186,10 +1183,8 @@ fn ensure(
   failure: Failure,
   next: fn() -> Result(a, Failure),
 ) -> Result(a, Failure) {
-  case condition {
-    True -> next()
-    False -> Error(failure)
-  }
+  use <- bool.guard(when: !condition, return: Error(failure))
+  next()
 }
 
 fn commit_creds(home: String, creds: Object, accounts: Object) -> Nil {

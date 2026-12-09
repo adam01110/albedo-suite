@@ -7,9 +7,10 @@ import albedo_model/size
 
 import albedo/commands/shell_commands
 import albedo/composition/selection
-import albedo/http/http_history
+import albedo/history/projection as history_projection
 import albedo/kernel as python
 import albedo/observation/tool_progress as progress
+import albedo/refusal
 import albedo/session/session_activity
 import albedo/session/side_question
 import albedo/storage/mail
@@ -56,7 +57,7 @@ pub type Event {
   )
   /// `replaces` names the live segments whose streamed text this durable
   /// entry represents, as an exact ordered prefix.
-  Message(entry: http_history.Entry, replaces: List(String))
+  Message(entry: history_projection.Entry, replaces: List(String))
   SideQuestion(side_question.Exchange)
   ShellCommand(shell_commands.Command)
   ToolProgress(Option(progress.Snapshot))
@@ -224,7 +225,7 @@ pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
     Message(entry, replaces) -> #(
       "message",
       json.object([
-        #("entry", http_history.encode(session, entry, 65_536)),
+        #("entry", history_projection.encode(session, entry, 65_536)),
         #("replaces_live_ids", json.array(replaces, json.string)),
       ]),
     )
@@ -536,7 +537,7 @@ pub fn glances(values: List(selection.Glance)) -> json.Json {
   json.array(values, glance)
 }
 
-pub fn glance(value: selection.Glance) -> json.Json {
+fn glance(value: selection.Glance) -> json.Json {
   json.object([
     #("extension", json.string(value.extension)),
     #("title", json.string(value.value.title)),
@@ -697,11 +698,13 @@ pub fn input(value: operations.InputOutcome) -> json.Json {
   let admitted = receipt.status == operations.Accepted
   let problem =
     json.nullable(receipt.rejection, fn(rejection) {
-      sdk_http_api.problem(sdk_http_api.Failure(
-        rejection.status,
-        rejection.code,
-        rejection.detail,
-      ))
+      sdk_http_api.problem(
+        refusal.failure(refusal.RetainedRejection(
+          rejection.status,
+          rejection.code,
+          rejection.detail,
+        )),
+      )
     })
   json.object([
     #("id", json.string(receipt.operation.id)),
@@ -751,7 +754,7 @@ pub fn input(value: operations.InputOutcome) -> json.Json {
 /// The amount that a client shows for the spend of a session, and the statement
 /// that the amount belongs to. The daemon derives both, so the usage of the
 /// session and the request log give the same answer, and no client selects one.
-pub fn cost(spent: Option(types.Cost)) -> json.Json {
+fn cost(spent: Option(types.Cost)) -> json.Json {
   case option.then(spent, cost.amount) {
     Some(#(basis, usd)) ->
       json.object([
@@ -902,7 +905,7 @@ pub fn observe(
       let text =
         list.filter_map(entry.parts, fn(part) {
           case part {
-            http_history.Text(_, value) -> Ok(value)
+            history_projection.Text(_, value) -> Ok(value)
             _ -> Error(Nil)
           }
         })

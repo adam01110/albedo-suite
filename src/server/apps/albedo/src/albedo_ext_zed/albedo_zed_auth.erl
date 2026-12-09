@@ -282,7 +282,11 @@ selected(Home, Profile, Values) ->
             P = maps:get(Profile, Profiles, #{}),
             case {maps:get(<<"accountId">>, P, null), maps:get(<<"accountIds">>, P, null)} of
                 {null, null} -> case Values of [C] -> {ok, [C]}; _ -> {ok, []} end;
-                _ -> ?STORE:bound_values(Home, Profile, Values)
+                _ ->
+                    case ?STORE:binding(Home, Profile, Values) of
+                        {ok, {Bound, _Rotation}} -> {ok, Bound};
+                        {error, _} = Error -> Error
+                    end
             end;
         _ -> {error, <<"Zed profile is unavailable">>}
     end.

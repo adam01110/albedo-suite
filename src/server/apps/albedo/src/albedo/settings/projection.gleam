@@ -172,14 +172,25 @@ pub fn groups(
   documents: Dict(String, Dynamic),
   declarations: List(declared.Declared),
 ) -> Result(Dynamic, Error) {
-  let assert Ok(config) = dict.get(documents, "config.json")
-  let assert Ok(creds) = dict.get(documents, "creds.json")
-  let assert Ok(extensions) = dict.get(documents, "extensions.json")
-  let assert Ok(picker) = dict.get(documents, "picker.json")
+  use config <- result.try(
+    dict.get(documents, "config.json") |> result.replace_error(InvalidSection),
+  )
+  use creds <- result.try(
+    dict.get(documents, "creds.json") |> result.replace_error(InvalidSection),
+  )
+  use extensions <- result.try(
+    dict.get(documents, "extensions.json")
+    |> result.replace_error(InvalidSection),
+  )
+  use picker <- result.try(
+    dict.get(documents, "picker.json") |> result.replace_error(InvalidSection),
+  )
   use named <- result.try(
     configuration.named_config(config) |> result.replace_error(InvalidSection),
   )
-  let assert Ok(saved_profiles) = dict.get(named, "providers")
+  use saved_profiles <- result.try(
+    dict.get(named, "providers") |> result.replace_error(InvalidSection),
+  )
   use saved_profiles <- result.try(fields(saved_profiles))
   use profiles <- result.try(
     list.try_map(dict.to_list(saved_profiles), fn(entry) {
@@ -329,9 +340,17 @@ fn profile_value(profile: Profile) -> Dynamic {
 pub fn composition_groups(
   documents: Dict(String, Dynamic),
 ) -> Result(Dict(String, Dynamic), Error) {
-  let assert Ok(extensions) = dict.get(documents, "extensions.json")
-  let assert Ok(capabilities) = dict.get(documents, "capabilities.json")
-  let assert Ok(creds) = dict.get(documents, "creds.json")
+  use extensions <- result.try(
+    dict.get(documents, "extensions.json")
+    |> result.replace_error(InvalidSection),
+  )
+  use capabilities <- result.try(
+    dict.get(documents, "capabilities.json")
+    |> result.replace_error(InvalidSection),
+  )
+  use creds <- result.try(
+    dict.get(documents, "creds.json") |> result.replace_error(InvalidSection),
+  )
   use mcp <- result.try(section(extensions, "mcp"))
   use definitions <- result.try(section_fields(mcp, "servers"))
   use views <- result.try(

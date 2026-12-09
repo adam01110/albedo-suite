@@ -12,6 +12,7 @@
 //// is `503 settings_unavailable`.
 
 import albedo/settings/projection
+import albedo_bytes/term
 import albedo_json
 import albedo_model as types
 import albedo_protect
@@ -248,20 +249,7 @@ pub fn patch_group(
     Ok(Probe(patch, checked)) -> {
       // Candidate clients are closed by the check before publication.
       // Starting them must not hold the lock unrelated readers wait on.
-      use _ <- result.try(
-        list.try_each(checked, fn(server) {
-          use servers <- result.try(mcp_servers(mcp))
-          case
-            albedo_protect.attempt(fn() {
-              servers.check(server.0, server.1, dynamic_of(server.2))
-            })
-          {
-            Ok(Ok(Nil)) -> Ok(Nil)
-            Ok(Error(_)) -> Error(unpublished())
-            Error(_) -> Error(invalid())
-          }
-        }),
-      )
+      use _ <- result.try(list.try_each(checked, probe_mcp_server(mcp, _)))
       use <- locked(home)
       use #(documents, revisions) <- result.try(matched(inputs, etag))
       use #(next, validation) <- result.try(candidate(inputs, patch, documents))
@@ -276,6 +264,22 @@ pub fn patch_group(
       )
       publish(inputs, documents, next, validation, revisions)
     }
+  }
+}
+
+fn probe_mcp_server(
+  mcp: Option(extension.McpServers),
+  server: Checked,
+) -> Result(Nil, Refusal) {
+  use servers <- result.try(mcp_servers(mcp))
+  case
+    albedo_protect.attempt(fn() {
+      servers.check(server.0, server.1, dynamic_of(server.2))
+    })
+  {
+    Ok(Ok(Nil)) -> Ok(Nil)
+    Ok(Error(_)) -> Error(unpublished())
+    Error(_) -> Error(invalid())
   }
 }
 
@@ -378,18 +382,7 @@ fn publish(
         |> result.replace_error(invalid()),
       )
       let updated = dict.insert(revisions, group, dynamic.int(counter + 1))
-      let commit = fn() {
-        settings_store.commit(
-          inputs.home,
-          dict.insert(changed, revisions_file, dynamic_of(updated)),
-        )
-        |> result.map_error(fn(error) {
-          case error {
-            settings_store.Unavailable(_) -> unpublished()
-            settings_store.Refused -> invalid()
-          }
-        })
-      }
+      let commit = fn() { commit_changed(inputs.home, changed, updated) }
       use _ <- result.try(with_defaults(inputs, value, commit))
       Ok(updated)
     }
@@ -406,6 +399,23 @@ fn publish(
       ),
     ),
   )
+}
+
+fn commit_changed(
+  home: String,
+  changed: Object,
+  updated: Object,
+) -> Result(Nil, Refusal) {
+  settings_store.commit(
+    home,
+    dict.insert(changed, revisions_file, dynamic_of(updated)),
+  )
+  |> result.map_error(fn(error) {
+    case error {
+      settings_store.Unavailable(_) -> unpublished()
+      settings_store.Refused -> invalid()
+    }
+  })
 }
 
 // ---- candidates -------------------------------------------------------------
@@ -547,12 +557,10 @@ fn profile_change(
   use old <- result.try(object_or_invalid(get_or(profiles, name, empty())))
   let public = translate(dict.delete(change, "api_key"), provider_fields())
   let complete = dict.merge(old, public)
-  let endpoint = case get_or(complete, "baseUrl", dynamic.string("")) {
-    endpoint ->
-      case is_null(endpoint) {
-        True -> dynamic.string("")
-        False -> endpoint
-      }
+  let endpoint = get_or(complete, "baseUrl", dynamic.string(""))
+  let endpoint = case is_null(endpoint) {
+    True -> dynamic.string("")
+    False -> endpoint
   }
   let standard =
     complete
@@ -654,8 +662,9 @@ fn rename_profiles(
   |> list.try_fold(#(profiles, keys, default), fn(acc, rename) {
     let #(profiles, keys, default) = acc
     let #(from, to) = rename
-    use _ <- result.try(
-      ensure(dict.has_key(profiles, from), #(
+    use profile <- result.try(
+      dict.get(profiles, from)
+      |> result.replace_error(#(
         409,
         "unknown_profile",
         "no profile is named " <> from,
@@ -669,7 +678,6 @@ fn rename_profiles(
         "a profile is already named " <> to,
       )),
     )
-    let assert Ok(profile) = dict.get(profiles, from)
     use _ <- result.try(normalized(to, profile))
     let keys = case dict.get(keys, from) {
       Ok(key) -> dict.delete(keys, from) |> dict.insert(to, key)
@@ -774,54 +782,73 @@ fn profile_key(
             dict.insert(keys, name, key_document(dynamic.string(key))),
             accounts,
           ))
-        True -> {
-          let values = credential_store.values(accounts, extension)
-          let existing =
-            list.filter(values, fn(value) {
-              get_or(value, "type", null()) == dynamic.string("key")
-              && get_or(value, "apiKey", null()) == dynamic.string(key)
-              && get_or(value, "endpoint", null()) == dynamic.string(endpoint)
-            })
-          use #(id, accounts) <- result.try(case existing {
-            [found, ..] ->
-              dict.get(found, "_albedo_account_id")
-              |> result.map(fn(id) { #(id, accounts) })
-              |> result.replace_error(invalid())
-            [] -> {
-              let id =
-                crypto.strong_random_bytes(16)
-                |> bit_array.base16_encode
-                |> string.lowercase
-                |> dynamic.string
-              let credential =
-                dict.from_list([
-                  #("type", dynamic.string("key")),
-                  #("apiKey", dynamic.string(key)),
-                  #("endpoint", dynamic.string(endpoint)),
-                  #("label", dynamic.string(rotation.key_label(key))),
-                  #("_albedo_account_id", id),
-                ])
-              Ok(#(
-                id,
-                credential_store.put_values(
-                  accounts,
-                  extension,
-                  list.append(values, [credential]),
-                ),
-              ))
-            }
-          })
-          Ok(#(
-            profile
-              |> dict.insert("accountId", id)
-              |> dict.delete("accountIds"),
-            dict.delete(keys, name),
+        True ->
+          upsert_key_account(
+            profile,
+            name,
+            key,
+            extension,
+            endpoint,
+            keys,
             accounts,
-          ))
-        }
+          )
       }
     }
   }
+}
+
+fn upsert_key_account(
+  profile: Object,
+  name: String,
+  key: String,
+  extension: String,
+  endpoint: String,
+  keys: Object,
+  accounts: Object,
+) -> Result(#(Object, Object, Object), Refusal) {
+  let values = credential_store.values(accounts, extension)
+  let existing =
+    list.filter(values, fn(value) {
+      get_or(value, "type", null()) == dynamic.string("key")
+      && get_or(value, "apiKey", null()) == dynamic.string(key)
+      && get_or(value, "endpoint", null()) == dynamic.string(endpoint)
+    })
+  use #(id, accounts) <- result.try(case existing {
+    [found, ..] ->
+      dict.get(found, "_albedo_account_id")
+      |> result.map(fn(id) { #(id, accounts) })
+      |> result.replace_error(invalid())
+    [] -> {
+      let id =
+        crypto.strong_random_bytes(16)
+        |> bit_array.base16_encode
+        |> string.lowercase
+        |> dynamic.string
+      let credential =
+        dict.from_list([
+          #("type", dynamic.string("key")),
+          #("apiKey", dynamic.string(key)),
+          #("endpoint", dynamic.string(endpoint)),
+          #("label", dynamic.string(rotation.key_label(key))),
+          #("_albedo_account_id", id),
+        ])
+      Ok(#(
+        id,
+        credential_store.put_values(
+          accounts,
+          extension,
+          list.append(values, [credential]),
+        ),
+      ))
+    }
+  })
+  Ok(#(
+    profile
+      |> dict.insert("accountId", id)
+      |> dict.delete("accountIds"),
+    dict.delete(keys, name),
+    accounts,
+  ))
 }
 
 /// Every profile's credential choice names an account its provider holds,
@@ -900,24 +927,7 @@ fn validate_provider_accounts(
       True -> Ok(Nil)
       False -> ensure(known(pin), unknown)
     })
-    use _ <- result.try(case rotation == null() {
-      True -> Ok(Nil)
-      False ->
-        case decode.run(rotation, decode.list(decode.dynamic)) {
-          Ok([_, ..]) -> {
-            use _ <- result.try(strings(rotation, 50, 512))
-            let assert Ok(ids) =
-              decode.run(rotation, decode.list(decode.dynamic))
-            list.try_each(ids, fn(id) { ensure(known(id), unknown) })
-          }
-          _ ->
-            Error(#(
-              400,
-              "invalid_request",
-              "account_ids must be null or a list with at least one account ID.",
-            ))
-        }
-    })
+    use _ <- result.try(validate_rotation_accounts(rotation, known, unknown))
     ensure(
       { pin == null() && rotation == null() } || !dict.has_key(keys, name),
       #(
@@ -927,6 +937,26 @@ fn validate_provider_accounts(
       ),
     )
   })
+}
+
+fn validate_rotation_accounts(
+  rotation: Dynamic,
+  known: fn(Dynamic) -> Bool,
+  unknown: Refusal,
+) -> Result(Nil, Refusal) {
+  use <- bool.guard(when: rotation == null(), return: Ok(Nil))
+  case decode.run(rotation, decode.list(decode.dynamic)) {
+    Ok([_, ..] as ids) -> {
+      use _ <- result.try(strings(rotation, 50, 512))
+      list.try_each(ids, fn(id) { ensure(known(id), unknown) })
+    }
+    _ ->
+      Error(#(
+        400,
+        "invalid_request",
+        "account_ids must be null or a list with at least one account ID.",
+      ))
+  }
 }
 
 fn extensions_candidate(
@@ -1029,20 +1059,7 @@ fn ui_candidate(
     dict.to_list(patch)
     |> list.try_each(fn(field) {
       case field.0 {
-        "assistant_name" -> {
-          use name <- result.try(text(field.1, 0, 320))
-          let points = string.to_utf_codepoints(name)
-          case
-            list.length(points) <= 80
-            && list.all(points, fn(cp) {
-              let n = string.utf_codepoint_to_int(cp)
-              n >= 32 && { n < 127 || n > 159 }
-            })
-          {
-            True -> Ok(Nil)
-            False -> Error(invalid())
-          }
-        }
+        "assistant_name" -> validate_assistant_name(field.1)
         "dismissed_notices" ->
           strings(field.1, 1000, 512) |> result.replace(Nil)
         "web_allow" | "proxy_allow" ->
@@ -1078,21 +1095,7 @@ fn capabilities_candidate(
   use global <- result.try(
     dict.fold(resolved, Ok(global), fn(acc, kind, changes) {
       use global <- result.try(acc)
-      case dict.is_empty(changes) {
-        True -> Ok(global)
-        False -> {
-          let changes =
-            dict.map_values(changes, fn(_, choice) {
-              case choice {
-                Some(enabled) -> dynamic.bool(enabled)
-                None -> null()
-              }
-            })
-          use prior <- result.try(section(global, kind))
-          use choices <- result.try(boolean_choices(prior, changes))
-          Ok(dict.insert(global, kind, dynamic_of(choices)))
-        }
-      }
+      merge_capability_changes(global, kind, changes)
     }),
   )
   let updated = dict.insert(saved, "global", dynamic_of(global))
@@ -1139,37 +1142,7 @@ fn mcp_candidate(
   use #(definitions, secrets) <- result.try(
     dict.fold(changes, Ok(#(definitions, secrets)), fn(acc, name, change) {
       use #(definitions, secrets) <- result.try(acc)
-      case change == null() {
-        True ->
-          Ok(#(dict.delete(definitions, name), dict.delete(secrets, name)))
-        False -> {
-          use servers <- result.try(mcp_servers(inputs.mcp))
-          use #(definition, secret) <- result.try(mcp_server(
-            change,
-            get_or(definitions, name, empty()),
-            get_or(secrets, name, empty()),
-            servers.signed_out,
-          ))
-          use _ <- result.try(
-            case
-              albedo_protect.attempt(fn() {
-                servers.validate(
-                  name,
-                  dynamic_of(definition),
-                  dynamic_of(secret),
-                )
-              })
-            {
-              Ok(Ok(Nil)) -> Ok(Nil)
-              _ -> Error(invalid())
-            },
-          )
-          Ok(#(
-            dict.insert(definitions, name, dynamic_of(definition)),
-            dict.insert(secrets, name, dynamic_of(secret)),
-          ))
-        }
-      }
+      apply_mcp_change(inputs, definitions, secrets, name, change)
     }),
   )
   let extensions =
@@ -1606,10 +1579,8 @@ fn unpublished() -> Refusal {
 }
 
 fn ensure(condition: Bool, refusal: Refusal) -> Result(Nil, Refusal) {
-  case condition {
-    True -> Ok(Nil)
-    False -> Error(refusal)
-  }
+  use <- bool.guard(when: condition, return: Ok(Nil))
+  Error(refusal)
 }
 
 /// The object under `key`, empty when absent. A value there that is not an
@@ -1643,10 +1614,8 @@ fn text(value: Dynamic, min: Int, max: Int) -> Result(String, Refusal) {
 }
 
 fn nullable_text(value: Dynamic, max: Int) -> Result(Nil, Refusal) {
-  case value == null() {
-    True -> Ok(Nil)
-    False -> text(value, 1, max) |> result.replace(Nil)
-  }
+  use <- bool.guard(when: value == null(), return: Ok(Nil))
+  text(value, 1, max) |> result.replace(Nil)
 }
 
 fn counter(value: Dynamic, min: Int, max: Int) -> Result(Nil, Refusal) {
@@ -1691,10 +1660,8 @@ fn key_document(key: Dynamic) -> Dynamic {
 
 /// An empty string as null, as the saved default profile reads.
 fn nonempty(value: Dynamic) -> Dynamic {
-  case value == dynamic.string("") {
-    True -> null()
-    False -> value
-  }
+  use <- bool.guard(when: value == dynamic.string(""), return: null())
+  value
 }
 
 /// An object's entries in name order.
@@ -1710,10 +1677,74 @@ type Value {
 }
 
 fn classify(value: Dynamic) -> Value {
-  case is_null(value) {
-    True -> Null
-    False -> Present(value)
+  use <- bool.guard(when: is_null(value), return: Null)
+  Present(value)
+}
+
+fn validate_assistant_name(value: Dynamic) -> Result(Nil, Refusal) {
+  use name <- result.try(text(value, 0, 320))
+  let points = string.to_utf_codepoints(name)
+  case
+    list.length(points) <= 80
+    && list.all(points, fn(cp) {
+      let code = string.utf_codepoint_to_int(cp)
+      code >= 32 && { code < 127 || code > 159 }
+    })
+  {
+    True -> Ok(Nil)
+    False -> Error(invalid())
   }
+}
+
+fn merge_capability_changes(
+  global: Object,
+  kind: String,
+  changes: Dict(String, Option(Bool)),
+) -> Result(Object, Refusal) {
+  use <- bool.guard(when: dict.is_empty(changes), return: Ok(global))
+  let changes =
+    dict.map_values(changes, fn(_, choice) {
+      case choice {
+        Some(enabled) -> dynamic.bool(enabled)
+        None -> null()
+      }
+    })
+  use prior <- result.try(section(global, kind))
+  use choices <- result.try(boolean_choices(prior, changes))
+  Ok(dict.insert(global, kind, dynamic_of(choices)))
+}
+
+fn apply_mcp_change(
+  inputs: Inputs,
+  definitions: Object,
+  secrets: Object,
+  name: String,
+  change: Dynamic,
+) -> Result(#(Object, Object), Refusal) {
+  use <- bool.lazy_guard(when: change == null(), return: fn() {
+    Ok(#(dict.delete(definitions, name), dict.delete(secrets, name)))
+  })
+  use servers <- result.try(mcp_servers(inputs.mcp))
+  use #(definition, secret) <- result.try(mcp_server(
+    change,
+    get_or(definitions, name, empty()),
+    get_or(secrets, name, empty()),
+    servers.signed_out,
+  ))
+  use _ <- result.try(
+    case
+      albedo_protect.attempt(fn() {
+        servers.validate(name, dynamic_of(definition), dynamic_of(secret))
+      })
+    {
+      Ok(Ok(Nil)) -> Ok(Nil)
+      _ -> Error(invalid())
+    },
+  )
+  Ok(#(
+    dict.insert(definitions, name, dynamic_of(definition)),
+    dict.insert(secrets, name, dynamic_of(secret)),
+  ))
 }
 
 fn is_null(value: Dynamic) -> Bool {
@@ -1729,10 +1760,8 @@ fn get_or(fields: Object, name: String, default: Dynamic) -> Dynamic {
 }
 
 fn object_or_invalid(value: Dynamic) -> Result(Object, Refusal) {
-  case is_map(value) {
-    True -> Ok(unsafe_object(value))
-    False -> Error(invalid())
-  }
+  decode.run(value, decode.dict(decode.string, decode.dynamic))
+  |> result.replace_error(invalid())
 }
 
 fn empty() -> Dynamic {
@@ -1749,14 +1778,9 @@ fn encode(value: Dynamic) -> String {
   albedo_json.encode(value)
 }
 
-@external(erlang, "gleam_stdlib", "identity")
-fn dynamic_of(value: a) -> Dynamic
-
-@external(erlang, "gleam_stdlib", "identity")
-fn unsafe_object(value: Dynamic) -> Object
-
-@external(erlang, "erlang", "is_map")
-fn is_map(value: Dynamic) -> Bool
+fn dynamic_of(value: a) -> Dynamic {
+  term.to_dynamic(value)
+}
 
 /// Distinct values by Erlang's term order, where `1` and `1.0` are equal.
 @external(erlang, "lists", "usort")
