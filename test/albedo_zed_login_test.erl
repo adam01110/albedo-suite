@@ -107,6 +107,7 @@ fixture_request(Socket) ->
         quota when Path =:= <<"/client/users/me">> ->
             {200, <<>>, <<"{\"plan\":{\"usage\":{\"edit_predictions\":{\"used\":25,\"limit\":100}}}}">>};
         models_denied when Path =:= <<"/models">> -> {401, <<>>, <<"denied">>};
+        account_revoked -> {401, <<>>, <<"revoked">>};
         %% A token exchange the service refuses, for an organization on the
         %% Free plan or on a paid one.
         Plan when (Plan =:= free_plan orelse Plan =:= paid_plan_denied), Path =:= <<"/client/llm_tokens">> ->
@@ -767,7 +768,11 @@ free_plan_cases() ->
         mode(paid_plan_denied),
         {error, Denied} = albedo_zed_auth:access(Home, <<"one">>),
         {match, _} = re:run(Denied, <<"HTTP 403">>),
-        nomatch = re:run(Denied, <<"Free plan">>)
+        nomatch = re:run(Denied, <<"Free plan">>),
+        %% A revoked sign-in names the way to replace it.
+        mode(account_revoked),
+        {error, Revoked} = albedo_zed_auth:access(Home, <<"one">>),
+        {match, _} = re:run(Revoked, <<"/login zed">>)
     after mode(normal), file:del_dir_r(Home) end.
 
 home() ->

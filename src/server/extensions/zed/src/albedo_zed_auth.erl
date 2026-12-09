@@ -238,6 +238,10 @@ request(_, _, _, _) -> {error, <<"Untrusted Zed account endpoint">>}.
 read_response(Connection, Deadline) ->
     case albedo_http:receive_until(Connection, Deadline) of
         {ok, {headers, 200, _, false}} -> body(Connection, Deadline, [], 0);
+        %% A revoked or replaced sign-in is answered 401; only a new sign-in
+        %% can mint another credential.
+        {ok, {headers, 401, _, _}} ->
+            {error, <<"Zed rejected this account's sign-in; sign in again with /login zed">>};
         {ok, {headers, Status, _, _}} ->
             {error, iolist_to_binary(io_lib:format("Zed account service returned HTTP ~B (redirects are refused)", [Status]))};
         _ -> {error, <<"Invalid Zed account response">>}

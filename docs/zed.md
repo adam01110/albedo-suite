@@ -84,7 +84,8 @@ account. Setting both at once, or selecting accounts while the profile still
 carries an api key, is refused as a credential conflict.
 
 Native credentials and JWT minting use verified HTTPS to the fixed origin
-`https://cloud.zed.dev` only. Account calls refuse redirects, a non-200 status,
+`https://cloud.zed.dev` only. A `401` from the account service means Zed revoked
+or replaced the sign-in, and the error names `/login zed`. Account calls refuse redirects, a non-200 status,
 non-JSON bodies, responses above 1 MiB and calls above 15 seconds, so a redirect
 to another host cannot receive the account credential.
 
