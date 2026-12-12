@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 
 	"albedo/cli/internal/daemon/protocol"
@@ -63,23 +62,27 @@ func TestToolImagesRejectForeignAndMalformedReferencesBeforeRequest(t *testing.T
 
 func TestToolImagesSurviveLiveAndReplayMetadata(t *testing.T) {
 	meta := `{"mime_type":"image/png","width":120,"height":80,"original_bytes":3,"reference":{"url":"/sessions/s/history/42/image-0","field":"image-0","bytes":3}}`
-	live := `{"type":"tool","sequence":1,"data":{"status":"failed","entry_id":"42","images":[` + meta + `],"tool_call_id":"call","progress_call_id":"progress","name":"python","arguments":{"code":"show_image(data)"},"result":"attached image","trace":null,"content_complete":true,"reference":null}}`
-	event, _, err := decodeChatEvent(json.RawMessage(live))
-	if err != nil || event.ToolStatus != "failed" || event.EntryID != "42" || len(event.Images) != 1 || event.Images[0].Reference != "/sessions/s/history/42/image-0" {
-		t.Fatalf("live metadata lost: %+v %v", event, err)
-	}
 	var entry protocol.HistoryEntry
-	_ = json.Unmarshal([]byte(`{"id":"42","position":42,"kind":"tool_result","content":[{"kind":"image","image":`+meta+`},{"kind":"json","field":"result","value":"attached image"}],"tool":{"name":"python","tool_call_id":"call","progress_call_id":"progress"}}`), &entry)
+	_ = json.Unmarshal([]byte(`{"id":"42","position":42,"kind":"tool","content":[{"kind":"image","image":`+meta+`},{"kind":"json","field":"result","value":"attached image"}],"tool":{"name":"python","tool_call_id":"call","progress_call_id":"progress"}}`), &entry)
 	decoded, err := decodeHistoryEntries([]protocol.HistoryEntry{entry})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A live tool event is a notice; the entry it names carries the images.
+	notice, _, err := decodeChatEvent(json.RawMessage(`{"type":"tool","sequence":1,"data":{"status":"failed","entry_id":"42","position":42,"tool_call_id":"call","progress_call_id":"progress"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := (&ChatClient{}).applyBatchNotices([]wireChatEvent{*notice}, 0, map[string]historyEntry{"42": decoded[0]})
+	if err != nil || len(live) != 1 {
+		t.Fatalf("resolve notice: %+v %v", live, err)
+	}
+	event := live[0]
+	if event.ToolStatus != "failed" || event.EntryID != "42" || len(event.Images) != 1 || event.Images[0].Reference != "/sessions/s/history/42/image-0" {
+		t.Fatalf("live metadata lost: %+v", event)
+	}
 	replay, err := historyEvents(decoded)
 	if err != nil || len(replay) != 1 || len(replay[0].Images) != 1 || replay[0].Images[0] != event.Images[0] {
 		t.Fatalf("replay metadata lost: %+v %v", replay, err)
-	}
-	legacy, _, err := decodeChatEvent(json.RawMessage(strings.ReplaceAll(strings.ReplaceAll(live, `"entry_id":"42",`, ""), `"images":[`+meta+`],`, "")))
-	if err != nil || len(legacy.Images) != 0 {
-		t.Fatalf("legacy daemon rejected: %v", err)
 	}
 }

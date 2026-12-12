@@ -133,6 +133,7 @@ fn fake_provider() -> extension.Extension {
               resolved_effort: None,
               model_info: None,
               count: None,
+              files: None,
             )),
           )
         },
@@ -185,6 +186,7 @@ fn state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
     home: home,
     self: process.new_subject(),
     history: Some([]),
+    held_prefix: None,
     results_settled: False,
     latest_usage: None,
     spent: None,

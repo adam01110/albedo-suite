@@ -21,6 +21,13 @@ Resizing invalidates cached placements; old resources are freed on eviction or
 leaving the session. Live output and history replay use the same durable image
 URLs, not local filesystem paths or base64 in transcript rows.
 
+Live `tool` and `message` stream events are notices: they name the durable
+history entry (`entry_id`, `position`) but carry no arguments, results or
+images. The client reads the named entry from `GET /sessions/{id}/history` and
+takes image metadata from its `image` content parts, so a live block and its
+replay show identical previews. The suite no longer adds images to the live
+tool event.
+
 Previews show the original attachment or tool-returned image. Provider-specific
 fitting can subsequently resize the image sent to the model; this UI does not
 display a separate fitted version.
@@ -41,4 +48,6 @@ go test ./internal/tui ./internal/daemon -run '^TestToolImages' -count=1 -v
 ```
 
 Run the real-daemon case `tool_images_e2e_test.py` through
-`scripts/test-e2e.py` with the pinned source and built package.
+`scripts/test-e2e.py` with the pinned source and built package. It follows the
+session's live notices and checks that the history entries they name carry the
+tool and pasted image metadata and serve the original bytes.

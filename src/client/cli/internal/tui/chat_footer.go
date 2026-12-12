@@ -250,14 +250,7 @@ func (m *ChatModel) keyHints() []chrome.Hint {
 		return m.terms.hints()
 	}
 	if m.btw.open {
-		hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "scroll"}, {Key: chrome.PageKeys, Does: "page"}}
-		exit := "close"
-		if x := m.btw.exchange; x != nil && x.Status == "answered" && !m.btw.continuing {
-			hints = append(hints, chrome.Hint{Key: "enter", Does: "continue"})
-		} else if x != nil && x.Status == "running" {
-			exit = "cancel"
-		}
-		return append(hints, chrome.Hint{Key: "esc", Does: exit})
+		return m.btwKeyHints()
 	}
 	if matches := m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor()); len(matches) > 0 {
 		action := "run"
@@ -272,11 +265,26 @@ func (m *ChatModel) keyHints() []chrome.Hint {
 	if len(m.effortOptions) > 0 {
 		return []chrome.Hint{{Key: "enter", Does: "apply"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+x", Does: "inherit"}, {Key: "esc", Does: "cancel"}}
 	}
+	return m.defaultKeyHints()
+}
+
+func (m *ChatModel) btwKeyHints() []chrome.Hint {
+	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "scroll"}, {Key: chrome.PageKeys, Does: "page"}}
+	exit := "close"
+	if exchange := m.btw.exchange; exchange != nil && exchange.Status == "answered" && !m.btw.continuing {
+		hints = append(hints, chrome.Hint{Key: "enter", Does: "continue"})
+	} else if exchange != nil && exchange.Status == "running" {
+		exit = "cancel"
+	}
+	return append(hints, chrome.Hint{Key: "esc", Does: exit})
+}
+
+func (m *ChatModel) defaultKeyHints() []chrome.Hint {
 	hints := []chrome.Hint{{Key: "enter", Does: "send"}, {Key: "/", Does: "commands"}, {Key: "left", Does: "sessions"}, {Key: chrome.ShiftVerticalKeys, Does: "your messages"}, {Key: chrome.PageKeys, Does: "scroll"}, {Key: chrome.BoundaryKeys, Does: "first/last"}, {Key: "ctrl+j", Does: "diffs"}, {Key: "ctrl+k", Does: "compaction"}, {Key: "ctrl+o", Does: "agents"}, {Key: "ctrl+n", Does: "new session"}, {Key: "ctrl+g", Does: "editor"}, {Key: "ctrl+v", Does: "paste image"}, {Key: "ctrl+c", Does: "quit"}}
 	if m.TextArea.Value() != "" {
 		hints[len(hints)-1].Does = "clear"
 	}
-	if slices.ContainsFunc(m.History.Entries(), func(e HistoryEntry) bool { return e.Kind == EntryShell }) {
+	if slices.ContainsFunc(m.History.Entries(), func(entry HistoryEntry) bool { return entry.Kind == EntryShell }) {
 		hints = append(hints, chrome.Hint{Key: "ctrl+shift+o", Does: "shell output"}, chrome.Hint{Key: "ctrl+shift+x", Does: "stop shell"})
 	}
 	// Escape in INSERT returns to NORMAL; only NORMAL's stops the turn.

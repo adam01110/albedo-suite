@@ -183,7 +183,7 @@ func fakeDaemon(t *testing.T, rows []map[string]any, configured bool) (func(cont
 			id := strings.TrimPrefix(r.URL.Path, "/sessions/")
 			for _, row := range rows {
 				if row["id"] == id {
-					w.Header().Set("ETag", row["configuration_resource"].(map[string]any)["etag"].(string))
+					w.Header().Set("ETag", row["configuration_etag"].(string))
 					_ = json.NewEncoder(w).Encode(row)
 					return
 				}

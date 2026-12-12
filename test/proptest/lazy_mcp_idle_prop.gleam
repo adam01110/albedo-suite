@@ -140,7 +140,7 @@ pub fn main() -> Nil {
     ),
     fn(names) { first_places(scope, names) },
   )
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   proptest.remove_tree(home)
   Nil
 }

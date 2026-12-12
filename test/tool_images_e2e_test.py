@@ -1,4 +1,4 @@
-"""Tool images carry durable resource metadata through the real daemon stream."""
+"""Live tool and message notices lead to history entries carrying durable image metadata."""
 
 import base64
 import struct
@@ -15,7 +15,7 @@ def image_bytes(pixels=b"\x00\xff\x00\x00\x00\xff\x00"):
 
 
 class ToolImagesTests(unittest.TestCase):
-    def test_live_images_match_history_metadata_for_tools_and_pastes(self):
+    def test_live_notices_lead_to_history_image_metadata_for_tools_and_pastes(self):
         # Upstream refuses to attach the same bytes twice in one cell.
         shown = [image_bytes(), image_bytes(b"\x00\x00\xff\x00\xff\x00\x00")]
         pasted = image_bytes(b"\xff\x00\x00\x00\x00\xff\x00")
@@ -35,21 +35,20 @@ class ToolImagesTests(unittest.TestCase):
             app.prompt(session, "Show two test images").close()
             app.idle(session)
             streamed = app.stream_page(session, cursor)
+            # Protocol 5's live tool event is a notice naming the durable entry.
             live = [event["data"] for event in streamed["events"] if event["type"] == "tool"]
             self.assertTrue(live, streamed)
-            self.assertEqual(len(live[-1]["images"]), 2, live[-1])
-            result = [entry for entry in app.history(session)["items"] if entry["kind"] == "tool_result"][-1]
+            notice = live[-1]
+            self.assertEqual(notice["status"], "completed", notice)
+            self.assertNotIn("images", notice)
+            entries = {entry["id"]: entry for entry in app.history(session)["items"]}
+            result = entries[notice["entry_id"]]
+            self.assertEqual(result["kind"], "tool", result)
+            self.assertEqual(result["position"], notice["position"])
+            self.assertEqual(result["tool"]["tool_call_id"], notice["tool_call_id"])
             images = [part["image"] for part in result["content"] if part["kind"] == "image"]
-            self.assertEqual(live[-1]["entry_id"], result["id"])
-            self.assertEqual(live[-1]["images"], images)
-            for image, expected in zip(images, shown, strict=True):
-                self.assertEqual(image["original_bytes"], len(expected))
-                self.assertEqual((image["width"], image["height"]), (2, 1))
-                self.assertNotIn("data", image)
-                with app.api(image["reference"]["url"]) as response:
-                    self.assertEqual(response.headers["Content-Type"], "image/png")
-                    self.assertEqual(response.read(), expected)
-            # A pasted input's live user event carries the durable image part.
+            self.assert_durable(app, images, shown)
+            # A pasted input's live notice leads to the durable image part.
             cursor = app.stream_page(session)
             with app.api(
                 f"/sessions/{session}/inputs/{operation_id()}",
@@ -59,9 +58,20 @@ class ToolImagesTests(unittest.TestCase):
                 pass
             app.idle(session)
             streamed = app.stream_page(session, cursor)
-            sent = [event["data"]["entry"] for event in streamed["events"] if event["type"] == "message" and event["data"]["entry"]["kind"] == "user"]
+            sent = [event["data"] for event in streamed["events"] if event["type"] == "message" and event["data"]["kind"] == "user"]
             self.assertEqual(len(sent), 1, streamed)
-            pasted_images = [part["image"] for part in sent[0]["content"] if part["kind"] == "image"]
-            self.assertEqual(len(pasted_images), 1)
-            entry = [item for item in app.history(session)["items"] if item["kind"] == "user"][-1]
-            self.assertEqual([part["image"] for part in entry["content"] if part["kind"] == "image"], pasted_images)
+            entries = {entry["id"]: entry for entry in app.history(session)["items"]}
+            entry = entries[sent[0]["entry_id"]]
+            self.assertEqual(entry["kind"], "user", entry)
+            pasted_images = [part["image"] for part in entry["content"] if part["kind"] == "image"]
+            self.assert_durable(app, pasted_images, [pasted])
+
+    def assert_durable(self, app, images, expected_bytes):
+        self.assertEqual(len(images), len(expected_bytes), images)
+        for image, expected in zip(images, expected_bytes, strict=True):
+            self.assertEqual(image["original_bytes"], len(expected))
+            self.assertEqual((image["width"], image["height"]), (2, 1))
+            self.assertNotIn("data", image)
+            with app.api(image["reference"]["url"]) as response:
+                self.assertEqual(response.headers["Content-Type"], "image/png")
+                self.assertEqual(response.read(), expected)

@@ -445,47 +445,10 @@ func (m *LoginModel) toolRows() []listEntry {
 }
 
 func (m *LoginModel) modelAccountRows(titles map[string]func(int) string) []listEntry {
-	var rows []listEntry
-	var more []listEntry
-	for _, g := range m.serviceGroups() {
-		reSign, pending := m.pendingIn(g.Extension)
-		if len(g.Accounts) == 0 && !pending {
-			if g.HasLogin {
-				more = append(more, m.moreRow(rowMore+g.Extension, g.Label, g.Blurb, m.servicePane(g)))
-			}
-			continue
-		}
-		section := g.Label
-		titles[section] = m.groupTitle(g)
-		for i, a := range g.Accounts {
-			if pending && reSign == a.ID {
-				rows = append(rows, m.pendingRow(section))
-				continue
-			}
-			rows = append(rows, m.accountRow(a, section, g, i))
-		}
-		switch {
-		case pending && reSign == "":
-			rows = append(rows, m.pendingRow(section))
-		case g.HasLogin:
-			rows = append(rows, m.addRow(rowAdd+g.Extension, section, "add a "+g.Label+" account", m.servicePane(g)))
-		}
-	}
-	var keys []daemon.Account
-	for _, a := range m.Accounts {
-		if a.Kind == "key" {
-			keys = append(keys, a)
-		}
-	}
-	if len(keys) > 0 {
-		titles[sectionKeys] = func(width int) string { return accountsRule(sectionKeys, len(keys), "", width) }
-		for _, a := range keys {
-			rows = append(rows, m.accountRow(a, sectionKeys, serviceGroup{}, 0))
-		}
-		rows = append(rows, m.addRow(rowKeys, sectionKeys, "add a key", m.keysPane()))
-	} else {
-		more = append(more, m.moreRow(rowKeys, "API key or endpoint", keyBlurb, m.keysPane()))
-	}
+	rows, more := m.serviceGroupRows(titles)
+	keyRows, moreKeys := m.keyAccountRows(titles)
+	rows = append(rows, keyRows...)
+	more = append(more, moreKeys...)
 	if m.destination == "" {
 		rows = append(rows, m.toolRows()...)
 	}
@@ -494,7 +457,59 @@ func (m *LoginModel) modelAccountRows(titles map[string]func(int) string) []list
 		rows = append(rows, more...)
 	}
 	titles[sectionAdvanced] = func(width int) string { return accountsRule(sectionAdvanced, -1, "", width) }
-	rows = append(rows, listEntry{
+	return append(rows, m.advancedSetupRow())
+}
+
+func (m *LoginModel) serviceGroupRows(titles map[string]func(int) string) ([]listEntry, []listEntry) {
+	var rows, more []listEntry
+	for _, group := range m.serviceGroups() {
+		reSign, pending := m.pendingIn(group.Extension)
+		if len(group.Accounts) == 0 && !pending {
+			if group.HasLogin {
+				more = append(more, m.moreRow(rowMore+group.Extension, group.Label, group.Blurb, m.servicePane(group)))
+			}
+			continue
+		}
+		section := group.Label
+		titles[section] = m.groupTitle(group)
+		for i, account := range group.Accounts {
+			if pending && reSign == account.ID {
+				rows = append(rows, m.pendingRow(section))
+				continue
+			}
+			rows = append(rows, m.accountRow(account, section, group, i))
+		}
+		switch {
+		case pending && reSign == "":
+			rows = append(rows, m.pendingRow(section))
+		case group.HasLogin:
+			rows = append(rows, m.addRow(rowAdd+group.Extension, section, "add a "+group.Label+" account", m.servicePane(group)))
+		}
+	}
+	return rows, more
+}
+
+func (m *LoginModel) keyAccountRows(titles map[string]func(int) string) ([]listEntry, []listEntry) {
+	var keys []daemon.Account
+	for _, account := range m.Accounts {
+		if account.Kind == "key" {
+			keys = append(keys, account)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, []listEntry{m.moreRow(rowKeys, "API key or endpoint", keyBlurb, m.keysPane())}
+	}
+	titles[sectionKeys] = func(width int) string { return accountsRule(sectionKeys, len(keys), "", width) }
+	rows := make([]listEntry, 0, len(keys)+1)
+	for _, account := range keys {
+		rows = append(rows, m.accountRow(account, sectionKeys, serviceGroup{}, 0))
+	}
+	rows = append(rows, m.addRow(rowKeys, sectionKeys, "add a key", m.keysPane()))
+	return rows, nil
+}
+
+func (m *LoginModel) advancedSetupRow() listEntry {
+	return listEntry{
 		key: rowAdvanced, section: sectionAdvanced, name: "setups", desc: "models, endpoints, protocols, pins",
 		search: []string{"profiles", "advanced"},
 		draw: func(width int, hits []int) string {
@@ -503,9 +518,7 @@ func (m *LoginModel) modelAccountRows(titles map[string]func(int) string) []list
 				chrome.DefaultStyles.Faint.Render(ansi.Truncate("models, endpoints, protocols, pins", max(1, width-lw-4), "…"))
 		},
 		detail: m.advancedPane,
-	})
-
-	return rows
+	}
 }
 
 // accountsRule heads a section: " ─ Claude 2 · one at a time ───". A
@@ -761,17 +774,7 @@ func (m *LoginModel) pendingPane(width int) []string {
 // accountsHints are the keys for the highlighted row of the accounts list.
 func (m *LoginModel) accountsHints() []chrome.Hint {
 	if m.signingInline() {
-		if m.signInOver() {
-			return []chrome.Hint{{Key: "enter", Does: "try again"}, {Key: "esc", Does: "back"}}
-		}
-		var hints []chrome.Hint
-		if m.acceptsSignInInput() {
-			hints = append(hints, chrome.Hint{Key: "enter", Does: "submit code"})
-		}
-		if m.openBrowser != nil && m.SignInURL != "" {
-			hints = append(hints, chrome.Hint{Key: "ctrl+o", Does: "open browser"})
-		}
-		return append(hints, chrome.Hint{Key: "esc", Does: "cancel sign-in"})
+		return m.inlineSignInHints()
 	}
 	row, ok := m.ChoosePicker.highlighted()
 	if !ok {
@@ -788,21 +791,39 @@ func (m *LoginModel) accountsHints() []chrome.Hint {
 		}
 		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: verb}, {Key: "esc", Does: "back"}}
 	}
-	a, _ := m.accountByID(id)
-	if a.Source == "env" {
+	account, _ := m.accountByID(id)
+	return m.accountRowHints(account)
+}
+
+func (m *LoginModel) inlineSignInHints() []chrome.Hint {
+	if m.signInOver() {
+		return []chrome.Hint{{Key: "enter", Does: "try again"}, {Key: "esc", Does: "back"}}
+	}
+	var hints []chrome.Hint
+	if m.acceptsSignInInput() {
+		hints = append(hints, chrome.Hint{Key: "enter", Does: "submit code"})
+	}
+	if m.openBrowser != nil && m.SignInURL != "" {
+		hints = append(hints, chrome.Hint{Key: "ctrl+o", Does: "open browser"})
+	}
+	return append(hints, chrome.Hint{Key: "esc", Does: "cancel sign-in"})
+}
+
+func (m *LoginModel) accountRowHints(account daemon.Account) []chrome.Hint {
+	if account.Source == "env" {
 		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "esc", Does: "back"}}
 	}
-	if a.NeedsSignIn && !a.Disabled {
+	if account.NeedsSignIn && !account.Disabled {
 		return []chrome.Hint{{Key: "enter", Does: "sign in again"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+t", Does: "disable"}, {Key: "ctrl+d", Does: "sign out"}, {Key: "esc", Does: "back"}}
 	}
 	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}
 	if m.destination == toolSignIns {
 		hints = append(hints, chrome.Hint{Key: "enter", Does: "sign out"})
 	}
-	if toggleable(a) {
-		hints = append(hints, chrome.Hint{Key: "ctrl+t", Does: toggleVerb(a)})
+	if toggleable(account) {
+		hints = append(hints, chrome.Hint{Key: "ctrl+t", Does: toggleVerb(account)})
 	}
-	if g, ok := m.groupOf(a); ok && g.rotates() {
+	if group, ok := m.groupOf(account); ok && group.rotates() {
 		hints = append(hints, chrome.Hint{Key: "tab", Does: "rotation"}, chrome.Hint{Key: chrome.AltVerticalKeys, Does: "order"})
 	}
 	hints = append(hints, chrome.Hint{Key: "ctrl+r", Does: "rename"})
@@ -879,13 +900,13 @@ func (m *LoginModel) accountsKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	if !ok {
 		return false, nil
 	}
-	id, isAccount := strings.CutPrefix(row.key, rowAccount)
-	account, known := m.accountByID(id)
 	switch key {
 	case "tab", "alt+up", "alt+down", "ctrl+r", "ctrl+t", "ctrl+x", "ctrl+d":
 	default:
 		return false, nil
 	}
+	id, isAccount := strings.CutPrefix(row.key, rowAccount)
+	account, known := m.accountByID(id)
 	if !isAccount || !known {
 		return true, nil
 	}
@@ -906,19 +927,24 @@ func (m *LoginModel) accountsKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return true, m.toggleAccount(account)
 	case "ctrl+x", "ctrl+d":
 		return true, m.confirmRemoval(removal{Kind: "account", Provider: account.Provider, ID: account.ID, Label: account.Label})
+	default:
+		return true, m.rotateAccountKey(key, account)
 	}
-	g, grouped := m.groupOf(account)
-	if !grouped || !g.rotates() {
-		return true, nil
+}
+
+func (m *LoginModel) rotateAccountKey(key string, account daemon.Account) tea.Cmd {
+	group, grouped := m.groupOf(account)
+	if !grouped || !group.rotates() {
+		return nil
 	}
-	order := make([]string, len(g.Accounts))
-	for i, a := range g.Accounts {
-		order[i] = a.ID
+	order := make([]string, len(group.Accounts))
+	for i, item := range group.Accounts {
+		order[i] = item.ID
 	}
-	mode := g.Mode
+	mode := group.Mode
 	switch key {
 	case "tab":
-		mode = nextRotation(g.Mode)
+		mode = nextRotation(group.Mode)
 	case "alt+up", "alt+down":
 		at := slices.Index(order, account.ID)
 		to := at - 1
@@ -926,11 +952,11 @@ func (m *LoginModel) accountsKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			to = at + 1
 		}
 		if to < 0 || to >= len(order) {
-			return true, nil
+			return nil
 		}
 		order[at], order[to] = order[to], order[at]
 	}
-	return true, m.saveRotation(g, order, mode)
+	return m.saveRotation(group, order, mode)
 }
 
 // toggleAccount switches one account off or on, leaving the rest of its

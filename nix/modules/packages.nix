@@ -92,14 +92,22 @@
     upstreamPkgs = upstream.inputs.nixpkgs.legacyPackages.${system};
 
     # The suite ships neither the iMessage bridge nor the browser client.
-    daemon = (upstreamPackages.daemon.override {photonPython = pkgs.emptyDirectory;}).overrideAttrs (old: {
-      meta = old.meta // {inherit license;};
-      postInstall =
-        (old.postInstall or "")
-        + ''
-          wrapProgram "$out/bin/albedo-daemon" --prefix PATH : ${toolPath}
-        '';
-    });
+    daemon =
+      (upstreamPackages.daemon.override (args: {
+        # The photon extension stays, without the bridge's Python dependencies.
+        resources =
+          args.resources
+          // {
+            albedo_ext_photon = removeAttrs args.resources.albedo_ext_photon ["env"];
+          };
+      })).overrideAttrs (old: {
+        meta = old.meta // {inherit license;};
+        postInstall =
+          (old.postInstall or "")
+          + ''
+            wrapProgram "$out/bin/albedo-daemon" --prefix PATH : ${toolPath}
+          '';
+      });
 
     client = showDiffs:
       upstreamPackages.albedo-client.overrideAttrs (old: {
@@ -108,6 +116,8 @@
         # cli/test/e2e, which no derivation here builds, so the client does
         # not wait for the server.
         ALBEDO_TEST_DAEMON = "";
+        # Upstream skips Go tests in this package; the suite's run here.
+        doCheck = true;
         meta = old.meta // {inherit license;};
         nativeCheckInputs = (old.nativeCheckInputs or []) ++ [pkgs.zoxide];
         postPatch =
@@ -119,6 +129,11 @@
           + ''
             # Test exchanges are checked against the contract the suite serves.
             install -Dm644 ${source}/docs/openapi.yaml docs/openapi.yaml
+            # Fixtures the Go tests share with other languages' tests, which
+            # upstream's client source no longer carries since it skips them.
+            install -Dm644 -t test/fixtures ${source}/test/fixtures/{artifact-message-limit,pairing-invitations}.json
+            mkdir -p apps/albedo/test/fixtures
+            cp -r --no-preserve=mode ${source}/apps/albedo/test/fixtures/{build-digest,search} apps/albedo/test/fixtures/
             # The packages tested here must not need the daemon blanked above.
             if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,daemon,webui,terminal,tui}; then exit 1; fi
           '';

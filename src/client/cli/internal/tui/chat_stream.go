@@ -232,25 +232,50 @@ func (m *ChatModel) recordStreamEntries(entries []HistoryEntry, anchor readingAn
 }
 
 func (m *ChatModel) applyStreamEventEffects(evt daemon.StreamEvent, entries []HistoryEntry, watchedThought, opensTurn bool) {
+	if m.applyStreamStateEffects(evt) {
+		return
+	}
+	m.applyStreamTurnEffects(evt, entries, watchedThought, opensTurn)
+}
+
+func (m *ChatModel) applyStreamStateEffects(evt daemon.StreamEvent) bool {
 	switch evt.Type {
 	case daemon.EventReset:
 		m.applyStreamReset(evt)
+		return true
 	case "status":
 		m.applyStreamStatus(evt)
+		return true
 	case daemon.EventKernel:
 		if evt.Kernel != nil {
 			m.Status.ApplyKernel(*evt.Kernel)
 		}
+		return true
 	case daemon.EventGlances:
 		m.applyStreamGlances(evt.Glances)
+		return true
 	case "input", daemon.EventTurnMembership:
 		if evt.Receipt != nil {
 			m.applyInputReceipt(*evt.Receipt)
 		}
+		return true
 	case daemon.EventCommitted:
 		m.History.Stamp(evt.Seq)
+		return true
 	case daemon.EventRetry:
 		m.clearAction()
+		return true
+	case daemon.EventUser, daemon.EventText, daemon.EventThinking, daemon.EventToolProgress,
+		daemon.EventTool, daemon.EventMessage, daemon.EventTurnCompleted, daemon.EventError,
+		daemon.EventUsage, daemon.EventInterrupted, daemon.EventNote, daemon.EventCompacted,
+		daemon.EventInvalidate, daemon.EventShellCommand, daemon.EventSideQuestion:
+		return false
+	}
+	return false
+}
+
+func (m *ChatModel) applyStreamTurnEffects(evt daemon.StreamEvent, entries []HistoryEntry, watchedThought, opensTurn bool) {
+	switch evt.Type {
 	case daemon.EventUser:
 		m.applyStreamUser(evt, opensTurn)
 	case daemon.EventText, daemon.EventThinking:
@@ -271,8 +296,9 @@ func (m *ChatModel) applyStreamEventEffects(evt daemon.StreamEvent, entries []Hi
 		m.Stopping, m.Stopped, m.TurnFailed = false, true, false
 		m.clearAction()
 		m.Status.Running, m.Status.Idle, m.Status.Phase = false, true, &phaseResting
-	case daemon.EventNote, daemon.EventCompacted, daemon.EventInvalidate,
-		daemon.EventShellCommand, daemon.EventSideQuestion:
+	case daemon.EventReset, daemon.EventKernel, daemon.EventGlances, daemon.EventTurnMembership,
+		daemon.EventCommitted, daemon.EventRetry, daemon.EventNote, daemon.EventCompacted,
+		daemon.EventInvalidate, daemon.EventShellCommand, daemon.EventSideQuestion:
 	}
 }
 

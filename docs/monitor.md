@@ -55,7 +55,7 @@ Running the source script directly uses `albedo` from PATH.
 }
 ```
 
-- `online` means `/server` returned a ready protocol-4 daemon whose available
+- `online` means `/server` returned a ready protocol-5 daemon whose available
   identity fields match discovery. Later errors can leave `online: true` with
   partial arrays; consumers must check `error` before showing aggregate counts.
 - Session status is `working` for preparing, generating, running, compacting or
@@ -100,11 +100,12 @@ a competing invocation reports `daemon_start_in_progress`. Startup failures and
 startup timeouts report `daemon_start_failed`, without native command output.
 The helper never creates a session or attaches a session client. Existing live
 daemons are observed directly, never passed through native CLI startup. Requests
-are authenticated GETs to loopback only: `/server`, `/auth` and paginated
+are authenticated GETs to loopback only: `/server`, `/auth`, `/usage/quota`
+(the daemon's cached readings) and paginated
 `/sessions?scope=all&archived=false`. No provider quota requests are triggered.
 Redirects and proxies are not followed. Discovery is capped at 64 KiB, each HTTP
 response at 8 MiB, credentials at 1 MiB and session collection at 20 pages of 100.
-The daemon's `/server` currently caps quota readings at 200; reaching this limit
+The daemon's `/usage/quota` currently caps quota readings at 200; reaching this limit
 is reported as possibly truncated.
 
 `GET /auth` is the ordinary native account-list API. Upstream can initialize

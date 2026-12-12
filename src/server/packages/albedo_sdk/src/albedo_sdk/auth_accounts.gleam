@@ -377,32 +377,7 @@ pub fn put_key(
   let conflict = #(409, "conflict", "Account identity has different content.")
   use created <- result.try(case identified {
     [] -> {
-      let existing =
-        credential_store.values(saved, provider)
-        |> list.filter(fn(value) {
-          field(value, "type") == dyn("key")
-          && field(value, "apiKey") == dyn(key)
-          && field(value, "endpoint") == dyn(endpoint)
-        })
-      case existing {
-        [previous, ..] ->
-          case credential_store.text(previous, "_albedo_account_id") {
-            Ok(previous_id) ->
-              Error(#(
-                409,
-                "key_exists",
-                "Key already exists as account " <> previous_id <> ".",
-              ))
-            Error(Nil) -> Error(#(409, "key_exists", "Key already exists."))
-          }
-        [] -> {
-          credential_store.values(saved, provider)
-          |> list.append([value])
-          |> credential_store.put_values(saved, provider, _)
-          |> commit_creds(home, creds, _)
-          Ok(True)
-        }
-      }
+      insert_new_key(home, creds, saved, provider, key, endpoint, value)
     }
     [#(store, previous)] if store == provider ->
       case dict.take(previous, dict.keys(value)) == value {
@@ -428,6 +403,43 @@ pub fn put_key(
   }
 }
 
+fn insert_new_key(
+  home: String,
+  creds: Object,
+  saved: Object,
+  provider: String,
+  key: String,
+  endpoint: String,
+  value: Object,
+) -> Result(Bool, Failure) {
+  let existing =
+    credential_store.values(saved, provider)
+    |> list.filter(fn(value) {
+      field(value, "type") == dyn("key")
+      && field(value, "apiKey") == dyn(key)
+      && field(value, "endpoint") == dyn(endpoint)
+    })
+  case existing {
+    [previous, ..] ->
+      case credential_store.text(previous, "_albedo_account_id") {
+        Ok(previous_id) ->
+          Error(#(
+            409,
+            "key_exists",
+            "Key already exists as account " <> previous_id <> ".",
+          ))
+        Error(Nil) -> Error(#(409, "key_exists", "Key already exists."))
+      }
+    [] -> {
+      credential_store.values(saved, provider)
+      |> list.append([value])
+      |> credential_store.put_values(saved, provider, _)
+      |> commit_creds(home, creds, _)
+      Ok(True)
+    }
+  }
+}
+
 /// Whether `id` is a lowercase UUIDv7 in its canonical form. A single
 /// trailing newline is accepted, as the anchored pattern this replaces did.
 fn uuid_v7(id: String) -> Bool {
@@ -440,18 +452,30 @@ fn uuid_v7(id: String) -> Bool {
 fn uuid_layout(bytes: BitArray, index: Int) -> Bool {
   case bytes {
     <<>> -> index == 36
-    <<byte, rest:bytes>> -> {
-      let valid = case index {
-        8 | 13 | 18 | 23 -> byte == 0x2D
-        14 -> byte == 0x37
-        19 -> byte == 0x38 || byte == 0x39 || byte == 0x61 || byte == 0x62
-        _ ->
-          { byte >= 0x30 && byte <= 0x39 } || { byte >= 0x61 && byte <= 0x66 }
-      }
-      valid && uuid_layout(rest, index + 1)
-    }
+    <<byte, rest:bytes>> ->
+      uuid_byte_valid(index, byte) && uuid_layout(rest, index + 1)
     _ -> False
   }
+}
+
+fn uuid_byte_valid(index: Int, byte: Int) -> Bool {
+  case index {
+    8 | 13 | 18 | 23 -> byte == 0x2D
+    14 -> byte == 0x37
+    19 -> is_uuid_variant(byte)
+    _ -> is_lower_hex(byte)
+  }
+}
+
+fn is_uuid_variant(byte: Int) -> Bool {
+  case byte {
+    0x38 | 0x39 | 0x61 | 0x62 -> True
+    _ -> False
+  }
+}
+
+fn is_lower_hex(byte: Int) -> Bool {
+  { byte >= 0x30 && byte <= 0x39 } || { byte >= 0x61 && byte <= 0x66 }
 }
 
 /// Read the public authentication resource as serialized JSON under the
@@ -492,7 +516,7 @@ pub fn auth_snapshot(
 
 fn kind(login: Login) -> String {
   case login.kind {
-    oauth.Model -> "model"
+    oauth.Model | oauth.ModelWithCatalog(_) -> "model"
     oauth.Service -> "service"
   }
 }
@@ -879,17 +903,7 @@ pub fn remove_account(
   let stored = settings_store.object("accounts", creds)
   // Rotation forgets when the account was last given to a session, by the
   // identities selection knows it by: its public ID (keys) and its login's.
-  list.each(dict.keys(stored), fn(store) {
-    credential_store.values(stored, store)
-    |> list.filter(fn(value) { field(value, "_albedo_account_id") == dyn(id) })
-    |> list.each(fn(value) {
-      account_pools.forget_account(id)
-      case list.find(logins, fn(login) { login.store == store }) {
-        Ok(login) -> account_pools.forget_account(login.account(dyn(value)).id)
-        Error(_) -> Nil
-      }
-    })
-  })
+  forget_rotated_account(stored, id, logins)
   let updated =
     list.fold(dict.keys(stored), stored, fn(saved, store) {
       credential_store.values(saved, store)
@@ -902,15 +916,7 @@ pub fn remove_account(
     env_key_projection(home, entries, keys)
     |> list.map(field(_, "provider"))
   let left =
-    list.filter(logins, fn(login) {
-      login.kind == oauth.Model
-      && list.any(credential_store.values(stored, login.store), fn(value) {
-        field(value, "_albedo_account_id") == dyn(id)
-      })
-      && credential_store.values(updated, login.store) == []
-      && !list.contains(environment, dyn(login.provider))
-    })
-    |> list.map(fn(login) { login.provider })
+    providers_without_accounts(logins, stored, updated, id, environment)
   let saved_keys = settings_store.object("providers", creds)
   let next_profiles =
     list.filter_map(entries, fn(entry) {
@@ -929,18 +935,7 @@ pub fn remove_account(
       }
     })
   // A default naming a removed setup is cleared, as a client's removal does.
-  let removed = fn(name) {
-    list.any(entries, fn(entry) { entry.0 == name })
-    && !list.any(next_profiles, fn(entry) { entry.0 == name })
-  }
-  let config = case decode.run(field(config, "active"), decode.string) {
-    Ok(active) ->
-      case removed(active) {
-        True -> dict.insert(config, "active", dyn(""))
-        False -> config
-      }
-    Error(_) -> config
-  }
+  let config = clear_removed_default(config, entries, next_profiles)
   settings_store.commit_group(
     home,
     dict.from_list([
@@ -956,6 +951,61 @@ pub fn remove_account(
     ]),
   )
   Ok(Nil)
+}
+
+fn forget_rotated_account(
+  stored: Object,
+  id: String,
+  logins: List(Login),
+) -> Nil {
+  list.each(dict.keys(stored), fn(store) {
+    credential_store.values(stored, store)
+    |> list.filter(fn(value) { field(value, "_albedo_account_id") == dyn(id) })
+    |> list.each(fn(value) {
+      account_pools.forget_account(id)
+      case list.find(logins, fn(login) { login.store == store }) {
+        Ok(login) -> account_pools.forget_account(login.account(dyn(value)).id)
+        Error(_) -> Nil
+      }
+    })
+  })
+}
+
+fn providers_without_accounts(
+  logins: List(Login),
+  stored: Object,
+  updated: Object,
+  id: String,
+  environment: List(Dynamic),
+) -> List(String) {
+  list.filter(logins, fn(login) {
+    login.kind != oauth.Service
+    && list.any(credential_store.values(stored, login.store), fn(value) {
+      field(value, "_albedo_account_id") == dyn(id)
+    })
+    && credential_store.values(updated, login.store) == []
+    && !list.contains(environment, dyn(login.provider))
+  })
+  |> list.map(fn(login) { login.provider })
+}
+
+fn clear_removed_default(
+  config: Object,
+  entries: List(#(String, Object)),
+  next_profiles: List(#(String, Dynamic)),
+) -> Object {
+  let removed = fn(name) {
+    list.any(entries, fn(entry) { entry.0 == name })
+    && !list.any(next_profiles, fn(entry) { entry.0 == name })
+  }
+  case decode.run(field(config, "active"), decode.string) {
+    Ok(active) ->
+      case removed(active) {
+        True -> dict.insert(config, "active", dyn(""))
+        False -> config
+      }
+    Error(_) -> config
+  }
 }
 
 /// Whether a profile names no account and holds no key of its own, so it runs

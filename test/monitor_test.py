@@ -27,11 +27,11 @@ class MonitorTest(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.requests = []
         self.server_value = {
-            "protocol": 4,
+            "protocol": 5,
             "state": "ready",
             "instance_id": "test",
-            "quota": [],
         }
+        self.quota_value = {"items": []}
         self.auth_value = {"accounts": []}
         self.sessions = {"items": [], "next": None}
         self.status = 200
@@ -51,6 +51,8 @@ class MonitorTest(unittest.TestCase):
                     if self.path == "/server"
                     else owner.auth_value
                     if self.path == "/auth"
+                    else owner.quota_value
+                    if self.path == "/usage/quota"
                     else owner.sessions
                 )
                 data = (
@@ -77,7 +79,7 @@ class MonitorTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.discovery = {
-            "version": 4,
+            "version": 5,
             "pid": os.getpid(),
             "port": self.server.server_port,
             "token": "credential-canary",
@@ -321,7 +323,7 @@ class MonitorTest(unittest.TestCase):
         self.assertTrue(all(row[0] == "GET" for row in self.requests))
         self.assertEqual(
             [row[1].split("?")[0] for row in self.requests],
-            ["/server", "/auth", "/sessions"],
+            ["/server", "/auth", "/usage/quota", "/sessions"],
         )
 
     def test_multiaccount_exact_join(self):
@@ -350,7 +352,7 @@ class MonitorTest(unittest.TestCase):
                 "mcp": {"secret": "credential-canary"},
             },
         )
-        self.server_value["quota"] = [
+        self.quota_value["items"] = [
             {
                 "provider": "anthropic",
                 "account_id": identity,
@@ -575,7 +577,7 @@ class MonitorTest(unittest.TestCase):
             },
         )
         # The daemon publishes the lowercased stored email as the quota identity.
-        self.server_value["quota"] = [
+        self.quota_value["items"] = [
             {
                 "provider": "openai-codex",
                 "account_id": "user@example.com",
@@ -621,7 +623,7 @@ class MonitorTest(unittest.TestCase):
             },
         )
         # Key-profile quota is filed under the profile name, not the key.
-        self.server_value["quota"] = [
+        self.quota_value["items"] = [
             {
                 "provider": "opencode-go",
                 "account_id": "go-profile",
@@ -664,7 +666,7 @@ class MonitorTest(unittest.TestCase):
         self.auth_value["accounts"] = [
             {"id": "pub1", "provider": "codex", "label": "ChatGPT"}
         ]
-        self.server_value["quota"] = [
+        self.quota_value["items"] = [
             {
                 "provider": "openai-codex",
                 "account_id": "acct",

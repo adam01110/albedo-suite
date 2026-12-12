@@ -76,7 +76,7 @@ class KernelWorkspaceTests(unittest.TestCase):
         results = [
             json.loads(part["value"])
             for entry in entries
-            if entry["kind"] == "tool_result"
+            if entry["kind"] == "tool"
             for part in entry["content"]
             if part["kind"] == "json" and part["field"] == "result"
         ]
@@ -123,17 +123,13 @@ class KernelWorkspaceTests(unittest.TestCase):
         moved = self.workspace.with_name("moved-project")
         self.workspace.rename(moved)
         self.block()
-        with self.app.api(f"/sessions/{self.session}/configuration") as response:
-            response.read()
-            etag = response.headers["ETag"]
-        moved_response = self.api(
-            f"/sessions/{self.session}/workspace",
+        # Protocol 5 moves a workspace through the configuration patch.
+        moved_response, _ = self.app.patch_session(
+            self.session,
             {
                 "workspace": str(moved),
-                "family_revision": self.snapshot()["family_revision"],
+                "family_revision": self.app.family_revision(self.session),
             },
-            method="POST",
-            headers={"If-Match": etag},
         )
         self.assertEqual(moved_response["move"]["warnings"], [], moved_response["move"])
         self.assert_recovered(["original input"])

@@ -91,9 +91,10 @@ fn subset(values: List(a)) -> qcheck.Generator(List(a)) {
 /// profiles never share a name.
 fn name_set(count: Int) -> qcheck.Generator(List(String)) {
   qcheck.map(subset(names), fn(chosen) {
-    list.unique(list.append(chosen, list.filter(names, fn(name) {
-      !list.contains(chosen, name)
-    })))
+    list.unique(list.append(
+      chosen,
+      list.filter(names, fn(name) { !list.contains(chosen, name) }),
+    ))
     |> list.take(count)
   })
 }
@@ -114,7 +115,11 @@ fn merge_groups(raw: List(Group), merged: List(Group)) -> List(Group) {
             rest,
             list.map(merged, fn(other) {
               case same(other) {
-                True -> Group(..other, models: list.unique(list.append(other.models, group.models)))
+                True ->
+                  Group(
+                    ..other,
+                    models: list.unique(list.append(other.models, group.models)),
+                  )
                 False -> other
               }
             }),
@@ -257,11 +262,7 @@ fn config_json(c: Case) -> String {
       <> "}"
     })
     |> string.join(",")
-  "{\"active\":\""
-  <> c.active
-  <> "\",\"providers\":{"
-  <> entries
-  <> "}}"
+  "{\"active\":\"" <> c.active <> "\",\"providers\":{" <> entries <> "}}"
 }
 
 @external(erlang, "proptest_ffi", "models_table")
@@ -314,10 +315,9 @@ fn extension_for(table: Dynamic, name: String) -> extension.Extension {
     name: name,
     description: "",
     requires: [],
-    plugins: list.append(
-      list.map(endpoints, catalog(table, name, _)),
-      [extension.ModelProviderPlugin(provider)],
-    ),
+    plugins: list.append(list.map(endpoints, catalog(table, name, _)), [
+      extension.ModelProviderPlugin(provider),
+    ]),
     initialise: extension.no_initialise,
     tables: [],
     uses: [],
@@ -329,7 +329,8 @@ pub type Bench {
 }
 
 fn bench() -> Bench {
-  let assert Ok(ledger) = store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
+  let assert Ok(ledger) =
+    store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
   let pool =
     admission.start(process.new_subject(), fn(_, message) { message }, fn(_) {
       Nil
@@ -423,7 +424,8 @@ fn qualified(c: Case, request: String) -> Option(#(String, String)) {
   list.find_map(c.profiles, fn(profile) {
     let prefix = profile.name <> "/"
     case string.starts_with(request, prefix) {
-      True -> Ok(#(profile.name, string.drop_start(request, string.length(prefix))))
+      True ->
+        Ok(#(profile.name, string.drop_start(request, string.length(prefix))))
       False -> Error(Nil)
     }
   })
@@ -442,7 +444,9 @@ fn expected_move(c: Case, model: String) -> Result(#(String, String), String) {
     False -> {
       let others =
         list.filter(c.profiles, fn(profile) {
-          profile.name != parent.name && profile.enabled && offers(c, profile, model)
+          profile.name != parent.name
+          && profile.enabled
+          && offers(c, profile, model)
         })
       case others {
         [] -> Ok(#(parent.name, model))
@@ -477,12 +481,13 @@ fn expected_available(c: Case) -> List(String) {
     list.partition(enabled_profiles, fn(profile) {
       parent_name == Some(profile.name)
     })
-  list.unique(
-    list.append(own, list.flat_map(list.append(same, other), entries)),
-  )
+  list.unique(list.append(own, list.flat_map(list.append(same, other), entries)))
 }
 
-fn expected_fit(c: Case, want: #(String, String, String)) -> #(Bool, Bool, List(String)) {
+fn expected_fit(
+  c: Case,
+  want: #(String, String, String),
+) -> #(Bool, Bool, List(String)) {
   let #(_, provider, model) = want
   let profile = find(c, provider)
   let has_profile = case profile {
@@ -518,35 +523,91 @@ fn context(c: Case) -> String {
 pub fn main() -> Nil {
   let b = bench()
 
-  proptest.check("resolve never picks a disabled or unknown profile", 50, case_generator(), fn(c) {
-    let c = prepare(b, c)
-    let h = b.host
-    list.each(c.requests, fn(request) {
-      case child_models.resolve(h, c.home, info(c, c.parent_model), request) {
-        Ok(#(profile, _)) ->
-          case enabled(c, profile.name) {
-            True -> proptest.bump("ok_enabled")
-            False ->
-              fail(
-                "resolve picked "
-                <> profile.name
-                <> " for "
-                <> string.inspect(request)
-                <> context(c),
-              )
-          }
-        Error(_) -> proptest.bump("refused")
-      }
-    })
-    clean(c)
-  })
+  proptest.check(
+    "resolve never picks a disabled or unknown profile",
+    50,
+    case_generator(),
+    fn(c) { resolve_skips_disabled(b, c) },
+  )
 
-  proptest.check("a disabled provider's explicit model is refused", 50, case_generator(), fn(c) {
-    let c = prepare(b, c)
-    let h = b.host
-    let disabled = list.filter(c.profiles, fn(profile) { !profile.enabled })
-    list.each(disabled, fn(profile) {
-      list.each(list.append(list.prepend(group_of(c, profile).models, profile.model), ["m1"]), fn(model) {
+  proptest.check(
+    "a disabled provider's explicit model is refused",
+    50,
+    case_generator(),
+    fn(c) { disabled_model_refused(b, c) },
+  )
+
+  proptest.check(
+    "an enabled provider keeps an explicit model it lists",
+    50,
+    case_generator(),
+    fn(c) { enabled_model_kept(b, c) },
+  )
+
+  proptest.check(
+    "bare models follow the documented move rules",
+    50,
+    case_generator(),
+    fn(c) { bare_model_moves(b, c) },
+  )
+
+  proptest.check(
+    "available lists what the session may hand a child",
+    50,
+    case_generator(),
+    fn(c) { available_entries(b, c) },
+  )
+
+  proptest.check(
+    "switching agrees with spawning on offered models",
+    50,
+    case_generator(),
+    fn(c) { switch_agrees(b, c) },
+  )
+
+  proptest.check(
+    "fits reports whether a session can move here",
+    50,
+    case_generator(),
+    fn(c) { fits_reported(b, c) },
+  )
+
+  io.println("done")
+}
+
+fn resolve_skips_disabled(b: Bench, c: Case) -> Nil {
+  let c = prepare(b, c)
+  let h = b.host
+  list.each(c.requests, fn(request) {
+    case child_models.resolve(h, c.home, info(c, c.parent_model), request) {
+      Ok(#(profile, _)) ->
+        case enabled(c, profile.name) {
+          True -> proptest.bump("ok_enabled")
+          False ->
+            fail(
+              "resolve picked "
+              <> profile.name
+              <> " for "
+              <> string.inspect(request)
+              <> context(c),
+            )
+        }
+      Error(_) -> proptest.bump("refused")
+    }
+  })
+  clean(c)
+}
+
+fn disabled_model_refused(b: Bench, c: Case) -> Nil {
+  let c = prepare(b, c)
+  let h = b.host
+  let disabled = list.filter(c.profiles, fn(profile) { !profile.enabled })
+  list.each(disabled, fn(profile) {
+    list.each(
+      list.append(list.prepend(group_of(c, profile).models, profile.model), [
+        "m1",
+      ]),
+      fn(model) {
         let request = profile.name <> "/" <> model
         let found =
           child_models.resolve(h, c.home, info(c, c.parent_model), request)
@@ -569,19 +630,22 @@ pub fn main() -> Nil {
               <> context(c),
             )
         }
-      })
-    })
-    clean(c)
+      },
+    )
   })
+  clean(c)
+}
 
-  proptest.check("an enabled provider keeps an explicit model it lists", 50, case_generator(), fn(c) {
-    let c = prepare(b, c)
-    let h = b.host
-    list.each(c.profiles, fn(profile) {
-      case profile.enabled {
-        False -> Nil
-        True ->
-          list.each(list.unique(list.prepend(group_of(c, profile).models, profile.model)), fn(model) {
+fn enabled_model_kept(b: Bench, c: Case) -> Nil {
+  let c = prepare(b, c)
+  let h = b.host
+  list.each(c.profiles, fn(profile) {
+    case profile.enabled {
+      False -> Nil
+      True ->
+        list.each(
+          list.unique(list.prepend(group_of(c, profile).models, profile.model)),
+          fn(model) {
             let found =
               child_models.resolve(
                 h,
@@ -605,201 +669,204 @@ pub fn main() -> Nil {
                   <> context(c),
                 )
             }
-          })
-      }
-    })
-    clean(c)
-  })
-
-  proptest.check("bare models follow the documented move rules", 50, case_generator(), fn(c) {
-    let c = prepare(b, c)
-    let h = b.host
-    list.each(c.requests, fn(request) {
-      case qualified(c, request) {
-        // A named profile's model is the exporter's business, not this one's.
-        Some(_) -> Nil
-        None -> {
-          let found =
-            name_of(
-              child_models.resolve(h, c.home, info(c, c.parent_model), request),
-            )
-          let wanted = case request {
-            "" -> c.parent_model
-            _ -> request
-          }
-          let expected = expected_move(c, wanted)
-          proptest.bump(case found == expected {
-            True -> "agrees"
-            False -> "differs"
-          })
-          case found == expected {
-            True -> Nil
-            False ->
-              fail(
-                "bare "
-                <> string.inspect(request)
-                <> " answered "
-                <> string.inspect(found)
-                <> " expected "
-                <> string.inspect(expected)
-                <> context(c),
-              )
-          }
-        }
-      }
-    })
-    clean(c)
-  })
-
-  proptest.check("available lists what the session may hand a child", 50, case_generator(), fn(c) {
-    let c = prepare(b, c)
-    let h = b.host
-    let entries = child_models.available(h, c.home, info(c, c.parent_model))
-    let expected = expected_available(c)
-    // Two profiles on one extension with different endpoints list apart.
-    let shared =
-      c.groups
-      |> list.map(fn(group) { group.extension })
-      |> list.unique
-      |> list.length
-    proptest.bump(case shared < list.length(c.groups) {
-      True -> "shared_extension"
-      False -> "distinct_extension"
-    })
-    proptest.bump(case entries == expected {
-      True -> "order_agrees"
-      False -> "order_differs"
-    })
-    case entries == expected {
-      True -> Nil
-      False ->
-        fail(
-          "available listed "
-          <> string.inspect(entries)
-          <> " expected "
-          <> string.inspect(expected)
-          <> context(c),
+          },
         )
     }
-    // Every entry must come back as itself.
-    list.each(entries, fn(entry) {
-      let found =
-        name_of(child_models.resolve(h, c.home, info(c, c.parent_model), entry))
-      let wanted = list.find_map(expected, fn(other) {
+  })
+  clean(c)
+}
+
+fn bare_model_moves(b: Bench, c: Case) -> Nil {
+  let c = prepare(b, c)
+  let h = b.host
+  list.each(c.requests, fn(request) {
+    case qualified(c, request) {
+      // A named profile's model is the exporter's business, not this one's.
+      Some(_) -> Nil
+      None -> {
+        let found =
+          name_of(child_models.resolve(
+            h,
+            c.home,
+            info(c, c.parent_model),
+            request,
+          ))
+        let wanted = case request {
+          "" -> c.parent_model
+          _ -> request
+        }
+        let expected = expected_move(c, wanted)
+        proptest.bump(case found == expected {
+          True -> "agrees"
+          False -> "differs"
+        })
+        case found == expected {
+          True -> Nil
+          False ->
+            fail(
+              "bare "
+              <> string.inspect(request)
+              <> " answered "
+              <> string.inspect(found)
+              <> " expected "
+              <> string.inspect(expected)
+              <> context(c),
+            )
+        }
+      }
+    }
+  })
+  clean(c)
+}
+
+fn available_entries(b: Bench, c: Case) -> Nil {
+  let c = prepare(b, c)
+  let h = b.host
+  let entries = child_models.available(h, c.home, info(c, c.parent_model))
+  let expected = expected_available(c)
+  // Two profiles on one extension with different endpoints list apart.
+  let shared =
+    c.groups
+    |> list.map(fn(group) { group.extension })
+    |> list.unique
+    |> list.length
+  proptest.bump(case shared < list.length(c.groups) {
+    True -> "shared_extension"
+    False -> "distinct_extension"
+  })
+  proptest.bump(case entries == expected {
+    True -> "order_agrees"
+    False -> "order_differs"
+  })
+  case entries == expected {
+    True -> Nil
+    False ->
+      fail(
+        "available listed "
+        <> string.inspect(entries)
+        <> " expected "
+        <> string.inspect(expected)
+        <> context(c),
+      )
+  }
+  // Every entry must come back as itself.
+  list.each(entries, fn(entry) {
+    let found =
+      name_of(child_models.resolve(h, c.home, info(c, c.parent_model), entry))
+    let wanted =
+      list.find_map(expected, fn(other) {
         case other == entry {
           True -> Ok(other)
           False -> Error(Nil)
         }
       })
-      case wanted, found {
-        Ok(_), Ok(#(provider, model)) ->
-          case entry == provider <> "/" <> model {
-            True -> proptest.bump("self")
-            False ->
-              fail(
-                "entry "
-                <> string.inspect(entry)
-                <> " resolved to "
-                <> string.inspect(found)
-                <> context(c),
-              )
-          }
-        _, _ ->
-          fail(
-            "entry "
-            <> string.inspect(entry)
-            <> " resolved to "
-            <> string.inspect(found)
-            <> context(c),
-          )
-      }
-    })
-    clean(c)
+    case wanted, found {
+      Ok(_), Ok(#(provider, model)) ->
+        case entry == provider <> "/" <> model {
+          True -> proptest.bump("self")
+          False ->
+            fail(
+              "entry "
+              <> string.inspect(entry)
+              <> " resolved to "
+              <> string.inspect(found)
+              <> context(c),
+            )
+        }
+      _, _ ->
+        fail(
+          "entry "
+          <> string.inspect(entry)
+          <> " resolved to "
+          <> string.inspect(found)
+          <> context(c),
+        )
+    }
   })
+  clean(c)
+}
 
-  proptest.check("switching agrees with spawning on offered models", 50, case_generator(), fn(c) {
-    let c = prepare(b, c)
-    let h = b.host
-    list.each(c.requests, fn(request) {
-      let parent = info(c, c.parent_model)
-      let spawned = name_of(child_models.resolve(h, c.home, parent, request))
-      let switched = name_of(child_models.resolve_switch(h, c.home, parent, request))
-      let expected = case spawned {
-        Error(reason) -> Error(reason)
-        Ok(#(provider, model)) ->
-          case find(c, provider) {
-            Ok(profile) ->
-              case offers(c, profile, model) {
-                True -> Ok(#(provider, model))
-                False -> Error("unavailable")
-              }
-            Error(_) -> Error("unavailable")
-          }
-      }
-      proptest.bump(case switched == expected {
-        True -> "agrees"
-        False -> "differs"
-      })
-      case switched == expected {
-        True -> Nil
-        False ->
-          fail(
-            "switch of "
-            <> string.inspect(request)
-            <> " answered "
-            <> string.inspect(switched)
-            <> " expected "
-            <> string.inspect(expected)
-            <> context(c),
-          )
-      }
+fn switch_agrees(b: Bench, c: Case) -> Nil {
+  let c = prepare(b, c)
+  let h = b.host
+  list.each(c.requests, fn(request) {
+    let parent = info(c, c.parent_model)
+    let spawned = name_of(child_models.resolve(h, c.home, parent, request))
+    let switched =
+      name_of(child_models.resolve_switch(h, c.home, parent, request))
+    let expected = case spawned {
+      Error(reason) -> Error(reason)
+      Ok(#(provider, model)) ->
+        case find(c, provider) {
+          Ok(profile) ->
+            case offers(c, profile, model) {
+              True -> Ok(#(provider, model))
+              False -> Error("unavailable")
+            }
+          Error(_) -> Error("unavailable")
+        }
+    }
+    proptest.bump(case switched == expected {
+      True -> "agrees"
+      False -> "differs"
     })
-    clean(c)
+    case switched == expected {
+      True -> Nil
+      False ->
+        fail(
+          "switch of "
+          <> string.inspect(request)
+          <> " answered "
+          <> string.inspect(switched)
+          <> " expected "
+          <> string.inspect(expected)
+          <> context(c),
+        )
+    }
   })
+  clean(c)
+}
 
-  proptest.check("fits reports whether a session can move here", 50, case_generator(), fn(c) {
-    let c = prepare(b, c)
-    let h = b.host
-    let wants =
-      list.index_map(c.profiles, fn(profile, index) {
-        #(int.to_string(index), profile.name, profile.model)
-      })
-      |> list.append([
-        #("missing", "no-such-profile", "m1"),
-        #("slash", "no-such-profile", "a/b"),
-      ])
-    let found = child_models.fits(h, c.home, wants)
-    list.each(list.zip(wants, found), fn(pair) {
-      let #(want, fit) = pair
-      let #(has_profile, ok, alternatives) = expected_fit(c, want)
-      let agrees =
-        fit.session == want.0
-        && fit.profile == want.1
-        && fit.model == want.2
-        && fit.has_profile == has_profile
-        && fit.ok == ok
-        && list.sort(fit.alternatives, string.compare)
-          == list.sort(alternatives, string.compare)
-      proptest.bump(case agrees {
-        True -> "agrees"
-        False -> "differs"
-      })
-      case agrees {
-        True -> Nil
-        False ->
-          fail(
-            "fit of "
-            <> string.inspect(want)
-            <> " was "
-            <> string.inspect(fit)
-            <> " expected "
-            <> string.inspect(#(has_profile, ok, alternatives))
-            <> context(c),
-          )
-      }
+fn fits_reported(b: Bench, c: Case) -> Nil {
+  let c = prepare(b, c)
+  let h = b.host
+  let wants =
+    list.index_map(c.profiles, fn(profile, index) {
+      #(int.to_string(index), profile.name, profile.model)
     })
-    clean(c)
+    |> list.append([
+      #("missing", "no-such-profile", "m1"),
+      #("slash", "no-such-profile", "a/b"),
+    ])
+  let found = child_models.fits(h, c.home, wants)
+  list.each(list.zip(wants, found), fn(pair) {
+    let #(want, fit) = pair
+    let #(has_profile, ok, alternatives) = expected_fit(c, want)
+    let agrees =
+      fit.session == want.0
+      && fit.profile == want.1
+      && fit.model == want.2
+      && fit.has_profile == has_profile
+      && fit.ok == ok
+      && list.sort(fit.alternatives, string.compare)
+      == list.sort(alternatives, string.compare)
+    proptest.bump(case agrees {
+      True -> "agrees"
+      False -> "differs"
+    })
+    case agrees {
+      True -> Nil
+      False ->
+        fail(
+          "fit of "
+          <> string.inspect(want)
+          <> " was "
+          <> string.inspect(fit)
+          <> " expected "
+          <> string.inspect(#(has_profile, ok, alternatives))
+          <> context(c),
+        )
+    }
   })
-
-  io.println("done")
+  clean(c)
 }

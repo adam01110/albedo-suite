@@ -375,7 +375,11 @@ type ConfigFile {
 /// missing otherwise.
 fn read_config(home: String) -> Result(Dynamic, ConfigFile) {
   case credential_store.config(home) {
-    Ok(config) -> Ok(credential_store.to_dynamic(config))
+    Ok(config) ->
+      case dict.size(config) {
+        0 -> Error(Missing)
+        _ -> Ok(credential_store.to_dynamic(config))
+      }
     Error(reason) ->
       case reason == atom.create("invalid") {
         True -> Error(Invalid)

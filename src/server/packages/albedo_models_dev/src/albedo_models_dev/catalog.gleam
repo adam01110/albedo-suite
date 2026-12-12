@@ -157,16 +157,7 @@ fn unattributed(
       Ok(
         extension.ModelInfo(
           ..extension.blank_model(first.0, ""),
-          display_name: case
-            models
-            |> list.filter_map(fn(model) {
-              nonempty(model.5) |> option.to_result(Nil)
-            })
-            |> list.unique
-          {
-            [name] -> Some(name)
-            _ -> None
-          },
+          display_name: agreed_display_name(models),
           context_tokens: smallest(list.map(models, fn(model) { model.1 })),
           // The smallest window is the safe one to compact by, but another
           // provider's smaller output limit would cut this one's answers short.
@@ -179,6 +170,17 @@ fn unattributed(
         ),
       )
     }
+  }
+}
+
+fn agreed_display_name(models: List(IndexedModel)) -> Option(String) {
+  case
+    models
+    |> list.filter_map(fn(model) { nonempty(model.5) |> option.to_result(Nil) })
+    |> list.unique
+  {
+    [name] -> Some(name)
+    _ -> None
   }
 }
 

@@ -42,7 +42,7 @@ from typing import Protocol
 
 import albedo_hook as hook
 import albedo_trace
-from albedo_api import Host, HostError, PythonApi, Record, scoped_host
+from albedo_api import Host, HostError, PythonApi, Record, saved_source, scoped_host
 from albedo_api import nested_record as _record
 lazy from albedo_plugins import mcp_filters
 
@@ -125,6 +125,19 @@ def filter_bounded() -> _Bounded | None:
     return _STATE.bounded
 
 
+def _decode_source_operations(source: str, raw: object) -> list[Operation]:
+    if isinstance(raw, list):
+        operations: list[Operation] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise TypeError(f"malformed {source}.list entry")
+            operations.append(item)
+        return operations
+    if raw == {}:
+        return []
+    raise TypeError(f"expected list from {source}.list, got {type(raw).__name__}")
+
+
 async def _list_operations(host: Host, error_type: type[Exception]) -> list[Operation]:
     operations: list[Operation] = []
     for source in SOURCES:
@@ -134,15 +147,7 @@ async def _list_operations(host: Host, error_type: type[Exception]) -> list[Oper
             if getattr(error, "code", None) != "unavailable":
                 raise
             continue
-        if isinstance(raw, list):
-            for item in raw:
-                if not isinstance(item, dict):
-                    raise TypeError(f"malformed {source}.list entry")
-                operations.append(item)
-        elif raw != {}:
-            raise TypeError(
-                f"expected list from {source}.list, got {type(raw).__name__}"
-            )
+        operations.extend(_decode_source_operations(source, raw))
     return operations
 
 
@@ -419,7 +424,7 @@ class Events:
             raise TypeError("a filter is a callable: filter(event) -> bool")
 
         record = await self._host(
-            "mcp_events.set_filter", {"id": id, "source": mcp_filters.source(fn)}
+            "mcp_events.set_filter", {"id": id, "source": saved_source(fn)}
         )
         # Only a daemon that saved the filter may have this kernel run it.
         _FILTERS[id] = fn

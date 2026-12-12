@@ -47,38 +47,30 @@ func absoluteWorkspace(workspace string) string {
 }
 
 func (s *Service) PrepareOpen(ctx context.Context, options OpenOptions) (PreparedOpen, error) {
-	id, workspace, fresh := options.SessionID, options.Workspace, options.Fresh
-	absWorkspace := absoluteWorkspace(workspace)
+	absWorkspace := absoluteWorkspace(options.Workspace)
 
 	conn, err := s.Connect(ctx)
 	if err != nil {
 		return PreparedOpen{}, err
 	}
-
 	sessions, err := daemon.ListSessions(ctx, conn)
 	if err != nil {
 		return PreparedOpen{}, err
 	}
-
-	selectedID := ""
-	if id != "" {
-		resolved, matchErr := resolveSessionID(id, sessions)
-		if matchErr != nil {
-			return PreparedOpen{}, matchErr
-		}
-		selectedID = resolved
-	} else if options.Latest {
+	selectedID, err := resolveOptionalSessionID(options.SessionID, sessions)
+	if err != nil {
+		return PreparedOpen{}, err
+	}
+	if selectedID == "" && options.Latest {
 		if session, found := latestSessionIn(sessions, absWorkspace); found {
 			selectedID = session.ID
 		}
 	}
-
 	settings, err := daemon.GetSettings(ctx, conn)
 	if err != nil {
 		return PreparedOpen{}, err
 	}
 	configured := settings.Profiles.Active != ""
-
 	if !configured && (!options.Terminal || accessValue(options.CyberAccess) == "daybreak_blue") {
 		return PreparedOpen{}, errors.New("no model provider is configured; run albedo login in a terminal to set one up")
 	}
@@ -87,29 +79,64 @@ func (s *Service) PrepareOpen(ctx context.Context, options OpenOptions) (Prepare
 		return PreparedOpen{}, fmt.Errorf("no session has run in %s; run albedo new to start one", absWorkspace)
 	}
 
+	sessions, initial, err := selectInitialSession(ctx, conn, options, absWorkspace, selectedID, configured, sessions)
+	if err != nil {
+		return PreparedOpen{}, err
+	}
+	return PreparedOpen{
+		Connection:    conn,
+		Settings:      settings,
+		Sessions:      sessions,
+		Selected:      initial,
+		Workspace:     absWorkspace,
+		LoginRequired: !configured,
+	}, nil
+}
+
+func resolveOptionalSessionID(id string, sessions []daemon.Session) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+	return resolveSessionID(id, sessions)
+}
+
+func selectInitialSession(
+	ctx context.Context,
+	conn *daemon.Connection,
+	options OpenOptions,
+	absWorkspace, selectedID string,
+	configured bool,
+	sessions []daemon.Session,
+) ([]daemon.Session, *daemon.Session, error) {
 	var initial *daemon.Session
-	if selectedID != "" {
+	switch {
+	case selectedID != "":
 		captured, err := daemon.GetSession(ctx, conn, selectedID)
 		if err != nil {
-			return PreparedOpen{}, sessionLookupError(id, err)
+			return nil, nil, sessionLookupError(options.SessionID, err)
 		}
 		initial = &captured
-	} else if configured && (fresh || len(sessions) == 0) {
-		created, createErr := daemon.CreateSession(ctx, conn, daemon.CreateSessionRequest{Workspace: absWorkspace, CyberAccess: accessValue(options.CyberAccess)})
-		if createErr != nil {
-			return PreparedOpen{}, createErr
+	case configured && (options.Fresh || len(sessions) == 0):
+		created, err := daemon.CreateSession(ctx, conn, daemon.CreateSessionRequest{
+			Workspace:   absWorkspace,
+			CyberAccess: accessValue(options.CyberAccess),
+		})
+		if err != nil {
+			return nil, nil, err
 		}
 		initial = &created
+	default:
+		return sessions, nil, nil
 	}
+	return upsertSession(sessions, *initial), initial, nil
+}
 
-	if initial != nil {
-		if i := slices.IndexFunc(sessions, func(s daemon.Session) bool { return s.ID == initial.ID }); i >= 0 {
-			sessions[i] = *initial
-		} else {
-			sessions = append([]daemon.Session{*initial}, sessions...)
-		}
+func upsertSession(sessions []daemon.Session, session daemon.Session) []daemon.Session {
+	if i := slices.IndexFunc(sessions, func(existing daemon.Session) bool { return existing.ID == session.ID }); i >= 0 {
+		sessions[i] = session
+		return sessions
 	}
-	return PreparedOpen{Connection: conn, Settings: settings, Sessions: sessions, Selected: initial, Workspace: absWorkspace, LoginRequired: !configured}, nil
+	return append([]daemon.Session{session}, sessions...)
 }
 
 func (s *Service) RootSessions(ctx context.Context) ([]daemon.Session, error) {

@@ -221,38 +221,66 @@ fn complete_line(
   // Comments are free; every other line counts toward the event budget.
   let bytes = parser.event_bytes + parser.line_bytes
   let parser = Parser(..parser, fragments: [], line_bytes: 0, pending_cr: False)
+  case parser.ndjson {
+    True -> ndjson_line(parser, events, line, bytes)
+    False -> sse_line(parser, events, line, bytes)
+  }
+}
+
+/// Each non-blank NDJSON line is one event; blank lines are skipped.
+fn ndjson_line(
+  parser: Parser,
+  events: List(Event),
+  line: String,
+  bytes: Int,
+) -> Result(#(Parser, List(Event)), Error) {
   case line {
-    _ if parser.ndjson && bytes > parser.limit -> Error(EventTooLarge)
-    "" if parser.ndjson -> Ok(#(parser, events))
-    _ if parser.ndjson -> Ok(#(parser, [Event("", line), ..events]))
+    _ if bytes > parser.limit -> Error(EventTooLarge)
+    "" -> Ok(#(parser, events))
+    _ -> Ok(#(parser, [Event("", line), ..events]))
+  }
+}
+
+fn sse_line(
+  parser: Parser,
+  events: List(Event),
+  line: String,
+  bytes: Int,
+) -> Result(#(Parser, List(Event)), Error) {
+  case line {
     "" -> Ok(dispatch(parser, events))
     ":" <> _ -> Ok(#(parser, events))
     _ if bytes > parser.limit -> Error(EventTooLarge)
-    _ -> {
-      let parser = Parser(..parser, event_bytes: bytes)
-      case field(line) {
-        #("data", value) ->
-          Ok(#(Parser(..parser, data: [value, ..parser.data]), events))
-        #("event", value) ->
-          case string.contains(value, "\u{0000}") {
-            True -> Error(Malformed("invalid SSE field: event"))
-            False -> Ok(#(Parser(..parser, name: value), events))
-          }
-        // The SSE standard ignores an id with NUL and a retry that is not
-        // all digits.
-        #("id", value) ->
-          case string.contains(value, "\u{0000}") {
-            True -> Ok(#(parser, events))
-            False -> Ok(#(Parser(..parser, pending_id: value), events))
-          }
-        #("retry", value) ->
-          case all_digits(value), int.parse(value) {
-            True, Ok(ms) -> Ok(#(Parser(..parser, retry: Some(ms)), events))
-            _, _ -> Ok(#(parser, events))
-          }
-        _ -> Ok(#(parser, events))
+    _ -> apply_field(Parser(..parser, event_bytes: bytes), events, line)
+  }
+}
+
+fn apply_field(
+  parser: Parser,
+  events: List(Event),
+  line: String,
+) -> Result(#(Parser, List(Event)), Error) {
+  case field(line) {
+    #("data", value) ->
+      Ok(#(Parser(..parser, data: [value, ..parser.data]), events))
+    #("event", value) ->
+      case string.contains(value, "\u{0000}") {
+        True -> Error(Malformed("invalid SSE field: event"))
+        False -> Ok(#(Parser(..parser, name: value), events))
       }
-    }
+    // The SSE standard ignores an id with NUL and a retry that is not
+    // all digits.
+    #("id", value) ->
+      case string.contains(value, "\u{0000}") {
+        True -> Ok(#(parser, events))
+        False -> Ok(#(Parser(..parser, pending_id: value), events))
+      }
+    #("retry", value) ->
+      case all_digits(value), int.parse(value) {
+        True, Ok(ms) -> Ok(#(Parser(..parser, retry: Some(ms)), events))
+        _, _ -> Ok(#(parser, events))
+      }
+    _ -> Ok(#(parser, events))
   }
 }
 

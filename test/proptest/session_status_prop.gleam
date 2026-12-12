@@ -143,60 +143,22 @@ fn skip(model: Model) -> Model {
 
 fn apply(model: Model, event: Event) -> Model {
   case event {
-    TurnStart ->
-      case model.run {
-        None -> Model(..model, run: Some(fresh(TurnWork)))
-        Some(_) -> skip(model)
-      }
+    TurnStart -> start(model, TurnWork)
     TurnStageModel ->
-      case model.run {
-        Some(run) ->
-          Model(
-            ..model,
-            run: Some(RunModel(..run, stage: Some(session_info.Model))),
-          )
-        None -> skip(model)
-      }
+      update_run(model, fn(run) {
+        RunModel(..run, stage: Some(session_info.Model))
+      })
     TurnStageTool ->
-      case model.run {
-        Some(run) ->
-          Model(
-            ..model,
-            run: Some(RunModel(..run, stage: Some(session_info.Tool))),
-          )
-        None -> skip(model)
-      }
-    TurnEnd ->
-      case model.run {
-        Some(_) -> Model(..model, run: None)
-        None -> skip(model)
-      }
-    Interrupt ->
-      case model.run {
-        Some(run) -> Model(..model, run: Some(RunModel(..run, cancelled: True)))
-        None -> skip(model)
-      }
+      update_run(model, fn(run) {
+        RunModel(..run, stage: Some(session_info.Tool))
+      })
+    TurnEnd -> end_run(model)
+    Interrupt -> update_run(model, fn(run) { RunModel(..run, cancelled: True) })
     CompactionBegins ->
-      case model.run {
-        Some(run) ->
-          Model(..model, run: Some(RunModel(..run, compaction: True)))
-        None -> skip(model)
-      }
-    BackgroundStarts ->
-      case model.run {
-        None -> Model(..model, run: Some(fresh(BackgroundWork)))
-        Some(_) -> skip(model)
-      }
-    SummaryStarts ->
-      case model.run {
-        None -> Model(..model, run: Some(fresh(SummaryWork)))
-        Some(_) -> skip(model)
-      }
-    CompactionStarts ->
-      case model.run {
-        None -> Model(..model, run: Some(fresh(CompactionWork)))
-        Some(_) -> skip(model)
-      }
+      update_run(model, fn(run) { RunModel(..run, compaction: True) })
+    BackgroundStarts -> start(model, BackgroundWork)
+    SummaryStarts -> start(model, SummaryWork)
+    CompactionStarts -> start(model, CompactionWork)
     // A failed boot or a failed workspace probe blocks for good: no retry
     // timer, until a person acts or the workspace moves.
     KernelBlocks ->
@@ -229,6 +191,29 @@ fn apply(model: Model, event: Event) -> Model {
     FailureReleased -> Model(..model, holding_failure: False)
     ContextReadStarts -> Model(..model, composing: True)
     ContextReadEnds -> Model(..model, composing: False)
+  }
+}
+
+/// A run of `work` starts only while none is running.
+fn start(model: Model, work: Work) -> Model {
+  case model.run {
+    None -> Model(..model, run: Some(fresh(work)))
+    Some(_) -> skip(model)
+  }
+}
+
+/// Changes the running run; with none running the event is skipped.
+fn update_run(model: Model, change: fn(RunModel) -> RunModel) -> Model {
+  case model.run {
+    Some(run) -> Model(..model, run: Some(change(run)))
+    None -> skip(model)
+  }
+}
+
+fn end_run(model: Model) -> Model {
+  case model.run {
+    Some(_) -> Model(..model, run: None)
+    None -> skip(model)
   }
 }
 
@@ -323,19 +308,22 @@ fn expected_phase(model: Model) -> String {
         True -> "preparing"
         False -> "idle"
       }
-    Some(run) ->
-      case run.cancelled, run.compaction, run.work {
-        True, _, _ -> "interrupting"
-        False, True, _ -> "compacting"
-        False, False, CompactionWork -> "compacting"
-        False, False, BackgroundWork -> "generating"
-        False, False, SummaryWork -> "generating"
-        False, False, TurnWork ->
-          case run.stage {
-            Some(session_info.Tool) -> "running"
-            Some(_) -> "generating"
-            None -> "preparing"
-          }
+    Some(run) -> run_phase(run)
+  }
+}
+
+fn run_phase(run: RunModel) -> String {
+  case run.cancelled, run.compaction, run.work {
+    True, _, _ -> "interrupting"
+    False, True, _ -> "compacting"
+    False, False, CompactionWork -> "compacting"
+    False, False, BackgroundWork -> "generating"
+    False, False, SummaryWork -> "generating"
+    False, False, TurnWork ->
+      case run.stage {
+        Some(session_info.Tool) -> "running"
+        Some(_) -> "generating"
+        None -> "preparing"
       }
   }
 }
@@ -424,6 +412,7 @@ fn base_state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
     home: home,
     self: process.new_subject(),
     history: None,
+    held_prefix: None,
     results_settled: False,
     latest_usage: None,
     spent: None,
@@ -576,261 +565,285 @@ pub fn main() -> Nil {
   let base = base_state(home, host)
 
   proptest.check("status matches the model", 200, history(), fn(events) {
-    let model = replay(events)
-    let found = summarize(status_of(base, model, albedo_clock.monotonic_ms()))
-    let expected = model_summary(model)
-    proptest.bump(found.phase)
-    expect(
-      "status differs from the model: " <> string.inspect(events),
-      found,
-      expected,
-    )
+    status_matches_model(base, events)
   })
 
   proptest.check(
     "status invariants hold for every history",
     200,
     history(),
-    fn(events) {
-      let model = replay(events)
-      let status = status_of(base, model, albedo_clock.monotonic_ms())
-      let phase = session_activity.phase_name(status.phase)
-      let holds =
-        model.booting || model.workspace_reset || model.holding_failure
-      // Idle means the session has nothing to do: no run and no hold.
-      case phase, model.run, holds {
-        "idle", None, False -> Nil
-        "idle", _, _ ->
-          panic as { "idle while busy: " <> string.inspect(events) }
-        "preparing", None, True -> Nil
-        "preparing", Some(RunModel(work: TurnWork, stage: None, ..)), _ -> Nil
-        "preparing", _, _ ->
-          panic as { "preparing without a reason: " <> string.inspect(events) }
-        _, None, _ ->
-          panic as { "a phase without a run: " <> string.inspect(events) }
-        _, Some(_), _ -> Nil
-      }
-      // Only a running session names its run, and only a cancelled one asks
-      // for an interrupt.
-      case status.run_id, model.run {
-        Some(id), Some(_) ->
-          expect("unexpected run id: " <> string.inspect(events), id, run_id)
-        None, None -> Nil
-        None, Some(_) ->
-          panic as {
-            "a running session named no run: " <> string.inspect(events)
-          }
-        Some(_), None ->
-          panic as {
-            "a resting session named a run: " <> string.inspect(events)
-          }
-      }
-      case status.interrupt_requested, phase {
-        True, "interrupting" | False, "interrupting" -> Nil
-        True, other ->
-          panic as {
-            "interrupt requested while "
-            <> other
-            <> ": "
-            <> string.inspect(events)
-          }
-        False, _ -> Nil
-      }
-      // A client that reads no blocking reason must be able to start a turn,
-      // and a blocked session that knows why must say it.
-      case status.blocking_reason, blocked(model) {
-        None, False -> Nil
-        None, True ->
-          case model.blocking {
-            None -> proptest.bump("blocked_without_reason")
-            Some(_) ->
-              panic as { "a block lost its reason: " <> string.inspect(events) }
-          }
-        Some(_), True -> proptest.bump("blocked")
-        Some(_), False ->
-          panic as { "a reason without a block: " <> string.inspect(events) }
-      }
-      Nil
-    },
+    fn(events) { status_invariants(base, events) },
   )
 
   proptest.check(
     "unblocking restores the status the session had before",
     200,
     history(),
-    fn(events) {
-      // Start from a session that is not blocked, whatever the history left.
-      let before =
-        list.fold(events, initial(), apply)
-        |> fn(model) { Model(..model, retry_ms: 0, kernel_blocked: False) }
-      let now = albedo_clock.monotonic_ms()
-      // Block it the way a failed boot does, then unblock it the way a
-      // person's next message does.
-      let blocked_model = apply(before, KernelBlocks)
-      let after = apply(blocked_model, KernelUnblocks)
-      let before_status = summarize(status_of(base, before, now))
-      let blocked_status = summarize(status_of(base, blocked_model, now))
-      let after_status = summarize(status_of(base, after, now))
-      proptest.bump("unblock")
-      // The block shows up as a reason and nothing else.
-      expect(
-        "blocking changed more than the reason: " <> string.inspect(events),
-        blocked_status,
-        Summary(..before_status, blocking_reason: Some(kernel_error)),
-      )
-      expect(
-        "unblocking did not restore the status: " <> string.inspect(events),
-        after_status,
-        before_status,
-      )
-    },
+    fn(events) { unblock_restores(base, events) },
   )
 
   proptest.check(
     "a context read in flight leaves the status unchanged",
     100,
     history(),
-    fn(events) {
-      let model = replay(events)
-      let now = albedo_clock.monotonic_ms()
-      proptest.bump("context_read")
-      expect(
-        "a context read changed the status: " <> string.inspect(events),
-        summarize(status_of(base, Model(..model, composing: True), now)),
-        summarize(status_of(base, model, now)),
-      )
-    },
+    fn(events) { context_read_unchanged(base, events) },
   )
 
   proptest.check(
     "fields the status does not read never change it",
     100,
     history(),
-    fn(events) {
-      let model = replay(events)
-      let now = albedo_clock.monotonic_ms()
-      let state = with_run(base, model, now)
-      let idle =
-        session_activity.Status(session_activity.Idle, None, False, None, None)
-      let noisy =
-        session_state.State(
-          ..state,
-          title_revision: 7,
-          rest_token: 3,
-          boot_token: 1,
-          sequence: 9,
-          admitting: 2,
-          writing: 1,
-          results_settled: True,
-          acp: True,
-          generation: "other",
-          last_touch: 99,
-          prepared_head: Some(3),
-          closing: True,
-          moved: Some("elsewhere"),
-          finishing: True,
-          announced_status: Some(idle),
-          live_activity: session_activity.new(1234),
-          held: dict.from_list([#("input", 1)]),
-          progress_timer_token: 5,
-          output_published_at: 4,
-        )
-      proptest.bump("noisy")
-      expect(
-        "an unrelated field changed the status: " <> string.inspect(events),
-        summarize(session_state.current_status(noisy)),
-        summarize(session_state.current_status(state)),
-      )
-    },
+    fn(events) { unread_fields_ignored(base, events) },
   )
 
   proptest.check(
     "the status document carries the documented fields",
     200,
     history(),
-    fn(events) {
-      let model = replay(events)
-      let status = status_of(base, model, albedo_clock.monotonic_ms())
-      let document = decode_document(status)
-      let expected = model_summary(model)
-      let phases = [
-        "idle",
-        "preparing",
-        "interrupting",
-        "compacting",
-        "generating",
-        "running",
-      ]
-      proptest.bump("document_" <> document.phase)
-      case list.contains(phases, document.phase) {
-        True -> Nil
-        False ->
-          panic as {
-            "undocumented phase in the status document: " <> document.phase
-          }
-      }
-      expect(
-        "the document differs from the status: " <> string.inspect(events),
-        #(document.phase, document.run_id, document.interrupt_requested),
-        #(expected.phase, expected.run_id, expected.interrupt_requested),
-      )
-      case document.reason, expected.blocking_reason {
-        None, None -> Nil
-        Some(Reason(code, detail)), Some(reason) ->
-          expect(
-            "the blocking reason differs: " <> string.inspect(events),
-            #(code, detail),
-            #("inputs_blocked", reason),
-          )
-        _, _ ->
-          panic as {
-            "the blocking reason presence differs: " <> string.inspect(events)
-          }
-      }
-      case document.compaction, expected.compacting {
-        Some(_), True | None, False -> Nil
-        _, _ ->
-          panic as {
-            "the compaction window differs: " <> string.inspect(events)
-          }
-      }
-    },
+    fn(events) { document_fields(base, events) },
   )
 
   proptest.check(
     "retry_pending holds at its boundary",
     1,
     qcheck.return(Nil),
-    fn(_) {
-      // A zero deadline means no wait at all, even when monotonic time is
-      // negative; otherwise the wait lasts until the deadline.
-      list.each([-2, -1, 0, 1, 2], fn(deadline) {
-        list.each([-2, -1, 0, 1, 2], fn(now) {
-          let expected = deadline != 0 && now < deadline
-          proptest.bump(case expected {
-            True -> "pending"
-            False -> "past"
-          })
-          expect(
-            "retry_pending("
-              <> int.to_string(deadline)
-              <> ", "
-              <> int.to_string(now)
-              <> ")",
-            session_state.retry_pending(deadline, now),
-            expected,
-          )
-        })
-      })
-      let assert True =
-        session_state.retry_pending(
-          1_000_000_000_000,
-          albedo_clock.monotonic_ms(),
-        )
-      Nil
-    },
+    fn(_) { retry_pending_boundary() },
   )
 
   runtime.stop(host)
   proptest.remove_tree(home)
+}
+
+fn status_matches_model(
+  base: session_state.State(Nil),
+  events: List(Event),
+) -> Nil {
+  let model = replay(events)
+  let found = summarize(status_of(base, model, albedo_clock.monotonic_ms()))
+  let expected = model_summary(model)
+  proptest.bump(found.phase)
+  expect(
+    "status differs from the model: " <> string.inspect(events),
+    found,
+    expected,
+  )
+}
+
+fn status_invariants(
+  base: session_state.State(Nil),
+  events: List(Event),
+) -> Nil {
+  let model = replay(events)
+  let status = status_of(base, model, albedo_clock.monotonic_ms())
+  let phase = session_activity.phase_name(status.phase)
+  let holds = model.booting || model.workspace_reset || model.holding_failure
+  // Idle means the session has nothing to do: no run and no hold.
+  case phase, model.run, holds {
+    "idle", None, False -> Nil
+    "idle", _, _ -> panic as { "idle while busy: " <> string.inspect(events) }
+    "preparing", None, True -> Nil
+    "preparing", Some(RunModel(work: TurnWork, stage: None, ..)), _ -> Nil
+    "preparing", _, _ ->
+      panic as { "preparing without a reason: " <> string.inspect(events) }
+    _, None, _ ->
+      panic as { "a phase without a run: " <> string.inspect(events) }
+    _, Some(_), _ -> Nil
+  }
+  // Only a running session names its run, and only a cancelled one asks
+  // for an interrupt.
+  case status.run_id, model.run {
+    Some(id), Some(_) ->
+      expect("unexpected run id: " <> string.inspect(events), id, run_id)
+    None, None -> Nil
+    None, Some(_) ->
+      panic as { "a running session named no run: " <> string.inspect(events) }
+    Some(_), None ->
+      panic as { "a resting session named a run: " <> string.inspect(events) }
+  }
+  case status.interrupt_requested, phase {
+    True, "interrupting" | False, "interrupting" -> Nil
+    True, other ->
+      panic as {
+        "interrupt requested while " <> other <> ": " <> string.inspect(events)
+      }
+    False, _ -> Nil
+  }
+  check_blocking(model, status, events)
+}
+
+fn check_blocking(
+  model: Model,
+  status: session_activity.Status,
+  events: List(Event),
+) -> Nil {
+  // A client that reads no blocking reason must be able to start a turn,
+  // and a blocked session that knows why must say it.
+  case status.blocking_reason, blocked(model) {
+    None, False -> Nil
+    None, True ->
+      case model.blocking {
+        None -> proptest.bump("blocked_without_reason")
+        Some(_) ->
+          panic as { "a block lost its reason: " <> string.inspect(events) }
+      }
+    Some(_), True -> proptest.bump("blocked")
+    Some(_), False ->
+      panic as { "a reason without a block: " <> string.inspect(events) }
+  }
+}
+
+fn unblock_restores(
+  base: session_state.State(Nil),
+  events: List(Event),
+) -> Nil {
+  // Start from a session that is not blocked, whatever the history left.
+  let before =
+    list.fold(events, initial(), apply)
+    |> fn(model) { Model(..model, retry_ms: 0, kernel_blocked: False) }
+  let now = albedo_clock.monotonic_ms()
+  // Block it the way a failed boot does, then unblock it the way a
+  // person's next message does.
+  let blocked_model = apply(before, KernelBlocks)
+  let after = apply(blocked_model, KernelUnblocks)
+  let before_status = summarize(status_of(base, before, now))
+  let blocked_status = summarize(status_of(base, blocked_model, now))
+  let after_status = summarize(status_of(base, after, now))
+  proptest.bump("unblock")
+  // The block shows up as a reason and nothing else.
+  expect(
+    "blocking changed more than the reason: " <> string.inspect(events),
+    blocked_status,
+    Summary(..before_status, blocking_reason: Some(kernel_error)),
+  )
+  expect(
+    "unblocking did not restore the status: " <> string.inspect(events),
+    after_status,
+    before_status,
+  )
+}
+
+fn context_read_unchanged(
+  base: session_state.State(Nil),
+  events: List(Event),
+) -> Nil {
+  let model = replay(events)
+  let now = albedo_clock.monotonic_ms()
+  proptest.bump("context_read")
+  expect(
+    "a context read changed the status: " <> string.inspect(events),
+    summarize(status_of(base, Model(..model, composing: True), now)),
+    summarize(status_of(base, model, now)),
+  )
+}
+
+fn unread_fields_ignored(
+  base: session_state.State(Nil),
+  events: List(Event),
+) -> Nil {
+  let model = replay(events)
+  let now = albedo_clock.monotonic_ms()
+  let state = with_run(base, model, now)
+  let idle =
+    session_activity.Status(session_activity.Idle, None, False, None, None)
+  let noisy =
+    session_state.State(
+      ..state,
+      title_revision: 7,
+      rest_token: 3,
+      boot_token: 1,
+      sequence: 9,
+      admitting: 2,
+      writing: 1,
+      results_settled: True,
+      acp: True,
+      generation: "other",
+      last_touch: 99,
+      prepared_head: Some(3),
+      closing: True,
+      moved: Some("elsewhere"),
+      finishing: True,
+      announced_status: Some(idle),
+      live_activity: session_activity.new(1234),
+      held: dict.from_list([#("input", 1)]),
+      progress_timer_token: 5,
+      output_published_at: 4,
+    )
+  proptest.bump("noisy")
+  expect(
+    "an unrelated field changed the status: " <> string.inspect(events),
+    summarize(session_state.current_status(noisy)),
+    summarize(session_state.current_status(state)),
+  )
+}
+
+fn document_fields(base: session_state.State(Nil), events: List(Event)) -> Nil {
+  let model = replay(events)
+  let status = status_of(base, model, albedo_clock.monotonic_ms())
+  let document = decode_document(status)
+  let expected = model_summary(model)
+  let phases = [
+    "idle",
+    "preparing",
+    "interrupting",
+    "compacting",
+    "generating",
+    "running",
+  ]
+  proptest.bump("document_" <> document.phase)
+  case list.contains(phases, document.phase) {
+    True -> Nil
+    False ->
+      panic as {
+        "undocumented phase in the status document: " <> document.phase
+      }
+  }
+  expect(
+    "the document differs from the status: " <> string.inspect(events),
+    #(document.phase, document.run_id, document.interrupt_requested),
+    #(expected.phase, expected.run_id, expected.interrupt_requested),
+  )
+  case document.reason, expected.blocking_reason {
+    None, None -> Nil
+    Some(Reason(code, detail)), Some(reason) ->
+      expect(
+        "the blocking reason differs: " <> string.inspect(events),
+        #(code, detail),
+        #("inputs_blocked", reason),
+      )
+    _, _ ->
+      panic as {
+        "the blocking reason presence differs: " <> string.inspect(events)
+      }
+  }
+  case document.compaction, expected.compacting {
+    Some(_), True | None, False -> Nil
+    _, _ ->
+      panic as { "the compaction window differs: " <> string.inspect(events) }
+  }
+}
+
+fn retry_pending_boundary() -> Nil {
+  // A zero deadline means no wait at all, even when monotonic time is
+  // negative; otherwise the wait lasts until the deadline.
+  list.each([-2, -1, 0, 1, 2], fn(deadline) {
+    list.each([-2, -1, 0, 1, 2], fn(now) {
+      let expected = deadline != 0 && now < deadline
+      proptest.bump(case expected {
+        True -> "pending"
+        False -> "past"
+      })
+      expect(
+        "retry_pending("
+          <> int.to_string(deadline)
+          <> ", "
+          <> int.to_string(now)
+          <> ")",
+        session_state.retry_pending(deadline, now),
+        expected,
+      )
+    })
+  })
+  let assert True =
+    session_state.retry_pending(1_000_000_000_000, albedo_clock.monotonic_ms())
+  Nil
 }

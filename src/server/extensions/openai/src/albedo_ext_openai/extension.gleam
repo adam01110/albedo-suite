@@ -3,6 +3,7 @@
 import albedo_bytes/digest
 import albedo_ext_openai/accounts
 import albedo_ext_openai/fast
+import albedo_ext_openai/headers
 import albedo_file
 import albedo_http/body as request_body
 import albedo_model as types
@@ -21,7 +22,9 @@ import albedo_sdk/model_lists
 import albedo_sdk/network_context
 import albedo_sdk/profiles as configuration
 import albedo_sdk/rotation
+import albedo_sdk/sessions
 import albedo_sdk/settings
+import albedo_sdk/storage
 import albedo_sdk/token_count
 import albedo_sdk/usage_feed
 import gleam/bool
@@ -36,8 +39,8 @@ import gleam/string
 import gleam/string_tree.{type StringTree}
 import gleam/uri
 
-type Config {
-  Config(image_edge: Int)
+pub type Config {
+  Config(image_edge: Int, headers: dict.Dict(String, String))
 }
 
 pub fn extension() -> extension.Extension {
@@ -133,6 +136,7 @@ fn resolve(
       config.image_edge < 1,
       Error("imageEdge in config.json must be a positive number of pixels"),
     )
+    use extra_headers <- result.try(headers.validate(config.headers))
     let pool =
       pool_mode(
         context.home,
@@ -141,6 +145,8 @@ fn resolve(
         context.protocol,
         context.fast,
         context.keys,
+        extra_headers,
+        fn() { lookup_session_name(context.storage, context.session) },
       )
     use connection <- result.map(pool.current())
     let upstream = key_accounts.upstream(pool, connection, explain)
@@ -235,6 +241,8 @@ fn fast_mode(context: extension.ModelContext) -> extension.FastMode {
       context.protocol,
       context.fast,
       context.keys,
+      [],
+      fn() { "" },
     )
   use connection <- key_accounts.fast_mode(
     pool,
@@ -257,7 +265,7 @@ pub fn pool(
   protocol: types.Protocol,
   keys: KeyEnvironment,
 ) -> rotation.Pool(key_accounts.Connection) {
-  pool_mode(home, profile, session, protocol, False, keys)
+  pool_mode(home, profile, session, protocol, False, keys, [], fn() { "" })
 }
 
 /// A compatible profile polls the feed its endpoint host names, with the key
@@ -320,6 +328,8 @@ fn pool_mode(
   protocol: types.Protocol,
   fast_enabled: Bool,
   keys: KeyEnvironment,
+  extra_headers: List(headers.Header),
+  session_name: fn() -> String,
 ) -> rotation.Pool(key_accounts.Connection) {
   let account_profile = key_accounts.Profile(home, "openai", profile, keys)
   key_accounts.pool(
@@ -363,10 +373,18 @@ fn pool_mode(
         request,
         encoder(client),
       ))
+      let custom = case extra_headers {
+        [] -> []
+        _ -> headers.expand(extra_headers, session, session_name())
+      }
       albedo_openai.exchange(
         albedo_openai.Exchange(
           ..exchange,
-          headers: list.append(exchange.headers, identity_headers(session)),
+          headers: list.flatten([
+            exchange.headers,
+            identity_headers(session),
+            custom,
+          ]),
         ),
         network_context.transport(),
         reducer.reducer_with(client.protocol, cost.gateway),
@@ -385,19 +403,22 @@ pub fn identity_headers(session: String) -> List(#(String, String)) {
   let plain =
     session != ""
     && string.to_utf_codepoints(session)
-    |> list.all(fn(codepoint) {
-      let value = string.utf_codepoint_to_int(codepoint)
-      { value >= 48 && value <= 57 }
-      || { value >= 65 && value <= 90 }
-      || { value >= 97 && value <= 122 }
-      || value == 45
-      || value == 46
-      || value == 95
-    })
+    |> list.all(is_plain_session_codepoint)
   case plain {
     True -> [#("user-agent", user_agent), #("session-id", session)]
     False -> [#("user-agent", user_agent)]
   }
+}
+
+fn is_plain_session_codepoint(codepoint: UtfCodepoint) -> Bool {
+  let value = string.utf_codepoint_to_int(codepoint)
+  is_ascii_alnum_code(value) || value == 45 || value == 46 || value == 95
+}
+
+fn is_ascii_alnum_code(value: Int) -> Bool {
+  { value >= 48 && value <= 57 }
+  || { value >= 65 && value <= 90 }
+  || { value >= 97 && value <= 122 }
 }
 
 /// The user agent of every request this extension sends.
@@ -426,7 +447,7 @@ fn explain(error: types.Error) -> Option(String) {
   }
 }
 
-fn config_decoder() -> decode.Decoder(Config) {
+pub fn config_decoder() -> decode.Decoder(Config) {
   // An endpoint that takes smaller images than albedo's own bound says so, and
   // images over it are refused or scaled like they are for Claude.
   use image_edge <- decode.optional_field(
@@ -434,7 +455,23 @@ fn config_decoder() -> decode.Decoder(Config) {
     None,
     decode.optional(decode.int),
   )
-  decode.success(Config(option.unwrap(image_edge, types.max_image_edge)))
+  use extra_headers <- decode.optional_field(
+    "headers",
+    None,
+    decode.optional(decode.dict(decode.string, decode.string)),
+  )
+  decode.success(Config(
+    option.unwrap(image_edge, types.max_image_edge),
+    option.unwrap(extra_headers, dict.new()),
+  ))
+}
+
+fn lookup_session_name(db: storage.Storage, session: String) -> String {
+  case sessions.names(db, [session]) {
+    Ok([names, ..]) ->
+      headers.session_name(names.given, names.family, names.title)
+    _ -> ""
+  }
 }
 
 fn models(

@@ -7,7 +7,7 @@ import os
 import re
 import signal
 import stat
-import tempfile
+lazy import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 

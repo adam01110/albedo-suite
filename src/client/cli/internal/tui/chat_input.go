@@ -108,7 +108,12 @@ func (m *ChatModel) handleOverlayKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	if key := msg.String(); m.questions.focused() && key != "pgup" && key != "pgdown" {
 		return m.handleQuestionsKey(msg), true
 	}
-	if m.questions.hasOpen() && m.questions.stowed && msg.String() == "tab" && m.TextArea.Value() == "" {
+	return m.handleBannerKey(msg)
+}
+
+func (m *ChatModel) handleBannerKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	emptyComposer := m.TextArea.Value() == ""
+	if m.questions.hasOpen() && m.questions.stowed && msg.String() == "tab" && emptyComposer {
 		m.questions.stowed = false
 		m.syncLayout()
 		return nil, true
@@ -117,14 +122,16 @@ func (m *ChatModel) handleOverlayKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		if cmd, handled := m.answerMoved(msg); handled {
 			return cmd, true
 		}
-	} else if m.movePending != nil && msg.String() == "enter" && m.TextArea.Value() == "" {
+	} else if m.movePending != nil && msg.String() == "enter" && emptyComposer {
 		id := m.SessionID
 		return func() tea.Msg { return ChatChecklistMsg{SessionID: id} }, true
 	}
-	if m.direnvAsk != "" && m.TextArea.Value() == "" {
-		if cmd, handled := m.answerDirenv(msg); handled {
-			return cmd, true
+	if m.localPrompt.Pending() && emptyComposer {
+		cmd, handled := m.localPrompt.Answer(msg)
+		if !m.localPrompt.Pending() {
+			m.syncLayout()
 		}
+		return cmd, handled
 	}
 	return nil, false
 }
@@ -217,24 +224,13 @@ func (m *ChatModel) handleChatShortcutKey(msg tea.KeyPressMsg, step backspaceSte
 	case "ctrl+shift+o":
 		return m.toggleLatestShell(), true
 	case "ctrl+shift+x":
-		for i := len(m.History.Entries()) - 1; i >= 0; i-- {
-			e := m.History.Entries()[i]
-			if e.Kind == EntryShell && e.ShellCommand != nil && e.ShellCommand.Status == "running" {
-				return m.cancelShellCommand(e.ShellCommand.ID), true
-			}
-		}
-		return nil, true
+		return m.cancelLatestRunningShell(), true
 	case "esc":
 		return m.handleEscKey()
 	case "ctrl+v":
 		return m.pasteImage(), true
 	case "backspace", "ctrl+h", "ctrl+w", "alt+backspace", "ctrl+backspace":
-		if step == deleteNothing || m.deleteMarker(true) {
-			return nil, true
-		}
-		if step == deleteWord {
-			return m.updateComposer(tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt}, nil), true
-		}
+		return m.handleBackspaceShortcut(step)
 	case "delete":
 		if m.deleteMarker(false) {
 			return nil, true
@@ -245,6 +241,25 @@ func (m *ChatModel) handleChatShortcutKey(msg tea.KeyPressMsg, step backspaceSte
 		if m.hostAuth != nil && m.hostAuth.here {
 			return m.signInCmd(), true
 		}
+	}
+	return nil, false
+}
+
+func (m *ChatModel) cancelLatestRunningShell() tea.Cmd {
+	for _, entry := range slices.Backward(m.History.Entries()) {
+		if entry.Kind == EntryShell && entry.ShellCommand != nil && entry.ShellCommand.Status == "running" {
+			return m.cancelShellCommand(entry.ShellCommand.ID)
+		}
+	}
+	return nil
+}
+
+func (m *ChatModel) handleBackspaceShortcut(step backspaceStep) (tea.Cmd, bool) {
+	if step == deleteNothing || m.deleteMarker(true) {
+		return nil, true
+	}
+	if step == deleteWord {
+		return m.updateComposer(tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt}, nil), true
 	}
 	return nil, false
 }
@@ -269,53 +284,29 @@ func (m *ChatModel) handleEscKey() (tea.Cmd, bool) {
 }
 
 func (m *ChatModel) handleNavAndSubmitKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
-	switch msg.String() {
+	switch key := msg.String(); key {
 	case "pgup", "pgdown":
 		delta := m.Viewport.Height()
-		if msg.String() == "pgup" {
+		if key == "pgup" {
 			delta = -delta
 		}
 		m.scrollBy(delta)
 		return nil, true
 	case "up":
-		if m.editing != nil && m.TextArea.Value() == m.editing.loaded {
-			return m.startQueueEdit(m.editing.id), true
-		}
-		if m.editing == nil && m.TextArea.Value() == "" {
-			if cmd := m.startQueueEdit(""); cmd != nil {
-				return cmd, true
-			}
-		}
-		if m.TextArea.Line() == 0 && m.TextArea.LineInfo().RowOffset == 0 {
-			m.scrollBy(-1)
-			return nil, true
-		}
+		return m.handleUpKey()
 	case "down":
 		if m.TextArea.Line() >= m.TextArea.LineCount()-1 && m.TextArea.LineInfo().RowOffset >= m.TextArea.LineInfo().Height-1 {
 			m.scrollBy(1)
 			return nil, true
 		}
 	case "shift+up", "shift+down":
-		m.jumpToYou(msg.String() == "shift+up")
+		m.jumpToYou(key == "shift+up")
 		return nil, true
 	case "ctrl+home", "ctrl+end":
-		m.Follow = msg.String() == "ctrl+end"
-		if !m.Follow {
-			if m.droppedSettledLines > 0 {
-				m.rebuildSettledLines()
-			}
-			m.scrollOffset = 0
-		}
-		m.refreshViewportContent()
+		m.jumpToBoundary(key == "ctrl+end")
 		return nil, true
 	case "ctrl+j", "ctrl+k":
-		if msg.String() == "ctrl+j" {
-			m.Flags.Diffs = !m.Flags.Diffs
-		} else {
-			m.Flags.Compaction = !m.Flags.Compaction
-		}
-		m.rebuildSettledLines()
-		m.refreshViewportContent()
+		m.toggleDisplayFlag(key == "ctrl+j")
 		return nil, true
 	case "ctrl+left":
 		// Bubbles wordLeft never terminates when everything before the cursor
@@ -329,6 +320,43 @@ func (m *ChatModel) handleNavAndSubmitKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.handleEnterKey(), true
 	}
 	return nil, false
+}
+
+func (m *ChatModel) handleUpKey() (tea.Cmd, bool) {
+	if m.editing != nil && m.TextArea.Value() == m.editing.loaded {
+		return m.startQueueEdit(m.editing.id), true
+	}
+	if m.editing == nil && m.TextArea.Value() == "" {
+		if cmd := m.startQueueEdit(""); cmd != nil {
+			return cmd, true
+		}
+	}
+	if m.TextArea.Line() == 0 && m.TextArea.LineInfo().RowOffset == 0 {
+		m.scrollBy(-1)
+		return nil, true
+	}
+	return nil, false
+}
+
+func (m *ChatModel) jumpToBoundary(toEnd bool) {
+	m.Follow = toEnd
+	if !m.Follow {
+		if m.droppedSettledLines > 0 {
+			m.rebuildSettledLines()
+		}
+		m.scrollOffset = 0
+	}
+	m.refreshViewportContent()
+}
+
+func (m *ChatModel) toggleDisplayFlag(diffs bool) {
+	if diffs {
+		m.Flags.Diffs = !m.Flags.Diffs
+	} else {
+		m.Flags.Compaction = !m.Flags.Compaction
+	}
+	m.rebuildSettledLines()
+	m.refreshViewportContent()
 }
 
 func (m *ChatModel) handleEnterKey() tea.Cmd {
@@ -811,44 +839,35 @@ func (m *ChatModel) submitInputCommand(command daemon.SessionCommand, input, tri
 	m.refreshViewportContent()
 }
 
+var staticSlashCommands = map[string]tea.Msg{
+	"/agents":       ChatOpenAgentsMsg{},
+	"/a":            ChatBackToSessionsMsg{},
+	"/sessions":     ChatBackToSessionsMsg{},
+	"/new":          ChatNewSessionMsg{},
+	"/persona":      ChatExecuteCommandMsg{Name: "/persona"},
+	"/personas":     ChatExecuteCommandMsg{Name: "/personas"},
+	"/model":        ChatOpenModelPickerMsg{},
+	"/extensions":   ChatOpenExtensionPickerMsg{},
+	"/plugins":      ChatOpenExtensionPickerMsg{},
+	"/tree":         ChatOpenTreePickerMsg{},
+	"/fork":         ChatOpenForkPickerMsg{},
+	"/quota":        ChatOpenQuotaMsg{},
+	"/usage":        ChatOpenUsageMsg{},
+	"/context":      ChatOpenContextInspectorMsg{},
+	"/ttl":          ChatOpenPageMsg{Command: "/ttl"},
+	"/requests":     ChatOpenPageMsg{Command: "/requests"},
+	"/webhooks":     ChatOpenWebhooksPageMsg{},
+	"/discord":      ChatOpenDiscordPageMsg{},
+	"/settings":     openSettingsMsg{},
+	"/config":       ChatOpenConfigPageMsg{},
+	"/skills":       ChatOpenCapabilityPageMsg{Kind: "skills"},
+	"/instructions": ChatOpenCapabilityPageMsg{Kind: "instructions"},
+	"/mcp":          ChatOpenCapabilityPageMsg{Kind: "mcp"},
+}
+
 func staticSlashCommandMsg(trimmed string) (tea.Msg, bool) {
-	switch trimmed {
-	case "/agents":
-		return ChatOpenAgentsMsg{}, true
-	case "/a", "/sessions":
-		return ChatBackToSessionsMsg{}, true
-	case "/new":
-		return ChatNewSessionMsg{}, true
-	case "/persona", "/personas":
-		return ChatExecuteCommandMsg{Name: trimmed}, true
-	case "/model":
-		return ChatOpenModelPickerMsg{}, true
-	case "/extensions", "/plugins":
-		return ChatOpenExtensionPickerMsg{}, true
-	case "/tree":
-		return ChatOpenTreePickerMsg{}, true
-	case "/fork":
-		return ChatOpenForkPickerMsg{}, true
-	case "/quota":
-		return ChatOpenQuotaMsg{}, true
-	case "/usage":
-		return ChatOpenUsageMsg{}, true
-	case "/context":
-		return ChatOpenContextInspectorMsg{}, true
-	case "/ttl", "/requests":
-		return ChatOpenPageMsg{Command: trimmed}, true
-	case "/webhooks":
-		return ChatOpenWebhooksPageMsg{}, true
-	case "/discord":
-		return ChatOpenDiscordPageMsg{}, true
-	case "/settings":
-		return openSettingsMsg{}, true
-	case "/config":
-		return ChatOpenConfigPageMsg{}, true
-	case "/skills", "/instructions", "/mcp":
-		return ChatOpenCapabilityPageMsg{Kind: trimmed[1:]}, true
-	}
-	return nil, false
+	msg, ok := staticSlashCommands[trimmed]
+	return msg, ok
 }
 
 func (m *ChatModel) appendStatusNote() {

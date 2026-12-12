@@ -13,7 +13,6 @@ import albedo/observation/tool_progress as progress
 import albedo/refusal
 import albedo/session/session_activity
 import albedo/session/side_question
-import albedo/storage/mail
 import albedo/storage/operations
 import albedo/usage/usage
 import albedo_clock
@@ -23,7 +22,6 @@ import albedo_sdk/compaction
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/kernel as sdk_kernel
 import albedo_sdk/page
-import albedo_sdk/transcript
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -64,24 +62,21 @@ pub type Event {
   Tool(
     call: types.ToolCall,
     output: String,
-    trace: Option(json.Json),
     progress_id: String,
     position: Int,
     failed: Bool,
   )
-  ToolWithImages(
+  /// `Tool` with the session's committed tool results, this one included, or
+  /// None when the ledger could not be read (albedo-suite).
+  CountedTool(
     call: types.ToolCall,
     output: String,
-    trace: Option(json.Json),
     progress_id: String,
     position: Int,
-    images: List(types.Image),
     failed: Bool,
-    /// The session's committed tool results, this one included, or None when
-    /// the ledger could not be read (albedo-suite).
     tool_calls: Option(Int),
   )
-  Note(entry_id: String, origin: String, text: String, mail: Option(json.Json))
+  Note(origin: String, text: String)
   Retry(run_id: String, attempt: Int, reason: String, delay_ms: Int)
   /// The usage of the session: the measurement of the last call, and the total
   /// cost of every call that it made. Each value can be absent alone: a reload
@@ -99,6 +94,7 @@ pub type Event {
     run_id: String,
     state: operations.TurnState,
     input_ids: List(String),
+    outcome: Option(#(String, String)),
   )
   Compacted(
     observation: Option(compaction.Observation),
@@ -114,6 +110,8 @@ pub type Event {
   /// A worker liveness handshake, never a public observation.
   Checkpoint
   ProviderStarted
+  /// A turn request showed its first output; never a public observation.
+  Responding
 }
 
 /// Why the session reports a failure outside a request.
@@ -144,6 +142,7 @@ pub type InvalidateKind {
   StaleSettings
   StaleCatalog
   StaleExtension
+  StaleCompaction
 }
 
 fn invalidate_kind_name(kind: InvalidateKind) -> String {
@@ -153,6 +152,7 @@ fn invalidate_kind_name(kind: InvalidateKind) -> String {
     StaleSettings -> "settings"
     StaleCatalog -> "catalog"
     StaleExtension -> "extension"
+    StaleCompaction -> "compaction"
   }
 }
 
@@ -161,7 +161,7 @@ pub fn error(message: String) -> Event {
 }
 
 pub fn note(origin: String, text: String) -> Event {
-  Note(mail.new_id(), origin, text, None)
+  Note(origin, text)
 }
 
 pub fn stream_event(
@@ -202,7 +202,7 @@ pub fn clear_tool_progress() -> Event {
   ToolProgress(None)
 }
 
-pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
+pub fn encode(sequence: Int, event: Event) -> json.Json {
   let #(kind, data) = case event {
     Status(value) -> #("status", status(value))
     Input(value, _) -> #("input", json.object([#("input", input(value))]))
@@ -225,7 +225,9 @@ pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
     Message(entry, replaces) -> #(
       "message",
       json.object([
-        #("entry", history_projection.encode(session, entry, 65_536)),
+        #("entry_id", json.string(entry.id)),
+        #("position", json.int(entry.position)),
+        #("kind", json.string(entry.kind)),
         #("replaces_live_ids", json.array(replaces, json.string)),
       ]),
     )
@@ -233,50 +235,19 @@ pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
       "tool_progress",
       json.object([#("progress", json.nullable(value, progress))]),
     )
-    Tool(call, output, trace, progress_id, position, failed) -> #(
+    Tool(call, _, progress_id, position, failed) -> #(
       "tool",
-      tool(
-        session,
-        call,
-        output,
-        trace,
-        progress_id,
-        position,
-        [],
-        failed,
-        None,
-      ),
+      tool_notice(call, progress_id, position, failed, None),
     )
-    ToolWithImages(
-      call,
-      output,
-      trace,
-      progress_id,
-      position,
-      images,
-      failed,
-      tool_calls,
-    ) -> #(
+    CountedTool(call, _, progress_id, position, failed, tool_calls) -> #(
       "tool",
-      tool(
-        session,
-        call,
-        output,
-        trace,
-        progress_id,
-        position,
-        images,
-        failed,
-        tool_calls,
-      ),
+      tool_notice(call, progress_id, position, failed, tool_calls),
     )
-    Note(id, origin, text, letter) -> #(
+    Note(origin, text) -> #(
       "note",
       json.object([
-        #("entry_id", json.string(id)),
         #("origin", json.string(sdk_http_api.scalar_prefix(origin, 256))),
         #("text", json.string(sdk_http_api.scalar_prefix(text, 262_144))),
-        #("mail", json.nullable(letter, fn(value) { value })),
       ]),
     )
     Retry(run_id, attempt, reason, delay_ms) -> #(
@@ -301,7 +272,7 @@ pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
         #("replaces_all_live", json.bool(replaces_all_live)),
       ]),
     )
-    TurnCompleted(run_id, state, ids) -> #(
+    TurnCompleted(run_id, state, ids, outcome) -> #(
       "turn_completed",
       json.object([
         #("run_id", json.string(run_id)),
@@ -309,6 +280,12 @@ pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
         #("input_ids", json.array(list.take(ids, 200), json.string)),
         #("input_count", json.int(list.length(ids))),
         #("truncated", json.bool(list.length(ids) > 200)),
+        #(
+          "outcome",
+          json.nullable(outcome, fn(reason) {
+            sdk_http_api.reason(reason.0, reason.1)
+          }),
+        ),
       ]),
     )
     Compacted(observation, evicted, summary) -> #(
@@ -321,8 +298,6 @@ pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
             json.string,
           ),
         ),
-        #("before_tokens", json.null()),
-        #("after_tokens", json.null()),
         #("evicted_entries", json.int(evicted)),
         #("summary", json.string(sdk_http_api.scalar_prefix(summary, 32_768))),
       ]),
@@ -347,7 +322,7 @@ pub fn encode(session: String, sequence: Int, event: Event) -> json.Json {
       "glances",
       json.object([#("glances", glances(values))]),
     )
-    Checkpoint | ProviderStarted -> #("checkpoint", json.null())
+    Checkpoint | ProviderStarted | Responding -> #("checkpoint", json.null())
   }
   json.object([
     #("type", json.string(kind)),
@@ -373,89 +348,19 @@ fn delta(
   })
 }
 
-fn tool(
-  session: String,
+fn tool_notice(
   call: types.ToolCall,
-  output: String,
-  trace: Option(json.Json),
   progress_id: String,
   position: Int,
-  images: List(types.Image),
   failed: Bool,
   tool_calls: Option(Int),
 ) -> json.Json {
-  // A large completed argument document is fetched from its durable entry;
-  // live publication never parses it merely to discard the value.
-  let arguments = case string.code_unit_size(call.arguments) <= 65_536 {
-    True -> transcript.argument_json(call.arguments)
-    False -> json.null()
-  }
-  let result = json.string(output)
-  let result_bytes = sdk_http_api.encoded_size(result)
-  let size =
-    sdk_http_api.encoded_size(arguments)
-    + result_bytes
-    + { option.map(trace, sdk_http_api.encoded_size) |> option.unwrap(0) }
-  // ACP snapshots have their own bounded allowance; a one-line edit should
-  // not force clients to fetch the same result again from history.
-  let snapshot_bytes = option.map(trace, snapshot_size) |> option.unwrap(0)
-  let complete =
-    string.code_unit_size(call.arguments) <= 65_536
-    && size <= 65_536 + int.min(snapshot_bytes, 262_144)
   json.object([
     #("entry_id", json.string(int.to_string(position))),
-    #("session_tool_calls", json.nullable(tool_calls, json.int)),
-    #(
-      "images",
-      json.array(
-        list.index_map(images, fn(image, index) {
-          let #(mime, width, height, bytes) = types.image_meta(image)
-          let field = "image-" <> int.to_string(index)
-          json.object([
-            #("mime_type", json.string(mime)),
-            #("width", json.int(width)),
-            #("height", json.int(height)),
-            #("original_bytes", json.int(bytes)),
-            #(
-              "reference",
-              json.object([
-                #(
-                  "url",
-                  json.string(
-                    "/sessions/"
-                    <> session
-                    <> "/history/"
-                    <> int.to_string(position)
-                    <> "/"
-                    <> field,
-                  ),
-                ),
-                #("field", json.string(field)),
-                #("bytes", json.int(bytes)),
-              ]),
-            ),
-          ])
-        }),
-        fn(value) { value },
-      ),
-    ),
+    #("position", json.int(position)),
     #("tool_call_id", json.string(call.id)),
     #("progress_call_id", json.string(progress_id)),
-    #("name", json.string(call.name)),
-    #("title", json.nullable(progress.call_title(call), json.string)),
-    #("arguments", case complete {
-      True -> arguments
-      False -> json.null()
-    }),
-    #("result", case complete {
-      True -> result
-      False -> json.null()
-    }),
-    #("trace", case complete {
-      True -> json.nullable(trace, fn(value) { value })
-      False -> json.null()
-    }),
-    #("content_complete", json.bool(complete)),
+    #("session_tool_calls", json.nullable(tool_calls, json.int)),
     #(
       "status",
       json.string(case failed {
@@ -463,41 +368,7 @@ fn tool(
         False -> "completed"
       }),
     ),
-    #("reference", case complete {
-      True -> json.null()
-      False ->
-        json.object([
-          #(
-            "url",
-            json.string(
-              "/sessions/" <> session <> "/history/" <> int.to_string(position),
-            ),
-          ),
-          #("field", json.string("result")),
-          #("bytes", json.int(result_bytes)),
-        ])
-    }),
   ])
-}
-
-fn snapshot_size(trace: json.Json) -> Int {
-  let text_size =
-    decode.map(decode.optional(decode.string), fn(text) {
-      json.nullable(text, json.string) |> sdk_http_api.encoded_size
-    })
-  let change = {
-    use old <- decode.optional_field("old_text", 0, text_size)
-    use new <- decode.optional_field("new_text", 0, text_size)
-    decode.success(old + new)
-  }
-  json.parse(
-    json.to_string(trace),
-    decode.field("changes", decode.list(change), decode.success),
-  )
-  |> result.map(fn(sizes) {
-    list.fold(sizes, 0, fn(total, size) { total + size })
-  })
-  |> result.unwrap(0)
 }
 
 pub fn kernel(facts: KernelFacts) -> json.Json {
@@ -587,10 +458,26 @@ pub fn status(value: session_activity.Status) -> json.Json {
           #("total", json.nullable(progress.total, json.int)),
           #("active", json.int(progress.active)),
           #("started_at", timestamp(progress.started_at)),
+          ..compaction_hook(progress.stage)
         ])
       }),
     ),
   ])
+}
+
+/// The hook a compaction hook stage is running, and whether it is asking
+/// the model.
+fn compaction_hook(
+  stage: compaction.ProgressStage,
+) -> List(#(String, json.Json)) {
+  case stage {
+    compaction.PreCompactHook(hook:, asking:) -> [
+      #("hook", json.string(hook)),
+      #("asking", json.bool(asking)),
+    ]
+    compaction.PostCompactHook(hook:) -> [#("hook", json.string(hook))]
+    _ -> []
+  }
 }
 
 pub fn activity(value: session_activity.Projection) -> json.Json {
@@ -675,7 +562,6 @@ pub fn progress(value: progress.Snapshot) -> json.Json {
     #("tool_call_id", json.nullable(value.tool_call_id, json.string)),
     #("name", json.string(value.name)),
     #("phase", json.string(progress.phase_name(value.phase))),
-    #("intent", json.string("unknown")),
     #("title", json.nullable(value.title, json.string)),
   ]
   json.object(case value.code {
@@ -743,7 +629,12 @@ pub fn input(value: operations.InputOutcome) -> json.Json {
           #("state", json.string(operations.turn_state_name(turn.state))),
           #("started_at", timestamp(turn.started_at)),
           #("ended_at", json.nullable(turn.ended_at, timestamp)),
-          #("outcome", json.null()),
+          #(
+            "outcome",
+            json.nullable(turn.outcome, fn(reason) {
+              sdk_http_api.reason(reason.0, reason.1)
+            }),
+          ),
         ])
       }),
     ),
@@ -788,24 +679,68 @@ fn usage_fields(
   spent: Option(types.Cost),
 ) -> List(#(String, json.Json)) {
   let tokens = option.then(metadata, fn(value) { value.tokens })
-  let counter = fn(read) { json.nullable(option.map(tokens, read), json.int) }
   let #(missed, drifted) =
     usage.loss_tokens(option.then(metadata, fn(value) { value.cache_loss }))
+  list.flatten([
+    [
+      #(
+        "model",
+        json.nullable(
+          option.map(metadata, fn(value) { value.model }),
+          json.string,
+        ),
+      ),
+      #(
+        "observed_at",
+        json.nullable(
+          option.map(metadata, fn(value) { value.recorded_at }),
+          timestamp,
+        ),
+      ),
+    ],
+    token_fields(tokens),
+    [
+      #(
+        "elapsed_ms",
+        json.nullable(
+          option.then(metadata, fn(value) { value.elapsed_ms }),
+          json.int,
+        ),
+      ),
+      #(
+        "tokens_per_second",
+        json.nullable(
+          option.then(metadata, usage.tokens_per_second),
+          json.float,
+        ),
+      ),
+      #(
+        "size",
+        json.nullable(
+          option.then(metadata, fn(value) { value.size }),
+          size.total_json,
+        ),
+      ),
+      #("cache_miss_tokens", json.nullable(missed, json.int)),
+      #("cache_drift_tokens", json.nullable(drifted, json.int)),
+      #("spent", cost(spent)),
+      #("cache_fade", case option.then(metadata, fn(value) { value.cache }) {
+        None -> json.array([], fn(value) { value })
+        Some(fade) ->
+          json.array(list.take(fade.steps, 200), fn(step) {
+            json.object([
+              #("at", timestamp(fade.anchor_ms + step.after_ms)),
+              #("cached_tokens", json.nullable(step.cached, json.int)),
+            ])
+          })
+      }),
+    ],
+  ])
+}
+
+fn token_fields(tokens: Option(usage.Tokens)) -> List(#(String, json.Json)) {
+  let counter = fn(read) { json.nullable(option.map(tokens, read), json.int) }
   [
-    #(
-      "model",
-      json.nullable(
-        option.map(metadata, fn(value) { value.model }),
-        json.string,
-      ),
-    ),
-    #(
-      "observed_at",
-      json.nullable(
-        option.map(metadata, fn(value) { value.recorded_at }),
-        timestamp,
-      ),
-    ),
     #("prompt_tokens", counter(fn(value) { value.prompt_tokens })),
     #(
       "cached_prompt_tokens",
@@ -826,39 +761,6 @@ fn usage_fields(
       "total_tokens",
       counter(fn(value) { value.prompt_tokens + value.completion_tokens }),
     ),
-    #(
-      "elapsed_ms",
-      json.nullable(
-        option.then(metadata, fn(value) { value.elapsed_ms }),
-        json.int,
-      ),
-    ),
-    #(
-      "tokens_per_second",
-      json.nullable(option.then(metadata, usage.tokens_per_second), json.float),
-    ),
-    #(
-      "size",
-      json.nullable(
-        option.then(metadata, fn(value) { value.size }),
-        size.total_json,
-      ),
-    ),
-    #("cache_miss_tokens", json.nullable(missed, json.int)),
-    #("cache_drift_tokens", json.nullable(drifted, json.int)),
-    #("spent", cost(spent)),
-    #("context_window_tokens", json.null()),
-    #("cache_ttl_seconds", json.null()),
-    #("cache_fade", case option.then(metadata, fn(value) { value.cache }) {
-      None -> json.array([], fn(value) { value })
-      Some(fade) ->
-        json.array(list.take(fade.steps, 200), fn(step) {
-          json.object([
-            #("at", timestamp(fade.anchor_ms + step.after_ms)),
-            #("cached_tokens", json.nullable(step.cached, json.int)),
-          ])
-        })
-    }),
   ]
 }
 
@@ -875,62 +777,14 @@ pub fn observe(
 ) -> session_activity.Projection {
   let projection = session_activity.Projection(..projection, observed_at: now)
   case event {
-    Status(value) ->
-      case value.phase {
-        session_activity.Preparing ->
-          session_activity.Projection(..projection, streamed_answer: False)
-        _ -> projection
-      }
+    Status(value) -> observe_status(projection, value)
     Text(_, _, text) ->
       session_activity.output(projection, session_activity.AssistantLine, text)
     Thinking(_, _, text, _) ->
       session_activity.output(projection, session_activity.ThinkingLine, text)
-    Input(outcome, Some(display)) ->
-      case outcome.receipt.delivery {
-        Some(operations.Committed) ->
-          session_activity.input(
-            projection,
-            outcome.receipt.operation.id,
-            case display.source {
-              operations.DisplayChat | operations.DisplayContinue ->
-                session_activity.Chat
-              operations.DisplayMail -> session_activity.Agent
-              _ -> session_activity.System
-            },
-            display.text,
-          )
-        _ -> projection
-      }
-    Message(entry, _) -> {
-      let text =
-        list.filter_map(entry.parts, fn(part) {
-          case part {
-            history_projection.Text(_, value) -> Ok(value)
-            _ -> Error(Nil)
-          }
-        })
-        |> string.concat
-      case entry.kind {
-        "assistant" if text != "" ->
-          session_activity.answer(projection, entry.id, text)
-        "assistant" -> projection
-        "user" ->
-          case entry.input_id {
-            None ->
-              session_activity.append(
-                projection,
-                session_activity.InputLine,
-                text,
-              )
-            Some(_) -> projection
-          }
-        "thinking" -> projection
-        "note" | "compaction" | "image_fit" ->
-          session_activity.append(projection, session_activity.NoteLine, text)
-        _ -> projection
-      }
-    }
-    Tool(_, output, _, _, _, _) | ToolWithImages(_, output, _, _, _, _, _, _) -> {
+    Input(outcome, Some(display)) -> observe_input(projection, outcome, display)
+    Message(entry, _) -> observe_message(projection, entry)
+    Tool(_, output, _, _, _) | CountedTool(_, output, _, _, _, _) -> {
       let text =
         json.parse(
           output,
@@ -939,15 +793,71 @@ pub fn observe(
         |> result.unwrap(output)
       session_activity.append(projection, session_activity.ToolLine, text)
     }
-    Note(_, "agent", text, None) ->
+    Note("agent", text) ->
       session_activity.Projection(
         ..projection,
         latest_progress: Some(sdk_http_api.scalar_prefix(text, 512)),
       )
-    Note(_, _, text, _) ->
+    Note(_, text) ->
       session_activity.append(projection, session_activity.NoteLine, text)
     Failure(_, _, text) ->
       session_activity.append(projection, session_activity.ErrorLine, text)
     _ -> projection
+  }
+}
+
+fn observe_status(
+  projection: session_activity.Projection,
+  value: session_activity.Status,
+) -> session_activity.Projection {
+  case value.phase {
+    session_activity.Preparing ->
+      session_activity.Projection(..projection, streamed_answer: False)
+    _ -> projection
+  }
+}
+
+fn observe_input(
+  projection: session_activity.Projection,
+  outcome: operations.InputOutcome,
+  display: operations.Display,
+) -> session_activity.Projection {
+  case outcome.receipt.delivery {
+    Some(operations.Committed) ->
+      session_activity.input(
+        projection,
+        outcome.receipt.operation.id,
+        case display.source {
+          operations.DisplayChat | operations.DisplayContinue ->
+            session_activity.Chat
+          operations.DisplayMail -> session_activity.Agent
+          _ -> session_activity.System
+        },
+        display.text,
+      )
+    _ -> projection
+  }
+}
+
+fn observe_message(
+  projection: session_activity.Projection,
+  entry: history_projection.Entry,
+) -> session_activity.Projection {
+  let text =
+    list.filter_map(entry.parts, fn(part) {
+      case part {
+        history_projection.Text(_, value) -> Ok(value)
+        _ -> Error(Nil)
+      }
+    })
+    |> string.concat
+  case entry.kind, entry.input_id {
+    "assistant", _ if text != "" ->
+      session_activity.answer(projection, entry.id, text)
+    "user", None ->
+      session_activity.append(projection, session_activity.InputLine, text)
+    "note", _ | "compaction", _ | "image_fit", _ ->
+      session_activity.append(projection, session_activity.NoteLine, text)
+    _, _ -> projection
   }
 }

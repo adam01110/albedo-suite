@@ -50,7 +50,7 @@ pub fn main() -> Nil {
   store.query(ledger, fn(_) { Nil })
   assert session_cost.total(ledger, "a") == Some(1.0)
   assert session_cost.totals(ledger, ["a", "a"])("a") == Some(1.0)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   let _ = del_dir_r(home)
   io.println("Session cost: repeated sessions in a page are priced once passed")
 }

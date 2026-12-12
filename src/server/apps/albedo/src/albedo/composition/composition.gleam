@@ -23,6 +23,7 @@ import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/selection
 import albedo_sdk/settings
+import albedo_sdk/skills/catalog as skills
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/worktree as sdk_worktree
@@ -84,22 +85,13 @@ pub fn compose(
   let empty = Composition(selected, [], [], [], [], ledger, selection)
   let candidates = dependency_order([harness, ..selected])
   let names = list.map(candidates, fn(item) { item.name })
+  let offerings =
+    list.flat_map(selected, fn(item) {
+      skills.offerings(item.name, list.map(item.plugins, extension.plugin_kind))
+    })
   let composed =
     list.fold(candidates, empty, fn(composed, candidate) {
-      let active = list.map(composed.extensions, fn(item) { item.name })
-      let settled =
-        list.append(
-          active,
-          list.map(composed.failures, fn(item) { item.extension }),
-        )
-      // A requirement that is absent or already left out stops the
-      // dependent before it loads, prepares, or claims a name. One still
-      // pending is part of a cycle; `supported` settles it below.
-      let unmet =
-        list.filter(candidate.requires, fn(name) {
-          !list.contains(active, name)
-          && { !list.contains(names, name) || list.contains(settled, name) }
-        })
+      let unmet = unmet_requirements(composed, candidate, names)
       let #(static, load_failures) = case unmet {
         [] -> split(loaded(candidate, workspace))
         _ -> #([], [
@@ -113,6 +105,7 @@ pub fn compose(
         [] ->
           split(prepare(
             [candidate],
+            offerings,
             owner,
             ledger,
             session,
@@ -126,24 +119,7 @@ pub fn compose(
       let claimed =
         list.flatten([composed.static, composed.managed, static, managed])
       let failures = case failures {
-        [] ->
-          case
-            extension.module_clash(claimed),
-            extension.duplicate_capabilities(list.map(claimed, value)),
-            unbound_client_command(candidate, list.append(static, managed))
-          {
-            option.Some(reason), _, _ -> [broken(candidate.name, reason)]
-            option.None, True, _ -> [
-              broken(candidate.name, "it duplicates tools, commands, or routes"),
-            ]
-            option.None, False, option.Some(name) -> [
-              broken(
-                candidate.name,
-                "client binding " <> name <> " has no command in this extension",
-              ),
-            ]
-            option.None, False, option.None -> []
-          }
+        [] -> claim_failures(candidate, claimed, list.append(static, managed))
         _ -> failures
       }
       case failures {
@@ -173,6 +149,55 @@ pub fn compose(
         }
       }
     })
+  retain_supported(composed)
+}
+
+fn unmet_requirements(
+  composed: Composition,
+  candidate: extension.Extension,
+  names: List(String),
+) -> List(String) {
+  let active = list.map(composed.extensions, fn(item) { item.name })
+  let settled =
+    list.append(
+      active,
+      list.map(composed.failures, fn(item) { item.extension }),
+    )
+  // A requirement that is absent or already left out stops the
+  // dependent before it loads, prepares, or claims a name. One still
+  // pending is part of a cycle; `supported` settles it below.
+
+  list.filter(candidate.requires, fn(name) {
+    !list.contains(active, name)
+    && { !list.contains(names, name) || list.contains(settled, name) }
+  })
+}
+
+fn claim_failures(
+  candidate: extension.Extension,
+  claimed: List(extension.Prepared),
+  contributions: List(extension.Prepared),
+) -> List(extension.Prepared) {
+  case
+    extension.module_clash(claimed),
+    extension.duplicate_capabilities(list.map(claimed, value)),
+    unbound_client_command(candidate, contributions)
+  {
+    option.Some(reason), _, _ -> [broken(candidate.name, reason)]
+    option.None, True, _ -> [
+      broken(candidate.name, "it duplicates tools, commands, or routes"),
+    ]
+    option.None, False, option.Some(name) -> [
+      broken(
+        candidate.name,
+        "client binding " <> name <> " has no command in this extension",
+      ),
+    ]
+    option.None, False, option.None -> []
+  }
+}
+
+fn retain_supported(composed: Composition) -> Composition {
   let active = supported(composed.extensions)
   let names = list.map(active, fn(item) { item.name })
   let kept = fn(item: extension.Prepared) {
@@ -596,11 +621,11 @@ pub fn declared_python_modules(
   |> list.flat_map(fn(owner) {
     list.flat_map(owner.plugins, fn(plugin) {
       case plugin {
-        extension.ToolPlugin(
-          python_modules: modules,
-          shared_python_modules: shared,
-          ..,
-        ) -> list.append(modules, shared)
+        extension.ToolPlugin(contribution) ->
+          list.append(
+            contribution.python_modules,
+            contribution.shared_python_modules,
+          )
         extension.PythonPreloadPlugin(modules) -> modules
         _ -> []
       }
@@ -700,6 +725,7 @@ pub fn routes(composition: Composition) -> List(extension.Route) {
 /// resources it started itself.
 fn prepare(
   installed: List(extension.Extension),
+  offerings: List(String),
   owner: extension.PreparationOwner,
   ledger: store.Store,
   session: String,
@@ -713,6 +739,7 @@ fn prepare(
       extension.gate_preparation(
         extension.Preparation(
           owner,
+          offerings,
           mail.letters(),
           session,
           workspace,
@@ -753,14 +780,18 @@ fn prepare(
       }
     })
   })
-  |> list.flat_map(fn(item) {
-    let #(name, run) = item
-    case albedo_protect.guarded(run) {
-      Ok(option.Some(value)) -> [Ok(extension.Prepared(name, value))]
-      Ok(option.None) -> []
-      Error(error) -> [Error(broken(name, "it failed to prepare: " <> error))]
-    }
-  })
+  |> list.flat_map(run_preparation)
+}
+
+fn run_preparation(
+  item: #(String, fn() -> Result(option.Option(extension.Managed), String)),
+) -> List(Result(extension.Prepared, extension.Prepared)) {
+  let #(name, run) = item
+  case albedo_protect.guarded(run) {
+    Ok(option.Some(value)) -> [Ok(extension.Prepared(name, value))]
+    Ok(option.None) -> []
+    Error(error) -> [Error(broken(name, "it failed to prepare: " <> error))]
+  }
 }
 
 /// Release each contribution, newest first. A close that crashes is reported

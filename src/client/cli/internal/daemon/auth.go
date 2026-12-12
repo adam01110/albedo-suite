@@ -190,46 +190,62 @@ func StartSignInWithID(ctx context.Context, conn *Connection, id, provider, flow
 		return protocol.NewCreateLoginRequestWithBody(base, id, "application/json", body)
 	}, Body: json.RawMessage(frozen), Validator: &result.ETag, Policy: noRecovery, Timeout: signInTimeout}
 	for attempt := range 2 {
-		err = executeMutation(ctx, conn, op, []int{201, 200}, func(data []byte, _ int) error {
-			var w protocol.Login
-			if decodeErr := json.Unmarshal(data, &w); decodeErr != nil {
-				return decodeErr
-			}
-			if w.ID != id || w.Provider != provider {
-				return fieldError("login identity")
-			}
-			status, loginErr := loginValue(w, result.ETag)
-			if loginErr != nil {
-				return loginErr
-			}
-			result.URL = status.URL
-			return nil
-		})
+		err = submitSignInAttempt(ctx, conn, op, id, provider, &result)
 		if err == nil {
 			return result, nil
 		}
-		if _, uncertain := errors.AsType[*UncertainOutcomeError](err); !uncertain {
+		if !canRetryUncertainSignIn(ctx, err) {
 			return result, err
 		}
-		if ctx != nil && ctx.Err() != nil {
-			return result, err
-		}
-		status, lookupErr := PollSignIn(ctx, conn, id)
-		if lookupErr == nil {
-			if status.Provider != provider {
-				return result, fieldError("login provider")
-			}
-			result.URL, result.ETag = status.URL, status.ETag
-			return result, nil
-		}
-		if api, ok := errors.AsType[*APIError](lookupErr); ok && api.StatusCode == http.StatusGone {
-			return result, lookupErr
+		resolved, resolveErr := resolveUncertainSignIn(ctx, conn, id, provider, &result)
+		if resolved {
+			return result, resolveErr
 		}
 		if attempt == 1 {
 			return result, err
 		}
 	}
 	panic("unreachable login retry budget")
+}
+
+func submitSignInAttempt(ctx context.Context, conn *Connection, op operation, id, provider string, result *StartedSignIn) error {
+	return executeMutation(ctx, conn, op, []int{201, 200}, func(data []byte, _ int) error {
+		var wire protocol.Login
+		if decodeErr := json.Unmarshal(data, &wire); decodeErr != nil {
+			return decodeErr
+		}
+		if wire.ID != id || wire.Provider != provider {
+			return fieldError("login identity")
+		}
+		status, loginErr := loginValue(wire, result.ETag)
+		if loginErr != nil {
+			return loginErr
+		}
+		result.URL = status.URL
+		return nil
+	})
+}
+
+func canRetryUncertainSignIn(ctx context.Context, err error) bool {
+	if _, uncertain := errors.AsType[*UncertainOutcomeError](err); !uncertain {
+		return false
+	}
+	return ctx == nil || ctx.Err() == nil
+}
+
+func resolveUncertainSignIn(ctx context.Context, conn *Connection, id, provider string, result *StartedSignIn) (bool, error) {
+	status, lookupErr := PollSignIn(ctx, conn, id)
+	if lookupErr == nil {
+		if status.Provider != provider {
+			return true, fieldError("login provider")
+		}
+		result.URL, result.ETag = status.URL, status.ETag
+		return true, nil
+	}
+	if api, ok := errors.AsType[*APIError](lookupErr); ok && api.StatusCode == http.StatusGone {
+		return true, lookupErr
+	}
+	return false, nil
 }
 
 func PollSignIn(ctx context.Context, conn *Connection, id string) (SignInStatus, error) {

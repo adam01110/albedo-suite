@@ -71,6 +71,10 @@ HARNESS_UNSUPPORTED = {
     "test_cargo_runs_through_mbx_without_what_keeps_builds_apart": (
         "the suite runs cargo build through RTK, which condenses its output"
     ),
+    "test/harness/fx_plugins_test.py::"
+    "test_view_diff_in_jj_only_worktree_from_subdir_file_and_nested_cwd": (
+        "jj 0.48 bases a new workspace on revsets.workspace-add, not @-"
+    ),
     "test/harness/kernel_link_test.py::"
     "test_a_frame_nested_past_the_reader_is_refused_as_invalid": (
         "Python 3.15's JSON reader no longer recurses on deep nesting"

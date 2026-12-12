@@ -244,7 +244,7 @@ class ModelCatalogReloadTests(unittest.TestCase):
             (
                 newest["default_context_tokens"],
                 newest["max_output_tokens"],
-                [effort["id"] for effort in newest["efforts"]],
+                newest["efforts"],
             ),
             (500000, 32000, ["low", "high"]),
         )
@@ -342,7 +342,7 @@ class ModelCatalogSelectionTests(unittest.TestCase):
         self.assertIsNone(shared["max_output_tokens"])
         self.assertEqual(shared["input_modalities"], ["image", "text"])
         self.assertEqual(
-            [effort["id"] for effort in shared["efforts"]], ["medium", "high"]
+            shared["efforts"], ["medium", "high"]
         )
         self.assertEqual(self.listed("openai"), [shared])
         # The reduced index must give the same answer after a daemon restart.
@@ -367,7 +367,7 @@ class ModelCatalogSelectionTests(unittest.TestCase):
         self.assertEqual(subscription["max_output_tokens"], 8000)
         self.assertEqual(subscription["input_modalities"], ["text", "image", "pdf"])
         self.assertEqual(
-            [effort["id"] for effort in subscription["efforts"]],
+            subscription["efforts"],
             ["low", "medium", "high"],
         )
 
@@ -416,7 +416,7 @@ class ModelCatalogSelectionTests(unittest.TestCase):
         with self.app.api(f"/models?{query}") as response:
             [model] = json.load(response)["items"]
         self.assertEqual(
-            [effort["id"] for effort in model["efforts"]], ["low", "medium", "high"]
+            model["efforts"], ["low", "medium", "high"]
         )
         # A corrupt catalog cannot establish that the model is absent.
         (self.app.home / "models.json").write_text("{")
@@ -501,12 +501,13 @@ class CodexCachedCatalogTests(unittest.TestCase):
             self.assertEqual(model["default_effort"], "high")
             self.assertEqual(model["default_effort_source"], "albedo")
             self.assertEqual(model["label"], "Codex fixture")
-            self.assertIsNone(facts[0]["default_effort"])
+            # Protocol 5 omits an unknown default effort.
+            self.assertIsNone(facts[0].get("default_effort"))
             self.assertEqual(model["default_context_tokens"], 200000)
             self.assertEqual(model["max_context_tokens"], 400000)
             self.assertEqual(model["input_modalities"], ["text", "image"])
             self.assertEqual(
-                [effort["id"] for effort in model["efforts"]], ["low", "high"]
+                model["efforts"], ["low", "high"]
             )
             app.restart()
             self.assertEqual([item["id"] for item in listed()], expected)

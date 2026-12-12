@@ -353,6 +353,9 @@ func (p SessionPatch) MarshalJSON() ([]byte, error) {
 	if p.Effort.present {
 		fields["effort"] = p.Effort
 	}
+	if p.FamilyRevision.present {
+		fields["family_revision"] = p.FamilyRevision
+	}
 	if p.Fast.present {
 		fields["fast"] = p.Fast
 	}
@@ -373,6 +376,9 @@ func (p SessionPatch) MarshalJSON() ([]byte, error) {
 	}
 	if p.Selection.present {
 		fields["selection"] = p.Selection
+	}
+	if p.Workspace.present {
+		fields["workspace"] = p.Workspace
 	}
 	return json.Marshal(fields)
 }

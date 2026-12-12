@@ -154,7 +154,7 @@ fn trigger_probes() -> Nil {
   report("one call at int64 max input", ledger)
   request(ledger, 2, max)
   report("a second call at int64 max input, same hour", ledger)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
 
   let ledger = trigger_ledger()
   request(ledger, 1, max / 2)
@@ -162,13 +162,13 @@ fn trigger_probes() -> Nil {
   report("two calls of half the int64 max each", ledger)
   request(ledger, 3, 10)
   report("a third, ordinary call after them", ledger)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
 
   let ledger = trigger_ledger()
   request(ledger, 1, -5)
   request(ledger, 2, 7)
   report("a call reporting a negative input count", ledger)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   Nil
 }
 

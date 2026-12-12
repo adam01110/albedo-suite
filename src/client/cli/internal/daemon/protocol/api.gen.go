@@ -5,7 +5,6 @@ package protocol
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -474,8 +473,8 @@ type CachePolicyEntry struct {
 	Evidence string `json:"evidence"`
 
 	// ID Opaque identity. Never infer a resource type or route from its contents.
-	ID    ID     `json:"id"`
-	Layer string `json:"layer"`
+	ID    ID                   `json:"id"`
+	Layer CachePolicyLayerName `json:"layer"`
 	Match struct {
 		Extension []string `json:"extension" nullable:"true"`
 		Host      []string `json:"host" nullable:"true"`
@@ -497,11 +496,14 @@ type CachePolicyEntry struct {
 
 // CachePolicyLayer defines model for CachePolicyLayer.
 type CachePolicyLayer struct {
-	Error  *SafeReason `json:"error" nullable:"true"`
-	Loaded bool        `json:"loaded"`
-	Name   string      `json:"name"`
-	Path   string      `json:"path"`
+	Error  *SafeReason          `json:"error" nullable:"true"`
+	Loaded bool                 `json:"loaded"`
+	Name   CachePolicyLayerName `json:"name"`
+	Path   string               `json:"path"`
 }
+
+// CachePolicyLayerName defines model for CachePolicyLayerName.
+type CachePolicyLayerName = string
 
 // CachePolicyPage defines model for CachePolicyPage.
 type CachePolicyPage struct {
@@ -515,16 +517,6 @@ type CachePolicyPage struct {
 type CachePolicyReloadOutcome struct {
 	Failure *SafeReason `json:"failure" nullable:"true"`
 	State   string      `json:"state"`
-}
-
-// CachePrior defines model for CachePrior.
-type CachePrior struct {
-	Model *ID `json:"model" nullable:"true"`
-
-	// Provider Opaque identity. Never infer a resource type or route from its contents.
-	Provider   ID     `json:"provider"`
-	Source     string `json:"source"`
-	TTLSeconds *int64 `json:"ttl_seconds" nullable:"true"`
 }
 
 // CapabilitySettings defines model for CapabilitySettings.
@@ -672,6 +664,9 @@ type CheckpointPage struct {
 	Items     []Checkpoint `json:"items"`
 	Newer     *PageToken   `json:"newer" nullable:"true"`
 	Older     *PageToken   `json:"older" nullable:"true"`
+
+	// TurnOutcomes Recorded failure outcomes for failed turns whose entries appear on this page, keyed by run ID.
+	TurnOutcomes map[string]SafeReason `json:"turn_outcomes,omitempty"`
 }
 
 // ChildSessionIntent defines model for ChildSessionIntent.
@@ -722,7 +717,7 @@ type ChildSessionRequest struct {
 	Task    string     `json:"task"`
 }
 
-// CollectionBatch Examples: {"events":[{"data":{"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"session_id":"01a0fcea-2b00-7000-8000-000000000001","status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null}},"type":"activity"}]}
+// CollectionBatch Examples: {"events":[{"data":{"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"session_id":"01a0fcea-2b00-7000-8000-000000000001","status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null}},"type":"activity"}]}
 type CollectionBatch = json.RawMessage
 
 // CollectionInvalidateEvent defines model for CollectionInvalidateEvent.
@@ -766,13 +761,6 @@ type CollectionResetEvent struct {
 	Type string `json:"type"`
 }
 
-// CollectionSSE One parsed SSE event. Decode data as JSON and validate CollectionBatch separately; contentSchema is not asserted by ordinary JSON Schema validation. No event, id or retry fields are emitted.
-//
-// Examples: {"data":"{\"events\":[{\"type\":\"ready\",\"data\":{}},{\"type\":\"reset\",\"data\":{\"reason\":\"initial\"}}]}"}, {"data":"{\"events\":[{\"type\":\"activity\",\"data\":{\"session_id\":\"01a0fcea-2b00-7000-8000-000000000001\",\"cursor\":{\"generation\":\"J6kYj6IGcXyP3eMIp-WL3A\",\"sequence\":0},\"status\":{\"phase\":\"idle\",\"run_id\":null,\"interrupt_requested\":false,\"blocking_reason\":null},\"current_progress\":[],\"activity\":{\"lines\":[],\"output_scalars\":0,\"output_utf8_bytes\":0,\"observed_at\":\"2026-10-02T14:00:00Z\",\"latest_input\":null,\"latest_answer\":null}}}]}"}
-type CollectionSSE struct {
-	Data string `json:"data"`
-}
-
 // CommandInputRequest defines model for CommandInputRequest.
 type CommandInputRequest struct {
 	// Arguments Explicit domain payload: tool arguments, tool results, provider-private state, or extension data. JSON values of any type are allowed; no core resource uses this as its envelope.
@@ -786,21 +774,25 @@ type CommandInputRequest struct {
 
 // CompactionObservation defines model for CompactionObservation.
 type CompactionObservation struct {
-	AfterTokens    *Counter `json:"after_tokens" nullable:"true"`
-	BeforeTokens   *Counter `json:"before_tokens" nullable:"true"`
-	EvictedEntries Counter  `json:"evicted_entries"`
-	Strategy       *ID      `json:"strategy" nullable:"true"`
-	Summary        string   `json:"summary"`
+	EvictedEntries Counter `json:"evicted_entries"`
+	Strategy       *ID     `json:"strategy" nullable:"true"`
+	Summary        string  `json:"summary"`
 }
 
 // CompactionProgress Live progress for the current compaction, not a durable transcript entry. Counts cover the current stage or batch, not the whole compaction.
 type CompactionProgress struct {
-	Active    *int64 `json:"active,omitempty"`
-	Completed int64  `json:"completed"`
-	Stage     string `json:"stage"`
-	StartedAt string `json:"started_at"`
-	Strategy  string `json:"strategy"`
-	Total     *int64 `json:"total" nullable:"true"`
+	Active *int64 `json:"active,omitempty"`
+
+	// Asking Whether the pre_compact_hook stage's hook is waiting on the model's reply to a question it asked.
+	Asking    *bool `json:"asking,omitempty"`
+	Completed int64 `json:"completed"`
+
+	// Hook The hook a pre_compact_hook or post_compact_hook stage is running; hooks.json's commands run as one, named hooks.json.
+	Hook      *string `json:"hook,omitempty"`
+	Stage     string  `json:"stage"`
+	StartedAt string  `json:"started_at"`
+	Strategy  string  `json:"strategy"`
+	Total     *int64  `json:"total" nullable:"true"`
 }
 
 // CompactionReceipt defines model for CompactionReceipt.
@@ -827,18 +819,6 @@ type CompactionResult struct {
 	Observation       *CompactionObservation `json:"observation" nullable:"true"`
 	SelectionApplied  bool                   `json:"selection_applied"`
 	State             string                 `json:"state"`
-}
-
-// Composition defines model for Composition.
-type Composition struct {
-	Availability map[string]bool `json:"availability"`
-	Dependencies map[string][]ID `json:"dependencies"`
-
-	// DesiredRevision Opaque identity. Never infer a resource type or route from its contents.
-	DesiredRevision ID                     `json:"desired_revision"`
-	LoadedRevision  *ID                    `json:"loaded_revision" nullable:"true"`
-	NeedsReload     bool                   `json:"needs_reload"`
-	Quarantine      []QuarantineDiagnostic `json:"quarantine"`
 }
 
 // ConfigurationApplication defines model for ConfigurationApplication.
@@ -892,9 +872,6 @@ type ContextMediaTokens struct {
 	Video  Counter `json:"video"`
 }
 
-// ContextRead defines model for ContextRead.
-type ContextRead = json.RawMessage
-
 // ContextSection defines model for ContextSection.
 type ContextSection struct {
 	// ID Opaque identity. Never infer a resource type or route from its contents.
@@ -924,9 +901,8 @@ type ContextSectionPage struct {
 
 // ContextSummary defines model for ContextSummary.
 type ContextSummary struct {
-	CapturedAt          *Timestamp        `json:"captured_at" nullable:"true"`
-	Compaction          ContextCompaction `json:"compaction"`
-	ContextWindowTokens *Counter          `json:"context_window_tokens" nullable:"true"`
+	CapturedAt *Timestamp        `json:"captured_at" nullable:"true"`
+	Compaction ContextCompaction `json:"compaction"`
 
 	// MediaTokens Tokens the prepared request's pictures, audio and video take, priced the way the daemon sizes requests for the session's model before any correction. Clips are priced by how long they play where the model's wire publishes a rate. Sent with a ready snapshot.
 	MediaTokens *ContextMediaTokens `json:"media_tokens,omitempty"`
@@ -937,6 +913,7 @@ type ContextSummary struct {
 	Sections    []ContextSection    `json:"sections"`
 	SnapshotID  *ID                 `json:"snapshot_id" nullable:"true"`
 	State       string              `json:"state"`
+	Window      ContextWindow       `json:"window"`
 }
 
 // ContextWindow defines model for ContextWindow.
@@ -1313,6 +1290,14 @@ type DynamicJSON = json.RawMessage
 // ETag Strong opaque validator for the complete canonical representation.
 type ETag = string
 
+// EffectiveSelection Whether each discovered capability is enabled for this session once overrides and defaults are applied.
+type EffectiveSelection struct {
+	Extensions   map[string]bool `json:"extensions"`
+	Instructions map[string]bool `json:"instructions"`
+	MCP          map[string]bool `json:"mcp"`
+	Skills       map[string]bool `json:"skills"`
+}
+
 // EmptyRequest defines model for EmptyRequest.
 type EmptyRequest = map[string]any
 
@@ -1378,6 +1363,14 @@ type ExtensionSettingsChange struct {
 // ExtensionSettingsPatch defines model for ExtensionSettingsPatch.
 type ExtensionSettingsPatch struct {
 	Defaults PatchField[map[string]*bool] `json:"defaults,omitempty"`
+}
+
+// ExtensionSettingsRead The saved defaults and the installed extensions they resolve to. The ETag covers the defaults.
+type ExtensionSettingsRead struct {
+	Defaults map[string]bool `json:"defaults"`
+
+	// Inventory Every installed extension, disabled and quarantined ones included; never prepares a session.
+	Inventory []GlobalExtension `json:"inventory"`
 }
 
 // ExtensionSettingsResource defines model for ExtensionSettingsResource.
@@ -1618,7 +1611,10 @@ type HistoryEntry struct {
 		Name           string `json:"name"`
 		ProgressCallID *ID    `json:"progress_call_id" nullable:"true"`
 
-		// Status Outcome of the whole call, derived from the stored result exactly as the live tool event's status, so rows recorded before this field have it too.
+		// StartedAt When the tool call was issued, when recorded.
+		StartedAt *Timestamp `json:"started_at,omitempty" nullable:"true"`
+
+		// Status Whether the call is still running or settled with a completed or failed outcome.
 		Status string  `json:"status"`
 		Title  *string `json:"title,omitempty" nullable:"true"`
 
@@ -1650,6 +1646,9 @@ type HistoryPage struct {
 	Items     []HistoryEntry `json:"items"`
 	Newer     *PageToken     `json:"newer" nullable:"true"`
 	Older     *PageToken     `json:"older" nullable:"true"`
+
+	// TurnOutcomes Recorded failure outcomes for failed turns whose entries appear on this page, keyed by run ID.
+	TurnOutcomes map[string]SafeReason `json:"turn_outcomes,omitempty"`
 }
 
 // HistoryRead The requested view determines the item type. Empty pages are valid for either view.
@@ -1904,10 +1903,10 @@ type InputHold struct {
 // InputRequest defines model for InputRequest.
 type InputRequest = json.RawMessage
 
-// InterruptRequest defines model for InterruptRequest.
+// InterruptRequest run_id stops that run if it still runs, and through_input_order cancels the waiting inputs accepted up to that order; send both to stop only what the caller observed. Omit both to stop whatever runs when the session handles the request, and every input accepted by then.
 type InterruptRequest struct {
-	RunID             *ID     `json:"run_id" nullable:"true"`
-	ThroughInputOrder Counter `json:"through_input_order"`
+	RunID             *ID      `json:"run_id,omitempty" nullable:"true"`
+	ThroughInputOrder *Counter `json:"through_input_order,omitempty"`
 }
 
 // Interruption defines model for Interruption.
@@ -2474,9 +2473,6 @@ type Model struct {
 		TTLSeconds *Counter `json:"ttl_seconds" nullable:"true"`
 	} `json:"cache_policy"`
 
-	// CapKey Opaque identity. Never infer a resource type or route from its contents.
-	CapKey ID `json:"cap_key"`
-
 	// CompactAt The window the user saved for this model, below its own; null or absent follows the model.
 	CompactAt   *Counter `json:"compact_at,omitempty" nullable:"true"`
 	CyberAccess *struct {
@@ -2489,23 +2485,18 @@ type Model struct {
 	DefaultEffort          *string  `json:"default_effort,omitempty" nullable:"true"`
 	DefaultEffortSource    *string  `json:"default_effort_source,omitempty"`
 	EffectiveContextTokens *Counter `json:"effective_context_tokens" nullable:"true"`
-	Efforts                []struct {
-		ID    string `json:"id"`
-		Label string `json:"label"`
-	} `json:"efforts"`
+	Efforts                []string `json:"efforts"`
 
 	// ID Opaque identity. Never infer a resource type or route from its contents.
 	ID              ID       `json:"id"`
-	ImageEdge       *int64   `json:"image_edge" nullable:"true"`
 	InputModalities []string `json:"input_modalities"`
 
 	// Label Human-facing catalog name, or the model ID when unavailable.
-	Label            string     `json:"label"`
-	MaxContextTokens *Counter   `json:"max_context_tokens" nullable:"true"`
-	MaxOutputTokens  *Counter   `json:"max_output_tokens" nullable:"true"`
-	ObservedAt       *Timestamp `json:"observed_at" nullable:"true"`
-	Raised           bool       `json:"raised"`
-	Source           string     `json:"source"`
+	Label            string   `json:"label"`
+	MaxContextTokens *Counter `json:"max_context_tokens" nullable:"true"`
+	MaxOutputTokens  *Counter `json:"max_output_tokens" nullable:"true"`
+	Raised           bool     `json:"raised"`
+	Source           string   `json:"source"`
 }
 
 // ModelPage defines model for ModelPage.
@@ -2529,9 +2520,8 @@ type ModelReloadOutcome struct {
 
 // ModelSettings defines model for ModelSettings.
 type ModelSettings struct {
-	CacheTTLPriors []CachePrior     `json:"cache_ttl_priors"`
-	CompactAt      map[string]int64 `json:"compact_at,omitempty"`
-	RaisedCaps     map[string]bool  `json:"raised_caps"`
+	CompactAt  map[string]int64 `json:"compact_at,omitempty"`
+	RaisedCaps map[string]bool  `json:"raised_caps"`
 }
 
 // ModelSettingsChange defines model for ModelSettingsChange.
@@ -2561,7 +2551,7 @@ type ModelSettingsResource struct {
 type Move struct {
 	// Bindings What finish disarms here, listed from checklist on.
 	Bindings []MoveBinding `json:"bindings"`
-	Error    *MoveError    `json:"error" nullable:"true"`
+	Error    *SafeReason   `json:"error" nullable:"true"`
 	ID       string        `json:"id"`
 
 	// Lost What the target could not restore, such as the python namespace.
@@ -2594,19 +2584,12 @@ type MoveBinding struct {
 	Kind  string  `json:"kind"`
 	Label string  `json:"label"`
 
-	// NewURL The webhook url on the target to point senders at; null when the target has none.
+	// NewURL The webhook url on the target to point senders at, its path joined to the target's intake listener; null when the target has none.
 	NewURL *string `json:"new_url" nullable:"true"`
 
 	// OldURL The webhook url senders post to here.
 	OldURL *string `json:"old_url" nullable:"true"`
 	Status string  `json:"status"`
-}
-
-// MoveError defines model for MoveError.
-type MoveError struct {
-	// Code Why the move failed. `transfer_target_older` is a target too old to take a table version or column this daemon sends; moves go only from an older daemon to a newer one. `transfer_unsupported` is a target without an extension or table this daemon sends, because it is older or the extension failed to load there. `transfer_extension_unavailable` is a target whose extension failed to load. The detail is the target's own refusal, naming the first thing it lacks.
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
 }
 
 // MoveProgress defines model for MoveProgress.
@@ -3152,6 +3135,25 @@ type ProviderSettingsResource struct {
 	Value ProviderSettings `json:"value"`
 }
 
+// ProxyAnthropicMessage defines model for ProxyAnthropicMessage.
+type ProxyAnthropicMessage struct {
+	Content []struct {
+		Type any `json:"type"`
+	} `json:"content"`
+	ID           string `json:"id"`
+	Model        string `json:"model"`
+	Role         string `json:"role"`
+	StopReason   any    `json:"stop_reason"`
+	StopSequence any    `json:"stop_sequence" nullable:"true"`
+	Type         string `json:"type"`
+	Usage        struct {
+		CacheCreationInputTokens Counter `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     Counter `json:"cache_read_input_tokens"`
+		InputTokens              Counter `json:"input_tokens"`
+		OutputTokens             Counter `json:"output_tokens"`
+	} `json:"usage"`
+}
+
 // ProxyAudioPart defines model for ProxyAudioPart.
 type ProxyAudioPart struct {
 	InputAudio struct {
@@ -3234,6 +3236,32 @@ type ProxyError struct {
 		Param   *string `json:"param" nullable:"true"`
 		Type    string  `json:"type"`
 	} `json:"error"`
+	Type *string `json:"type,omitempty"`
+}
+
+// ProxyFile defines model for ProxyFile.
+type ProxyFile struct {
+	CreatedAt    string  `json:"created_at"`
+	Downloadable bool    `json:"downloadable"`
+	Filename     string  `json:"filename"`
+	ID           string  `json:"id"`
+	MimeType     string  `json:"mime_type"`
+	SizeBytes    Counter `json:"size_bytes"`
+	Type         string  `json:"type"`
+}
+
+// ProxyFileDeleted defines model for ProxyFileDeleted.
+type ProxyFileDeleted struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
+// ProxyFiles defines model for ProxyFiles.
+type ProxyFiles struct {
+	Data    []ProxyFile `json:"data"`
+	FirstID *string     `json:"first_id" nullable:"true"`
+	HasMore bool        `json:"has_more"`
+	LastID  *string     `json:"last_id" nullable:"true"`
 }
 
 // ProxyImagePart defines model for ProxyImagePart.
@@ -3255,8 +3283,39 @@ type ProxyMessage struct {
 	ToolCalls        []ProxyToolCall `json:"tool_calls,omitempty"`
 }
 
+// ProxyMessagesError defines model for ProxyMessagesError.
+type ProxyMessagesError struct {
+	Error struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+	Type string `json:"type"`
+}
+
+// ProxyMessagesRequest defines model for ProxyMessagesRequest.
+type ProxyMessagesRequest struct {
+	MaxTokens *int64 `json:"max_tokens,omitempty"`
+	Messages  []struct {
+		Content json.RawMessage `json:"content"`
+		Role    any             `json:"role"`
+	} `json:"messages"`
+	Model  string `json:"model"`
+	Stream *bool  `json:"stream,omitempty"`
+}
+
+// ProxyMessagesSSE Anthropic Messages stream events; each data object's `type` repeats its event name.
+type ProxyMessagesSSE struct {
+	Data  string `json:"data"`
+	Event any    `json:"event"`
+}
+
 // ProxyModel defines model for ProxyModel.
 type ProxyModel struct {
+	// Architecture What the model reads and writes, as OpenRouter lists it. Present only when a catalog lists the model's input modalities.
+	Architecture *struct {
+		InputModalities  []string `json:"input_modalities"`
+		OutputModalities []string `json:"output_modalities"`
+	} `json:"architecture,omitempty"`
 	Created Counter `json:"created"`
 
 	// Efforts Nonstandard. Reasoning efforts the model takes; empty when it takes none.
@@ -3334,13 +3393,6 @@ type ProxyUsage struct {
 		CachedTokens Counter `json:"cached_tokens"`
 	} `json:"prompt_tokens_details,omitempty"`
 	TotalTokens Counter `json:"total_tokens"`
-}
-
-// QuarantineDiagnostic defines model for QuarantineDiagnostic.
-type QuarantineDiagnostic struct {
-	// ID Opaque identity. Never infer a resource type or route from its contents.
-	ID     ID         `json:"id"`
-	Reason SafeReason `json:"reason"`
 }
 
 // QuestionAnswerEntry defines model for QuestionAnswerEntry.
@@ -3469,6 +3521,11 @@ type QueueOrder struct {
 	Ids []ID `json:"ids"`
 }
 
+// QuotaLatest defines model for QuotaLatest.
+type QuotaLatest struct {
+	Items []QuotaObservation `json:"items"`
+}
+
 // QuotaObservation defines model for QuotaObservation.
 type QuotaObservation struct {
 	// AccountID Opaque identity. Never infer a resource type or route from its contents.
@@ -3551,7 +3608,7 @@ type RequestRecordPage struct {
 
 // ResetBatch Leading reset and complete snapshot. Later events, if any, follow the snapshot cursor. Envelope cursor advances through every delivered event.
 //
-// Examples: {"cursor":0,"events":[{"data":{"reason":"initial"},"type":"reset"}],"generation":"J6kYj6IGcXyP3eMIp-WL3A","snapshot":{"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"activity_at":"2026-10-02T14:00:00Z","address":null,"automatic_name":"New session","closed":false,"composition":{"availability":{},"dependencies":{},"desired_revision":"composition-1","loaded_revision":null,"needs_reload":true,"quarantine":[]},"configuration_resource":{"etag":"\"session-config-1\"","url":"/sessions/01a0fcea-2b00-7000-8000-000000000001/configuration","value":{"effort":null,"id":"01a0fcea-2b00-7000-8000-000000000001","model":"example-model","name":"New session","preferences":{"archived":false,"pin_order":null,"pinned":false},"provider_profile":"personal","revision":"config-1","selection":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"workspace":"/workspace/project"}},"created_at":"2026-10-02T14:00:00Z","creation":{"resolved":{"effort":null,"model":"example-model","provider_profile":"personal","workspace":"/workspace/project"},"submitted":{"effort":null,"kind":"new","model":null,"name":null,"provider_profile":null,"workspace":"/workspace/project"}},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"depth":0,"effort":null,"family_revision":"family-1","glances":[],"history":{"high_water":0,"items":[],"newer":null,"older":null},"id":"01a0fcea-2b00-7000-8000-000000000001","input_order":0,"kernel":{"build":null,"instance_id":null,"live_job_count":0,"running_jobs":[],"stage":null,"stale":false,"staleness_reasons":[],"state":"none"},"location":{"host":null,"label":null,"path":"/workspace/project","user":null},"model":"example-model","name":"New session","parent_id":null,"pending_inputs":[],"preferences":{"archived":false,"opens":0,"pin_order":null,"pinned":false},"preview":{"text":"","transcript_count":0,"truncated":false},"provider_profile":"personal","revision":"config-1","root_id":"01a0fcea-2b00-7000-8000-000000000001","selection":{"effective":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"overrides":{"extensions":{},"instructions":{},"mcp":{},"skills":{}}},"shell_commands":[],"status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null},"usage":{"cache_fade":[],"cache_ttl_seconds":null,"cache_write_tokens":null,"cached_prompt_tokens":null,"completion_tokens":null,"context_window_tokens":null,"elapsed_ms":null,"model":null,"observed_at":null,"prompt_tokens":null,"tokens_per_second":null,"total_tokens":null},"workspace":"/workspace/project","workspace_change":null}}
+// Examples: {"cursor":0,"events":[{"data":{"reason":"initial"},"type":"reset"}],"generation":"J6kYj6IGcXyP3eMIp-WL3A","snapshot":{"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"activity_at":"2026-10-02T14:00:00Z","address":null,"automatic_name":"New session","closed":false,"configuration_etag":"\"session-config-1\"","context_window":null,"created_at":"2026-10-02T14:00:00Z","creation":{"resolved":{"effort":null,"model":"example-model","provider_profile":"personal","workspace":"/workspace/project"},"submitted":{"effort":null,"kind":"new","model":null,"name":null,"provider_profile":null,"workspace":"/workspace/project"}},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"depth":0,"effective_selection":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"effort":null,"family_revision":"family-1","fast":false,"glances":[],"history":{"high_water":0,"items":[],"newer":null,"older":null},"id":"01a0fcea-2b00-7000-8000-000000000001","input_order":0,"kernel":{"build":null,"instance_id":null,"live_job_count":0,"running_jobs":[],"stage":null,"stale":false,"staleness_reasons":[],"state":"none"},"location":{"host":null,"label":null,"path":"/workspace/project","user":null},"model":"example-model","name":"New session","parent_id":null,"pending_inputs":[],"preferences":{"archived":false,"opens":0,"pin_order":null,"pinned":false},"preview":{"text":"","transcript_count":0,"truncated":false},"provider_profile":"personal","role":"root","root_id":"01a0fcea-2b00-7000-8000-000000000001","shell_commands":[],"status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null},"usage":{"cache_fade":[],"cache_write_tokens":null,"cached_prompt_tokens":null,"completion_tokens":null,"elapsed_ms":null,"model":null,"observed_at":null,"prompt_tokens":null,"tokens_per_second":null,"total_tokens":null},"workspace":"/workspace/project"}}
 type ResetBatch struct {
 	Cursor Counter        `json:"cursor"`
 	Events []SessionEvent `json:"events"`
@@ -3559,7 +3616,7 @@ type ResetBatch struct {
 	// Generation 128 random bits encoded as unpadded base64url; new for each session actor lifetime.
 	Generation Generation `json:"generation"`
 
-	// Snapshot Examples: {"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"activity_at":"2026-10-02T14:00:00Z","address":null,"automatic_name":"New session","closed":false,"composition":{"availability":{},"dependencies":{},"desired_revision":"composition-1","loaded_revision":null,"needs_reload":true,"quarantine":[]},"configuration_resource":{"etag":"\"session-config-1\"","url":"/sessions/01a0fcea-2b00-7000-8000-000000000001/configuration","value":{"effort":null,"id":"01a0fcea-2b00-7000-8000-000000000001","model":"example-model","name":"New session","preferences":{"archived":false,"pin_order":null,"pinned":false},"provider_profile":"personal","revision":"config-1","selection":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"workspace":"/workspace/project"}},"created_at":"2026-10-02T14:00:00Z","creation":{"resolved":{"effort":null,"model":"example-model","provider_profile":"personal","workspace":"/workspace/project"},"submitted":{"effort":null,"kind":"new","model":null,"name":null,"provider_profile":null,"workspace":"/workspace/project"}},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"depth":0,"effort":null,"family_revision":"family-1","glances":[],"history":{"high_water":0,"items":[],"newer":null,"older":null},"id":"01a0fcea-2b00-7000-8000-000000000001","input_order":0,"kernel":{"build":null,"instance_id":null,"live_job_count":0,"running_jobs":[],"stage":null,"stale":false,"staleness_reasons":[],"state":"none"},"location":{"host":null,"label":null,"path":"/workspace/project","user":null},"model":"example-model","name":"New session","parent_id":null,"pending_inputs":[],"preferences":{"archived":false,"opens":0,"pin_order":null,"pinned":false},"preview":{"text":"","transcript_count":0,"truncated":false},"provider_profile":"personal","revision":"config-1","root_id":"01a0fcea-2b00-7000-8000-000000000001","selection":{"effective":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"overrides":{"extensions":{},"instructions":{},"mcp":{},"skills":{}}},"shell_commands":[],"status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null},"usage":{"cache_fade":[],"cache_ttl_seconds":null,"cache_write_tokens":null,"cached_prompt_tokens":null,"completion_tokens":null,"context_window_tokens":null,"elapsed_ms":null,"model":null,"observed_at":null,"prompt_tokens":null,"tokens_per_second":null,"total_tokens":null},"workspace":"/workspace/project","workspace_change":null}
+	// Snapshot Examples: {"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"activity_at":"2026-10-02T14:00:00Z","address":null,"automatic_name":"New session","closed":false,"configuration_etag":"\"session-config-1\"","context_window":null,"created_at":"2026-10-02T14:00:00Z","creation":{"resolved":{"effort":null,"model":"example-model","provider_profile":"personal","workspace":"/workspace/project"},"submitted":{"effort":null,"kind":"new","model":null,"name":null,"provider_profile":null,"workspace":"/workspace/project"}},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"depth":0,"effective_selection":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"effort":null,"family_revision":"family-1","fast":false,"glances":[],"history":{"high_water":0,"items":[],"newer":null,"older":null},"id":"01a0fcea-2b00-7000-8000-000000000001","input_order":0,"kernel":{"build":null,"instance_id":null,"live_job_count":0,"running_jobs":[],"stage":null,"stale":false,"staleness_reasons":[],"state":"none"},"location":{"host":null,"label":null,"path":"/workspace/project","user":null},"model":"example-model","name":"New session","parent_id":null,"pending_inputs":[],"preferences":{"archived":false,"opens":0,"pin_order":null,"pinned":false},"preview":{"text":"","transcript_count":0,"truncated":false},"provider_profile":"personal","role":"root","root_id":"01a0fcea-2b00-7000-8000-000000000001","shell_commands":[],"status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null},"usage":{"cache_fade":[],"cache_write_tokens":null,"cached_prompt_tokens":null,"completion_tokens":null,"elapsed_ms":null,"model":null,"observed_at":null,"prompt_tokens":null,"tokens_per_second":null,"total_tokens":null},"workspace":"/workspace/project"}
 	Snapshot Session `json:"snapshot"`
 }
 
@@ -3702,7 +3759,7 @@ type SelectionPatch struct {
 	Skills       NullablePatchField[map[string]*bool] `json:"skills,omitempty" nullable:"true"`
 }
 
-// Server Examples: {"build":"example-build","capabilities":{"collection_invalidation":1,"durable_inputs":1,"session_replay":1,"storage_report":1,"tool_progress":1},"digest":null,"extensions":[{"name":"work","version":1}],"instance_id":"instance-1","notices":[],"protocol":4,"quota":null,"state":"ready"}
+// Server Examples: {"build":"example-build","capabilities":{"collection_invalidation":1,"durable_inputs":1,"session_replay":1,"storage_report":1,"tool_progress":1},"digest":null,"extensions":[{"name":"work","version":1}],"instance_id":"instance-1","notices":[],"protocol":5,"state":"ready"}
 type Server struct {
 	// APIDigest Digest of the HTTP contract this daemon serves (docs/openapi.yaml without prose or examples), as cli/tools/apigen computes it. A client generated from a different digest may reject responses, so it refuses to attach and names the side to rebuild or restart. Absent from daemons that predate it.
 	APIDigest    *string          `json:"api_digest,omitempty"`
@@ -3710,11 +3767,8 @@ type Server struct {
 	Capabilities map[string]int64 `json:"capabilities"`
 
 	// Digest Content digest of the running code tree; update information, not attachment compatibility.
-	Digest *string `json:"digest" nullable:"true"`
-
-	// ExtensionInventory Returned only with include=extensions. Includes disabled and quarantined extensions; never prepares a session.
-	ExtensionInventory []GlobalExtension `json:"extension_inventory,omitempty"`
-	Extensions         []struct {
+	Digest     *string `json:"digest" nullable:"true"`
+	Extensions []struct {
 		// Name Opaque identity. Never infer a resource type or route from its contents.
 		Name    ID    `json:"name"`
 		Version int64 `json:"version"`
@@ -3730,11 +3784,9 @@ type Server struct {
 	} `json:"notices"`
 
 	// Pid OS process id of the daemon VM. Clients check it against daemon.json when present. Absent from daemons that predate this field.
-	Pid          *int64             `json:"pid,omitempty"`
-	Protocol     int64              `json:"protocol"`
-	Quota        []QuotaObservation `json:"quota" nullable:"true"`
-	QuotaHistory *QuotaPage         `json:"quota_history,omitempty"`
-	State        string             `json:"state"`
+	Pid      *int64 `json:"pid,omitempty"`
+	Protocol int64  `json:"protocol"`
+	State    string `json:"state"`
 }
 
 // Session defines model for Session.
@@ -3750,12 +3802,13 @@ type Session struct {
 	AssistantName *AssistantName `json:"assistant_name,omitempty" nullable:"true"`
 	AutomaticName string         `json:"automatic_name"`
 	Closed        bool           `json:"closed"`
-	Composition   Composition    `json:"composition"`
 
 	// ConfigurationEtag Strong opaque validator for the complete canonical representation.
-	ConfigurationEtag     *ETag                        `json:"configuration_etag,omitempty"`
-	ConfigurationResource SessionConfigurationResource `json:"configuration_resource"`
-	CreatedAt             *Timestamp                   `json:"created_at" nullable:"true"`
+	ConfigurationEtag ETag `json:"configuration_etag"`
+
+	// ContextWindow Tokens this session compacts against when it overrides the model's window; null follows the model.
+	ContextWindow *Counter   `json:"context_window" nullable:"true"`
+	CreatedAt     *Timestamp `json:"created_at" nullable:"true"`
 
 	// Creation Null only for stored sessions that predate immutable creation provenance. All newly admitted creations have provenance.
 	Creation        *Creation      `json:"creation" nullable:"true"`
@@ -3763,6 +3816,9 @@ type Session struct {
 	Cursor          *Cursor        `json:"cursor" nullable:"true"`
 	CyberAccess     *string        `json:"cyber_access,omitempty" nullable:"true"`
 	Depth           int64          `json:"depth"`
+
+	// EffectiveSelection Whether each discovered capability is enabled for this session once overrides and defaults are applied.
+	EffectiveSelection EffectiveSelection `json:"effective_selection"`
 
 	// Effort Saved reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null retains legacy unset behavior.
 	Effort *string `json:"effort" nullable:"true"`
@@ -3798,14 +3854,10 @@ type Session struct {
 	// Prompts Bounded metadata of the immutable prompt values on this session.
 	Prompts         *PromptMetadata `json:"prompts,omitempty" nullable:"true"`
 	ProviderProfile *ID             `json:"provider_profile" nullable:"true"`
-
-	// Revision Opaque identity. Never infer a resource type or route from its contents.
-	Revision ID     `json:"revision"`
-	Role     string `json:"role"`
+	Role            string          `json:"role"`
 
 	// RootID Opaque identity. Never infer a resource type or route from its contents.
-	RootID    ID               `json:"root_id"`
-	Selection SessionSelection `json:"selection"`
+	RootID ID `json:"root_id"`
 
 	// SessionCostUsd Session-wide estimated USD at catalog rates, excluding child sessions; null when any request is unpriced or unmetered.
 	SessionCostUsd *float64 `json:"session_cost_usd,omitempty" nullable:"true"`
@@ -3814,32 +3866,15 @@ type Session struct {
 	SessionToolCalls *int64         `json:"session_tool_calls,omitempty" nullable:"true"`
 	ShellCommands    []ShellCommand `json:"shell_commands"`
 	SideQuestion     *SideQuestion  `json:"side_question,omitempty" nullable:"true"`
-	StartedBy        *ID            `json:"started_by" nullable:"true"`
 	Status           SessionStatus  `json:"status"`
 	Usage            Usage          `json:"usage"`
 
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
-	Workspace       Workspace        `json:"workspace"`
-	WorkspaceChange *WorkspaceChange `json:"workspace_change" nullable:"true"`
+	Workspace Workspace `json:"workspace"`
 }
 
 // SessionBatch defines model for SessionBatch.
 type SessionBatch = json.RawMessage
-
-// SessionChange defines model for SessionChange.
-type SessionChange struct {
-	Move *struct {
-		AppliedCount  Counter  `json:"applied_count"`
-		AppliedIDs    []ID     `json:"applied_ids"`
-		DeferredCount Counter  `json:"deferred_count"`
-		DeferredIDs   []ID     `json:"deferred_ids"`
-		Truncated     bool     `json:"truncated"`
-		Warnings      Warnings `json:"warnings"`
-	} `json:"move" nullable:"true"`
-
-	// Session Examples: {"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"activity_at":"2026-10-02T14:00:00Z","address":null,"automatic_name":"New session","closed":false,"composition":{"availability":{},"dependencies":{},"desired_revision":"composition-1","loaded_revision":null,"needs_reload":true,"quarantine":[]},"configuration_resource":{"etag":"\"session-config-1\"","url":"/sessions/01a0fcea-2b00-7000-8000-000000000001/configuration","value":{"effort":null,"id":"01a0fcea-2b00-7000-8000-000000000001","model":"example-model","name":"New session","preferences":{"archived":false,"pin_order":null,"pinned":false},"provider_profile":"personal","revision":"config-1","selection":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"workspace":"/workspace/project"}},"created_at":"2026-10-02T14:00:00Z","creation":{"resolved":{"effort":null,"model":"example-model","provider_profile":"personal","workspace":"/workspace/project"},"submitted":{"effort":null,"kind":"new","model":null,"name":null,"provider_profile":null,"workspace":"/workspace/project"}},"current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"depth":0,"effort":null,"family_revision":"family-1","glances":[],"history":{"high_water":0,"items":[],"newer":null,"older":null},"id":"01a0fcea-2b00-7000-8000-000000000001","input_order":0,"kernel":{"build":null,"instance_id":null,"live_job_count":0,"running_jobs":[],"stage":null,"stale":false,"staleness_reasons":[],"state":"none"},"location":{"host":null,"label":null,"path":"/workspace/project","user":null},"model":"example-model","name":"New session","parent_id":null,"pending_inputs":[],"preferences":{"archived":false,"opens":0,"pin_order":null,"pinned":false},"preview":{"text":"","transcript_count":0,"truncated":false},"provider_profile":"personal","revision":"config-1","root_id":"01a0fcea-2b00-7000-8000-000000000001","selection":{"effective":{"extensions":{},"instructions":{},"mcp":{},"skills":{}},"overrides":{"extensions":{},"instructions":{},"mcp":{},"skills":{}}},"shell_commands":[],"status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null},"usage":{"cache_fade":[],"cache_ttl_seconds":null,"cache_write_tokens":null,"cached_prompt_tokens":null,"completion_tokens":null,"context_window_tokens":null,"elapsed_ms":null,"model":null,"observed_at":null,"prompt_tokens":null,"tokens_per_second":null,"total_tokens":null},"workspace":"/workspace/project","workspace_change":null}
-	Session Session `json:"session"`
-}
 
 // SessionCommittedEvent defines model for SessionCommittedEvent.
 type SessionCommittedEvent struct {
@@ -3904,8 +3939,16 @@ type SessionConfiguration struct {
 
 // SessionConfigurationChange defines model for SessionConfigurationChange.
 type SessionConfigurationChange struct {
-	Application ConfigurationApplication     `json:"application"`
-	Resource    SessionConfigurationResource `json:"resource"`
+	Application ConfigurationApplication `json:"application"`
+	Move        *struct {
+		AppliedCount  Counter  `json:"applied_count"`
+		AppliedIDs    []ID     `json:"applied_ids"`
+		DeferredCount Counter  `json:"deferred_count"`
+		DeferredIDs   []ID     `json:"deferred_ids"`
+		Truncated     bool     `json:"truncated"`
+		Warnings      Warnings `json:"warnings"`
+	} `json:"move,omitempty" nullable:"true"`
+	Resource SessionConfigurationResource `json:"resource"`
 }
 
 // SessionConfigurationResource defines model for SessionConfigurationResource.
@@ -4039,11 +4082,15 @@ type SessionMediaItem struct {
 
 // SessionMessageEvent defines model for SessionMessageEvent.
 type SessionMessageEvent struct {
+	// Data Notice that a durable history entry landed. Clients read the authoritative entry from GET /sessions/{id}/history.
 	Data struct {
-		Entry HistoryEntry `json:"entry"`
+		// EntryID Opaque identity. Never infer a resource type or route from its contents.
+		EntryID  ID      `json:"entry_id"`
+		Kind     string  `json:"kind"`
+		Position Counter `json:"position"`
 
 		// ReplacesLiveIDs Live message IDs whose streamed text this durable entry represents, in order, as an exact prefix. Empty when nothing of this entry streamed live. Always sent by daemons with capability acp_attachment.
-		ReplacesLiveIDs []ID `json:"replaces_live_ids,omitempty"`
+		ReplacesLiveIDs []ID `json:"replaces_live_ids"`
 	} `json:"data"`
 	Sequence Counter `json:"sequence"`
 	Type     string  `json:"type"`
@@ -4069,17 +4116,14 @@ type SessionMoved struct {
 // SessionNoteEvent defines model for SessionNoteEvent.
 type SessionNoteEvent struct {
 	Data struct {
-		// EntryID Opaque identity. Never infer a resource type or route from its contents.
-		EntryID ID            `json:"entry_id"`
-		Mail    *MailMetadata `json:"mail" nullable:"true"`
-		Origin  string        `json:"origin"`
-		Text    string        `json:"text"`
+		Origin string `json:"origin"`
+		Text   string `json:"text"`
 	} `json:"data"`
 	Sequence Counter `json:"sequence"`
 	Type     string  `json:"type"`
 }
 
-// SessionPage Examples: {"items":[{"active_output":[],"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"activity_at":"2026-10-02T14:00:00Z","address":null,"automatic_name":"New session","closed":false,"created_at":"2026-10-02T14:00:00Z","current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"depth":0,"effort":null,"id":"01a0fcea-2b00-7000-8000-000000000001","location":{"host":null,"label":null,"path":"/workspace/project","user":null},"model":"example-model","name":"New session","parent_id":null,"preferences":{"archived":false,"opens":0,"pin_order":null,"pinned":false},"preview":{"text":"","transcript_count":0,"truncated":false},"provider_profile":"personal","root_id":"01a0fcea-2b00-7000-8000-000000000001","status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null},"workspace":"/workspace/project"}],"next":null}
+// SessionPage Examples: {"items":[{"activity":{"latest_answer":null,"latest_input":null,"lines":[],"observed_at":"2026-10-02T14:00:00Z","output_scalars":0,"output_utf8_bytes":0},"activity_at":"2026-10-02T14:00:00Z","address":null,"automatic_name":"New session","closed":false,"configuration_etag":"\"config-1\"","created_at":"2026-10-02T14:00:00Z","current_progress":[],"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"depth":0,"effort":null,"fast":false,"id":"01a0fcea-2b00-7000-8000-000000000001","location":{"host":null,"label":null,"path":"/workspace/project","user":null},"model":"example-model","name":"New session","parent_id":null,"preferences":{"archived":false,"opens":0,"pin_order":null,"pinned":false},"preview":{"text":"","transcript_count":0,"truncated":false},"provider_profile":"personal","role":"root","root_id":"01a0fcea-2b00-7000-8000-000000000001","status":{"blocking_reason":null,"interrupt_requested":false,"phase":"idle","run_id":null},"workspace":"/workspace/project"}],"next":null}
 type SessionPage struct {
 	Family *struct {
 		// Revision Opaque identity. Never infer a resource type or route from its contents.
@@ -4098,7 +4142,7 @@ type SessionPage struct {
 	} `json:"total_cost,omitempty" nullable:"true"`
 }
 
-// SessionPatch Skill and instruction changes require catalog_revision. All fields validate and commit together.
+// SessionPatch Skill and instruction changes require catalog_revision. Moving the workspace takes workspace and family_revision alone. All fields validate and commit together.
 //
 // Examples: {"catalog_revision":"discovery-1","selection":{"extensions":{"browser":null},"skills":{"candidate-1":false}}}
 type SessionPatch struct {
@@ -4117,6 +4161,9 @@ type SessionPatch struct {
 	// Effort Saved reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null restores legacy unset behavior. Omission preserves the current choice.
 	Effort NullablePatchField[string] `json:"effort,omitempty" nullable:"true"`
 
+	// FamilyRevision Opaque identity. Never infer a resource type or route from its contents.
+	FamilyRevision PatchField[ID] `json:"family_revision,omitempty"`
+
 	// Fast Enable provider fast mode; enabling requires a supported capability and may affect billing.
 	Fast PatchField[bool] `json:"fast,omitempty"`
 
@@ -4133,6 +4180,9 @@ type SessionPatch struct {
 
 	// Selection Null map entry clears that override. Null entire map clears all overrides of that kind.
 	Selection PatchField[SelectionPatch] `json:"selection,omitempty"`
+
+	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
+	Workspace PatchField[Workspace] `json:"workspace,omitempty"`
 }
 
 // SessionPreferences defines model for SessionPreferences.
@@ -4142,9 +4192,6 @@ type SessionPreferences struct {
 	PinOrder *Counter `json:"pin_order" nullable:"true"`
 	Pinned   bool     `json:"pinned"`
 }
-
-// SessionRead defines model for SessionRead.
-type SessionRead = json.RawMessage
 
 // SessionReloadOutcome defines model for SessionReloadOutcome.
 type SessionReloadOutcome struct {
@@ -4167,24 +4214,6 @@ type SessionRetryEvent struct {
 	} `json:"data"`
 	Sequence Counter `json:"sequence"`
 	Type     string  `json:"type"`
-}
-
-// SessionSSE One parsed SSE event. Decode data as JSON and validate SessionBatch separately; contentSchema is not asserted by ordinary JSON Schema validation. No event, id or retry fields are emitted.
-//
-// Examples: {"data":"{\"generation\":\"J6kYj6IGcXyP3eMIp-WL3A\",\"cursor\":0,\"events\":[{\"type\":\"reset\",\"data\":{\"reason\":\"initial\"}}],\"snapshot\":{\"id\":\"01a0fcea-2b00-7000-8000-000000000001\",\"name\":\"New session\",\"automatic_name\":\"New session\",\"workspace\":\"/workspace/project\",\"location\":{\"host\":null,\"user\":null,\"path\":\"/workspace/project\",\"label\":null},\"parent_id\":null,\"root_id\":\"01a0fcea-2b00-7000-8000-000000000001\",\"address\":null,\"depth\":0,\"closed\":false,\"created_at\":\"2026-10-02T14:00:00Z\",\"activity_at\":\"2026-10-02T14:00:00Z\",\"provider_profile\":\"personal\",\"model\":\"example-model\",\"effort\":null,\"status\":{\"phase\":\"idle\",\"run_id\":null,\"interrupt_requested\":false,\"blocking_reason\":null},\"preview\":{\"text\":\"\",\"transcript_count\":0,\"truncated\":false},\"preferences\":{\"pinned\":false,\"pin_order\":null,\"archived\":false,\"opens\":0},\"current_progress\":[],\"activity\":{\"lines\":[],\"output_scalars\":0,\"output_utf8_bytes\":0,\"observed_at\":\"2026-10-02T14:00:00Z\",\"latest_input\":null,\"latest_answer\":null},\"cursor\":{\"generation\":\"J6kYj6IGcXyP3eMIp-WL3A\",\"sequence\":0},\"creation\":{\"submitted\":{\"kind\":\"new\",\"workspace\":\"/workspace/project\",\"name\":null,\"provider_profile\":null,\"model\":null,\"effort\":null},\"resolved\":{\"workspace\":\"/workspace/project\",\"provider_profile\":\"personal\",\"model\":\"example-model\",\"effort\":null}},\"revision\":\"config-1\",\"family_revision\":\"family-1\",\"configuration_resource\":{\"url\":\"/sessions/01a0fcea-2b00-7000-8000-000000000001/configuration\",\"etag\":\"\\\"session-config-1\\\"\",\"value\":{\"id\":\"01a0fcea-2b00-7000-8000-000000000001\",\"name\":\"New session\",\"workspace\":\"/workspace/project\",\"provider_profile\":\"personal\",\"model\":\"example-model\",\"effort\":null,\"preferences\":{\"pinned\":false,\"pin_order\":null,\"archived\":false},\"selection\":{\"extensions\":{},\"skills\":{},\"instructions\":{},\"mcp\":{}},\"revision\":\"config-1\"}},\"workspace_change\":null,\"selection\":{\"overrides\":{\"extensions\":{},\"skills\":{},\"instructions\":{},\"mcp\":{}},\"effective\":{\"extensions\":{},\"skills\":{},\"instructions\":{},\"mcp\":{}}},\"composition\":{\"desired_revision\":\"composition-1\",\"loaded_revision\":null,\"needs_reload\":true,\"dependencies\":{},\"quarantine\":[],\"availability\":{}},\"kernel\":{\"instance_id\":null,\"state\":\"none\",\"stage\":null,\"build\":null,\"stale\":false,\"staleness_reasons\":[],\"live_job_count\":0,\"running_jobs\":[]},\"pending_inputs\":[],\"input_order\":0,\"usage\":{\"model\":null,\"observed_at\":null,\"prompt_tokens\":null,\"cached_prompt_tokens\":null,\"cache_write_tokens\":null,\"completion_tokens\":null,\"total_tokens\":null,\"elapsed_ms\":null,\"tokens_per_second\":null,\"context_window_tokens\":null,\"cache_ttl_seconds\":null,\"cache_fade\":[]},\"history\":{\"items\":[],\"older\":null,\"newer\":null,\"high_water\":0},\"glances\":[]}}"}, {"data":"{\"generation\":\"J6kYj6IGcXyP3eMIp-WL3A\",\"cursor\":1,\"events\":[{\"type\":\"input\",\"sequence\":1,\"data\":{\"input\":{\"id\":\"01a0fcea-2b00-7000-8000-000000000002\",\"session_id\":\"01a0fcea-2b00-7000-8000-000000000001\",\"kind\":\"message\",\"admission\":\"accepted\",\"http_status\":202,\"problem\":null,\"accepted_at\":\"2026-10-02T14:00:00Z\",\"acceptance_order\":1,\"delivery\":\"pending\",\"blocking_reason\":null,\"transcript_position\":null,\"turn\":null,\"client_id\":\"draft-1\"}}}]}"}
-type SessionSSE struct {
-	Data string `json:"data"`
-}
-
-// SessionSelection defines model for SessionSelection.
-type SessionSelection struct {
-	Effective struct {
-		Extensions   map[string]bool `json:"extensions"`
-		Instructions map[string]bool `json:"instructions"`
-		MCP          map[string]bool `json:"mcp"`
-		Skills       map[string]bool `json:"skills"`
-	} `json:"effective"`
-	Overrides SelectionOverrides `json:"overrides"`
 }
 
 // SessionShellCommandEvent defines model for SessionShellCommandEvent.
@@ -4245,7 +4274,7 @@ type SessionSummary struct {
 	Closed        bool           `json:"closed"`
 
 	// ConfigurationEtag Strong opaque validator for the complete canonical representation.
-	ConfigurationEtag *ETag          `json:"configuration_etag,omitempty"`
+	ConfigurationEtag ETag           `json:"configuration_etag"`
 	CreatedAt         *Timestamp     `json:"created_at" nullable:"true"`
 	CurrentProgress   []ToolProgress `json:"current_progress"`
 	Cursor            *Cursor        `json:"cursor" nullable:"true"`
@@ -4286,7 +4315,6 @@ type SessionSummary struct {
 
 	// SessionToolCalls Committed tool results in the whole session, including history outside any loaded page; null when the ledger could not be read.
 	SessionToolCalls *int64        `json:"session_tool_calls,omitempty" nullable:"true"`
-	StartedBy        *ID           `json:"started_by" nullable:"true"`
 	Status           SessionStatus `json:"status"`
 
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
@@ -4326,31 +4354,23 @@ type SessionThinkingEvent struct {
 
 // SessionToolEvent defines model for SessionToolEvent.
 type SessionToolEvent struct {
+	// Data Notice that a tool call completed and its durable entry landed. Clients read arguments, result and trace from GET /sessions/{id}/history.
 	Data struct {
-		// Arguments Explicit domain payload: tool arguments, tool results, provider-private state, or extension data. JSON values of any type are allowed; no core resource uses this as its envelope.
-		Arguments DynamicJSON `json:"arguments"`
-
-		// ContentComplete False when the arguments exceed 64 KiB or the encoded arguments, result and trace exceed 64 KiB plus the trace's snapshots (counted up to 256 KiB). Arguments, result and trace are then null; read the call from history through reference.
-		ContentComplete bool   `json:"content_complete"`
-		Name            string `json:"name"`
+		// EntryID Opaque identity. Never infer a resource type or route from its contents.
+		EntryID  ID      `json:"entry_id"`
+		Position Counter `json:"position"`
 
 		// ProgressCallID Opaque identity. Never infer a resource type or route from its contents.
-		ProgressCallID ID                `json:"progress_call_id"`
-		Reference      *ContentReference `json:"reference" nullable:"true"`
-
-		// Result Explicit domain payload: tool arguments, tool results, provider-private state, or extension data. JSON values of any type are allowed; no core resource uses this as its envelope.
-		Result DynamicJSON `json:"result"`
+		ProgressCallID ID `json:"progress_call_id"`
 
 		// SessionToolCalls Committed tool results in the session, this one included; null when the ledger could not be read.
 		SessionToolCalls *int64 `json:"session_tool_calls,omitempty" nullable:"true"`
 
-		// Status Outcome of the whole call. progress_call_id equals the call_id of any progress for this call, is unique within the session, and exists even when no progress was sent. Always sent by daemons with capability acp_attachment.
-		Status *string `json:"status,omitempty"`
-		Title  *string `json:"title,omitempty" nullable:"true"`
+		// Status Outcome of the whole call. progress_call_id equals the call_id of any progress for this call, is unique within the session, and exists even when no progress was sent.
+		Status string `json:"status"`
 
 		// ToolCallID Opaque identity. Never infer a resource type or route from its contents.
-		ToolCallID ID         `json:"tool_call_id"`
-		Trace      *ToolTrace `json:"trace" nullable:"true"`
+		ToolCallID ID `json:"tool_call_id"`
 	} `json:"data"`
 	Sequence Counter `json:"sequence"`
 	Type     string  `json:"type"`
@@ -4368,8 +4388,9 @@ type SessionToolProgressEvent struct {
 // SessionTurnCompletedEvent defines model for SessionTurnCompletedEvent.
 type SessionTurnCompletedEvent struct {
 	Data struct {
-		InputCount Counter `json:"input_count"`
-		InputIDs   []ID    `json:"input_ids"`
+		InputCount Counter     `json:"input_count"`
+		InputIDs   []ID        `json:"input_ids"`
+		Outcome    *SafeReason `json:"outcome,omitempty" nullable:"true"`
 
 		// RunID Opaque identity. Never infer a resource type or route from its contents.
 		RunID     ID     `json:"run_id"`
@@ -4409,25 +4430,11 @@ type Settings struct {
 
 // SettingsApplication defines model for SettingsApplication.
 type SettingsApplication struct {
-	ActiveServiceRevision *ID `json:"active_service_revision" nullable:"true"`
-
 	// CompositionChanged Whether this save changed the desired composition, so loaded sessions need a reload to apply it. Always false for providers, extension_settings, models and ui. A concurrent save to another composition group can make it true. GET /sessions?needs_reload=true lists the sessions.
-	CompositionChanged bool `json:"composition_changed"`
-
-	// DesiredRevision Opaque identity. Never infer a resource type or route from its contents.
-	DesiredRevision ID       `json:"desired_revision"`
-	Validation      string   `json:"validation"`
-	Warnings        Warnings `json:"warnings"`
+	CompositionChanged bool     `json:"composition_changed"`
+	Validation         string   `json:"validation"`
+	Warnings           Warnings `json:"warnings"`
 }
-
-// SettingsChange defines model for SettingsChange.
-type SettingsChange = json.RawMessage
-
-// SettingsPatch The group query selects the one applicable patch schema. It is an error to send fields for another group.
-type SettingsPatch = json.RawMessage
-
-// SettingsRead defines model for SettingsRead.
-type SettingsRead = json.RawMessage
 
 // ShakeRequest defines model for ShakeRequest.
 type ShakeRequest struct {
@@ -4449,11 +4456,13 @@ type ShellCommand struct {
 	ID UUIDv7 `json:"id"`
 
 	// ModelTextBytes UTF-8 bytes in the exact model-facing receipt, before timestamping.
-	ModelTextBytes int64  `json:"model_text_bytes"`
-	Output         string `json:"output"`
-	OutputBytes    int64  `json:"output_bytes"`
-	Status         string `json:"status"`
-	Truncated      bool   `json:"truncated"`
+	ModelTextBytes int64 `json:"model_text_bytes"`
+
+	// Output The first 4 KiB of the output, cut on a character boundary. Read the rest from the output route; output_bytes says how much there is.
+	Output      string `json:"output"`
+	OutputBytes int64  `json:"output_bytes"`
+	Status      string `json:"status"`
+	Truncated   bool   `json:"truncated"`
 }
 
 // ShellCommandOutput defines model for ShellCommandOutput.
@@ -4739,11 +4748,10 @@ type ToolActivity struct {
 	Title *string `json:"title,omitempty"`
 }
 
-// ToolProgress Examples: {"call_id":"progress-1","intent":"unknown","name":"python","phase":"generating","preview":{"offset_scalars":0,"text":"print(\"hello\")"},"title":"find which go files label python cells","tool_call_id":null}
+// ToolProgress Examples: {"call_id":"progress-1","name":"python","phase":"generating","preview":{"offset_scalars":0,"text":"print(\"hello\")"},"title":"find which go files label python cells","tool_call_id":null}
 type ToolProgress struct {
 	// CallID Opaque identity. Never infer a resource type or route from its contents.
 	CallID     ID               `json:"call_id"`
-	Intent     string           `json:"intent"`
 	Name       string           `json:"name"`
 	Phase      string           `json:"phase"`
 	Preview    *ProgressPreview `json:"preview,omitempty"`
@@ -4765,6 +4773,51 @@ type ToolTrace struct {
 type TraceContent struct {
 	Kind  string    `json:"kind"`
 	Trace ToolTrace `json:"trace"`
+}
+
+// TransferActivation defines model for TransferActivation.
+type TransferActivation struct {
+	// Family The relatives each moved session left on the source, recorded as the sessions go live, so "parent" and the names it addresses them by keep resolving here to the same session ids.
+	Family *TransferFamily `json:"family,omitempty"`
+
+	// Profiles Sessions to switch to another profile as they go live, session id to profile.
+	Profiles map[string]string `json:"profiles,omitempty"`
+
+	// Protocol The source's transfer protocol; another is refused with 422 `transfer_protocol`.
+	Protocol int64 `json:"protocol"`
+
+	// Sessions What each session runs on here.
+	Sessions []TransferSessionProfile `json:"sessions"`
+}
+
+// TransferFamily The relatives each moved session left on the source, recorded as the sessions go live, so "parent" and the names it addresses them by keep resolving here to the same session ids.
+type TransferFamily struct {
+	// Host The source daemon's host name.
+	Host string `json:"host"`
+
+	// Origin The source daemon's identity.
+	Origin string `json:"origin"`
+	Stubs  []struct {
+		// Member Opaque identity. Never infer a resource type or route from its contents.
+		Member   ID     `json:"member"`
+		Name     string `json:"name"`
+		Relation string `json:"relation"`
+
+		// SessionID Opaque identity. Never infer a resource type or route from its contents.
+		SessionID ID `json:"session_id"`
+	} `json:"stubs"`
+}
+
+// TransferFit Whether a session can run on this daemon on the profile it names; when not, which is missing, and the profiles here offering its model.
+type TransferFit struct {
+	Alternatives []string `json:"alternatives"`
+	Model        string   `json:"model"`
+	Ok           bool     `json:"ok"`
+	Problem      *string  `json:"problem" nullable:"true"`
+	Profile      string   `json:"profile"`
+
+	// SessionID Opaque identity. Never infer a resource type or route from its contents.
+	SessionID ID `json:"session_id"`
 }
 
 // TransferManifest defines model for TransferManifest.
@@ -4816,9 +4869,6 @@ type TransferOccurrences struct {
 type TransferPreflight struct {
 	Available bool `json:"available"`
 
-	// Bytes The move's size, when known before export.
-	Bytes *int64 `json:"bytes" nullable:"true"`
-
 	// Code The stable code of the refusal that makes the move unavailable, null when it is available or the target was out of reach. It is the code a move would fail with, such as `transfer_target_older` (a missing extension, table, version or column), `transfer_extension_unavailable` (an extension that failed to load there), `transfer_protocol`, `session_busy`, `session_moved` or `profile_unavailable`. Daemons before this field omit it.
 	Code *string `json:"code,omitempty" nullable:"true"`
 
@@ -4831,6 +4881,19 @@ type TransferPreflight struct {
 	// Sessions The session and its same-workspace descendants, which move together.
 	Sessions     []ID                 `json:"sessions"`
 	TargetDaemon TransferTargetDaemon `json:"target_daemon"`
+}
+
+// TransferProblem A refusal from a transfer route a source's move calls. It names this daemon's transfer protocol, as every answer of those routes does, so a source tells a daemon of another protocol, or one from before this rule, which names none, from other refusals.
+type TransferProblem struct {
+	Code     string `json:"code"`
+	Detail   string `json:"detail"`
+	Protocol int64  `json:"protocol"`
+
+	// Sessions With `profile_unavailable` from activation, each session's fit here.
+	Sessions []TransferFit `json:"sessions,omitempty"`
+	Status   int64         `json:"status"`
+	Title    string        `json:"title"`
+	Type     string        `json:"type"`
 }
 
 // TransferRunsThere defines model for TransferRunsThere.
@@ -4853,13 +4916,6 @@ type TransferRunsThere struct {
 	SessionID ID `json:"session_id"`
 }
 
-// TransferRunsThereRequest defines model for TransferRunsThereRequest.
-type TransferRunsThereRequest struct {
-	// Profiles Sessions to switch to another profile as they go live, session id to profile.
-	Profiles map[string]string        `json:"profiles,omitempty"`
-	Sessions []TransferSessionProfile `json:"sessions"`
-}
-
 // TransferSessionProfile defines model for TransferSessionProfile.
 type TransferSessionProfile struct {
 	Model   string `json:"model"`
@@ -4869,7 +4925,7 @@ type TransferSessionProfile struct {
 	SessionID ID `json:"session_id"`
 }
 
-// TransferShape What a source's export would list, without the data. Each table is a rows segment. An owner that carries files and no tables, but has files to send, is one file segment, whose owner is checked as staging checks a file's owner.
+// TransferShape What a source's export would list, without the data, and what each session it would move runs on. Each table is a rows segment. An owner that carries files and no tables, but has files to send, is one file segment, whose owner is checked as staging checks a file's owner.
 type TransferShape struct {
 	Protocol int64 `json:"protocol"`
 	Segments []struct {
@@ -4879,6 +4935,7 @@ type TransferShape struct {
 		Owner   string   `json:"owner"`
 		Version int64    `json:"version"`
 	} `json:"segments"`
+	Sessions []TransferSessionProfile `json:"sessions,omitempty"`
 }
 
 // TransferStatus defines model for TransferStatus.
@@ -4891,16 +4948,15 @@ type TransferStatus struct {
 		Detail string `json:"detail"`
 	} `json:"error" nullable:"true"`
 
-	// Home This daemon's home.
-	Home string `json:"home"`
+	// IntakeURL Once the import is active, the origin of this daemon's intake listener, which a moved binding's path is joined to for its url here; null before then or without a listener.
+	IntakeURL *string `json:"intake_url" nullable:"true"`
 
 	// Lost What could not be restored, such as "python namespace".
-	Lost     []string `json:"lost"`
-	Received []int64  `json:"received"`
-	Rows     struct {
-		Done  int64 `json:"done"`
-		Total int64 `json:"total"`
-	} `json:"rows"`
+	Lost []string `json:"lost"`
+
+	// Protocol This daemon's transfer protocol.
+	Protocol int64   `json:"protocol"`
+	Received []int64 `json:"received"`
 
 	// SessionID The root session, the same id as on the source.
 	SessionID string `json:"session_id"`
@@ -5036,16 +5092,14 @@ type Usage struct {
 		At           Timestamp `json:"at"`
 		CachedTokens *Counter  `json:"cached_tokens" nullable:"true"`
 	} `json:"cache_fade"`
-	CacheMissTokens     *Counter   `json:"cache_miss_tokens,omitempty" nullable:"true"`
-	CacheTTLSeconds     *Counter   `json:"cache_ttl_seconds" nullable:"true"`
-	CacheWriteTokens    *Counter   `json:"cache_write_tokens" nullable:"true"`
-	CachedPromptTokens  *Counter   `json:"cached_prompt_tokens" nullable:"true"`
-	CompletionTokens    *Counter   `json:"completion_tokens" nullable:"true"`
-	ContextWindowTokens *Counter   `json:"context_window_tokens" nullable:"true"`
-	ElapsedMs           *float64   `json:"elapsed_ms" nullable:"true"`
-	Model               *ID        `json:"model" nullable:"true"`
-	ObservedAt          *Timestamp `json:"observed_at" nullable:"true"`
-	PromptTokens        *Counter   `json:"prompt_tokens" nullable:"true"`
+	CacheMissTokens    *Counter   `json:"cache_miss_tokens,omitempty" nullable:"true"`
+	CacheWriteTokens   *Counter   `json:"cache_write_tokens" nullable:"true"`
+	CachedPromptTokens *Counter   `json:"cached_prompt_tokens" nullable:"true"`
+	CompletionTokens   *Counter   `json:"completion_tokens" nullable:"true"`
+	ElapsedMs          *float64   `json:"elapsed_ms" nullable:"true"`
+	Model              *ID        `json:"model" nullable:"true"`
+	ObservedAt         *Timestamp `json:"observed_at" nullable:"true"`
+	PromptTokens       *Counter   `json:"prompt_tokens" nullable:"true"`
 
 	// SessionCostUsd Session-wide estimated USD at catalog rates; null when any request is unpriced or unmetered.
 	SessionCostUsd *float64 `json:"session_cost_usd,omitempty" nullable:"true"`
@@ -5270,19 +5324,6 @@ type WorkResource struct {
 // Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
 type Workspace = string
 
-// WorkspaceChange defines model for WorkspaceChange.
-type WorkspaceChange struct {
-	// Active Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
-	Active Workspace `json:"active"`
-
-	// Desired Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
-	Desired Workspace `json:"desired"`
-
-	// Revision Opaque identity. Never infer a resource type or route from its contents.
-	Revision ID     `json:"revision"`
-	State    string `json:"state"`
-}
-
 // WorkspaceDirectory defines model for WorkspaceDirectory.
 type WorkspaceDirectory struct {
 	// Directory Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
@@ -5310,15 +5351,6 @@ type WorkspaceDirectory struct {
 	Next    *PageToken        `json:"next" nullable:"true"`
 	Parent  *Workspace        `json:"parent" nullable:"true"`
 	Preview *WorkspacePreview `json:"preview,omitempty"`
-}
-
-// WorkspaceMoveRequest Examples: {"family_revision":"family-1","workspace":"/workspace/other-project"}
-type WorkspaceMoveRequest struct {
-	// FamilyRevision Opaque identity. Never infer a resource type or route from its contents.
-	FamilyRevision ID `json:"family_revision"`
-
-	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
-	Workspace Workspace `json:"workspace"`
 }
 
 // WorkspacePreview defines model for WorkspacePreview.
@@ -5401,8 +5433,8 @@ type Problem429 = Problem
 // Problem503 Examples: {"code":"queue_full","decision":{"input":{"acceptance_order":null,"accepted_at":null,"admission":"rejected","blocking_reason":null,"client_id":"draft-1","delivery":null,"http_status":429,"id":"01a0fcea-2b00-7000-8000-000000000002","kind":"message","problem":{"code":"queue_full","detail":"the session's inbox is full","status":429,"title":"Queue full","type":"about:blank"},"session_id":"01a0fcea-2b00-7000-8000-000000000001","transcript_position":null,"turn":null},"kind":"input"},"detail":"the session's inbox is full","status":429,"title":"Queue full","type":"about:blank"}
 type Problem503 = Problem
 
-// Problem507 Examples: {"code":"queue_full","decision":{"input":{"acceptance_order":null,"accepted_at":null,"admission":"rejected","blocking_reason":null,"client_id":"draft-1","delivery":null,"http_status":429,"id":"01a0fcea-2b00-7000-8000-000000000002","kind":"message","problem":{"code":"queue_full","detail":"the session's inbox is full","status":429,"title":"Queue full","type":"about:blank"},"session_id":"01a0fcea-2b00-7000-8000-000000000001","transcript_position":null,"turn":null},"kind":"input"},"detail":"the session's inbox is full","status":429,"title":"Queue full","type":"about:blank"}
-type Problem507 = Problem
+// TransferRefused A refusal from a transfer route a source's move calls. It names this daemon's transfer protocol, as every answer of those routes does, so a source tells a daemon of another protocol, or one from before this rule, which names none, from other refusals.
+type TransferRefused = TransferProblem
 
 // AnswerLoginParams defines parameters for AnswerLogin.
 type AnswerLoginParams struct {
@@ -5537,6 +5569,45 @@ type ExportPersonaParams struct {
 // PreviewPersonaParams defines parameters for PreviewPersona.
 type PreviewPersonaParams struct {
 	IfMatch *ETag `json:"If-Match,omitempty"`
+}
+
+// ListProxyFilesParams defines parameters for ListProxyFiles.
+type ListProxyFilesParams struct {
+	// Beta Accepted and ignored, as Anthropic's SDKs send it.
+	Beta  *string `form:"beta,omitempty" json:"beta,omitempty"`
+	Limit *int64  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// UploadProxyFileMultipartBody defines body for UploadProxyFile for multipart/form-data ContentType.
+type UploadProxyFileMultipartBody struct {
+	File string `json:"file"`
+}
+
+// UploadProxyFileParams defines parameters for UploadProxyFile.
+type UploadProxyFileParams struct {
+	// Beta Accepted and ignored, as Anthropic's SDKs send it.
+	Beta *string `form:"beta,omitempty" json:"beta,omitempty"`
+
+	// XAlbedoProfile The profile to upload through; required only when several saved profiles keep files.
+	XAlbedoProfile *string `json:"x-albedo-profile,omitempty"`
+}
+
+// DeleteProxyFileParams defines parameters for DeleteProxyFile.
+type DeleteProxyFileParams struct {
+	// Beta Accepted and ignored, as Anthropic's SDKs send it.
+	Beta *string `form:"beta,omitempty" json:"beta,omitempty"`
+}
+
+// GetProxyFileParams defines parameters for GetProxyFile.
+type GetProxyFileParams struct {
+	// Beta Accepted and ignored, as Anthropic's SDKs send it.
+	Beta *string `form:"beta,omitempty" json:"beta,omitempty"`
+}
+
+// CreateProxyMessageParams defines parameters for CreateProxyMessage.
+type CreateProxyMessageParams struct {
+	// Beta Accepted and ignored, as Anthropic's SDKs send it.
+	Beta *string `form:"beta,omitempty" json:"beta,omitempty"`
 }
 
 // ListSessionQuestionsParams defines parameters for ListSessionQuestions.
@@ -5719,25 +5790,6 @@ type ListModelsParams struct {
 	Next     *Next   `form:"next,omitempty" json:"next,omitempty"`
 }
 
-// GetServerParams defines parameters for GetServer.
-type GetServerParams struct {
-	Include *string `form:"include,omitempty" json:"include,omitempty"`
-	Limit   *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
-	Next    *Next   `form:"next,omitempty" json:"next,omitempty"`
-
-	// QuotaProvider Exact provider ID to filter quota history. Requires include=quota_history, quota_account, and quota_limit.
-	QuotaProvider *string `form:"quota_provider,omitempty" json:"quota_provider,omitempty"`
-
-	// QuotaAccount Exact account label to filter quota history. Requires include=quota_history, quota_provider, and quota_limit.
-	QuotaAccount *string `form:"quota_account,omitempty" json:"quota_account,omitempty"`
-
-	// QuotaLimit Exact limit ID to filter quota history. Requires include=quota_history, quota_provider, and quota_account.
-	QuotaLimit *string `form:"quota_limit,omitempty" json:"quota_limit,omitempty"`
-
-	// QuotaSince Filter quota history to observations at or after this RFC 3339 UTC timestamp. Requires include=quota_history and the limit filter trio.
-	QuotaSince *Timestamp `form:"quota_since,omitempty" json:"quota_since,omitempty"`
-}
-
 // ConfigurePairingParams defines parameters for ConfigurePairing.
 type ConfigurePairingParams struct {
 	// IfMatch Observed canonical representation validator. Wildcards and weak validators are not accepted.
@@ -5784,6 +5836,7 @@ type DeleteSessionParams struct {
 
 // GetSessionParams defines parameters for GetSession.
 type GetSessionParams struct {
+	// Tail History entries to include, newest last.
 	Tail *int64 `form:"tail,omitempty" json:"tail,omitempty"`
 }
 
@@ -5861,13 +5914,6 @@ type GetContextSectionParams struct {
 	Page Counter `form:"page" json:"page"`
 }
 
-// WatchSessionParams defines parameters for WatchSession.
-type WatchSessionParams struct {
-	Tail            *int64      `form:"tail,omitempty" json:"tail,omitempty"`
-	AfterGeneration *Generation `form:"after_generation,omitempty" json:"after_generation,omitempty"`
-	AfterSeq        *Counter    `form:"after_seq,omitempty" json:"after_seq,omitempty"`
-}
-
 // PatchFastModeApplicationMergePatchPlusJSONBody defines body for PatchFastMode for application/merge-patch+json ContentType.
 type PatchFastModeApplicationMergePatchPlusJSONBody struct {
 	State string `json:"state"`
@@ -5896,20 +5942,19 @@ type GetHistoryParams struct {
 
 // GetHistoryContentBatchParams defines parameters for GetHistoryContentBatch.
 type GetHistoryContentBatchParams struct {
-	// Entries Comma separated history entry ids, in display order, at most 200 of them, each at most 128 characters.
+	// Entries Comma separated `entry_id` or `entry_id:field` selectors, in display order, at most 200 of them, each part at most 128 characters.
 	Entries string `form:"entries" json:"entries"`
 	Next    *Next  `form:"next,omitempty" json:"next,omitempty"`
-}
-
-// GetHistoryContentParams defines parameters for GetHistoryContent.
-type GetHistoryContentParams struct {
-	Next *Next `form:"next,omitempty" json:"next,omitempty"`
 }
 
 // GetHistoryImageParams defines parameters for GetHistoryImage.
 type GetHistoryImageParams struct {
 	// Edge Optional longer-edge pixel bound for thumbnail previews. Images already within this bound are returned unchanged.
 	Edge *int64 `form:"edge,omitempty" json:"edge,omitempty"`
+
+	// V Content hash carried by history references to enable private immutable caching.
+	V           *string `form:"v,omitempty" json:"v,omitempty"`
+	IfNoneMatch *string `json:"If-None-Match,omitempty"`
 
 	// Range One byte range, such as `bytes=0-499`, `bytes=500-`, or `bytes=-500`. Ignored for a picture fitted to `edge`.
 	Range *string `json:"Range,omitempty"`
@@ -5958,15 +6003,6 @@ type GetShellCommandOutputParams struct {
 
 // GenerateSessionTitleJSONBody defines body for GenerateSessionTitle for application/json ContentType.
 type GenerateSessionTitleJSONBody = map[string]any
-
-// MoveSessionWorkspaceParams defines parameters for MoveSessionWorkspace.
-type MoveSessionWorkspaceParams struct {
-	// IfMatch Observed canonical representation validator. Wildcards and weak validators are not accepted.
-	IfMatch IfMatch `json:"If-Match"`
-
-	// AlbedoAttachmentToken Required for kind acp creation and for input or scoped cancellation in an ACP session. Also authorizes compaction and scoped execution configuration patches by an ACP attachment holder. Ordinary creation ignores this header. Input, scoped cancellation, compaction for ACP sessions, and configuration patches parse and reject malformed supplied values. Not part of the durable intent.
-	AlbedoAttachmentToken *AttachmentTokenOptional `json:"Albedo-Attachment-Token,omitempty"`
-}
 
 // PatchCapabilitySettingsParams defines parameters for PatchCapabilitySettings.
 type PatchCapabilitySettingsParams struct {
@@ -6044,35 +6080,10 @@ type GetTransferPreflightParams struct {
 	Target    string `form:"target" json:"target"`
 }
 
-// ExportTransferJSONBody defines body for ExportTransfer for application/json ContentType.
-type ExportTransferJSONBody struct {
-	SessionID string `json:"session_id"`
-}
-
-// GetTransferSegmentParams defines parameters for GetTransferSegment.
-type GetTransferSegmentParams struct {
-	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
-}
-
 // StageTransferParams defines parameters for StageTransfer.
 type StageTransferParams struct {
 	// Workspace The absolute path on this host the sessions activate into.
 	Workspace string `form:"workspace" json:"workspace"`
-}
-
-// RecordTransferFamilyJSONBody defines body for RecordTransferFamily for application/json ContentType.
-type RecordTransferFamilyJSONBody struct {
-	Host   string `json:"host"`
-	Origin string `json:"origin"`
-	Stubs  []struct {
-		// Member Opaque identity. Never infer a resource type or route from its contents.
-		Member   ID     `json:"member"`
-		Name     string `json:"name"`
-		Relation string `json:"relation"`
-
-		// SessionID Opaque identity. Never infer a resource type or route from its contents.
-		SessionID ID `json:"session_id"`
-	} `json:"stubs"`
 }
 
 // PutTransferSegmentParams defines parameters for PutTransferSegment.
@@ -6093,6 +6104,24 @@ type GetUsageParams struct {
 
 	// Account Count only this account's rows of `provider`, matched exactly. An empty value is a provider without an account pool. Without `provider` it is refused, because two providers can label accounts the same way.
 	Account *string `form:"account,omitempty" json:"account,omitempty"`
+}
+
+// GetQuotaHistoryParams defines parameters for GetQuotaHistory.
+type GetQuotaHistoryParams struct {
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+	Next  *Next  `form:"next,omitempty" json:"next,omitempty"`
+
+	// QuotaProvider Exact provider ID to filter by. Requires quota_account and quota_limit.
+	QuotaProvider *string `form:"quota_provider,omitempty" json:"quota_provider,omitempty"`
+
+	// QuotaAccount Exact account label to filter by. Requires quota_provider and quota_limit.
+	QuotaAccount *string `form:"quota_account,omitempty" json:"quota_account,omitempty"`
+
+	// QuotaLimit Exact limit ID to filter by. Requires quota_provider and quota_account.
+	QuotaLimit *string `form:"quota_limit,omitempty" json:"quota_limit,omitempty"`
+
+	// QuotaSince Filter quota history to observations at or after this RFC 3339 UTC timestamp. Requires the limit filter trio.
+	QuotaSince *Timestamp `form:"quota_since,omitempty" json:"quota_since,omitempty"`
 }
 
 // GetWorkspacesParams defines parameters for GetWorkspaces.
@@ -6179,6 +6208,12 @@ type ReloadPersonasJSONRequestBody = PersonaReloadRequest
 
 // CreateProxyCompletionJSONRequestBody defines body for CreateProxyCompletion for application/json ContentType.
 type CreateProxyCompletionJSONRequestBody = ProxyCompletionRequest
+
+// UploadProxyFileMultipartRequestBody defines body for UploadProxyFile for multipart/form-data ContentType.
+type UploadProxyFileMultipartRequestBody UploadProxyFileMultipartBody
+
+// CreateProxyMessageJSONRequestBody defines body for CreateProxyMessage for application/json ContentType.
+type CreateProxyMessageJSONRequestBody = ProxyMessagesRequest
 
 // AnswerQuestionSetJSONRequestBody defines body for AnswerQuestionSet for application/json ContentType.
 type AnswerQuestionSetJSONRequestBody = QuestionAnswerRequest
@@ -6306,9 +6341,6 @@ type GenerateSessionTitleJSONRequestBody = GenerateSessionTitleJSONBody
 // RecordVisitJSONRequestBody defines body for RecordVisit for application/json ContentType.
 type RecordVisitJSONRequestBody = EmptyRequest
 
-// MoveSessionWorkspaceJSONRequestBody defines body for MoveSessionWorkspace for application/json ContentType.
-type MoveSessionWorkspaceJSONRequestBody = WorkspaceMoveRequest
-
 // PatchCapabilitySettingsApplicationMergePatchPlusJSONRequestBody defines body for PatchCapabilitySettings for application/merge-patch+json ContentType.
 type PatchCapabilitySettingsApplicationMergePatchPlusJSONRequestBody = CapabilitySettingsPatch
 
@@ -6333,7062 +6365,17 @@ type PatchUISettingsApplicationMergePatchPlusJSONRequestBody = UISettingsPatch
 // CheckTransferShapeJSONRequestBody defines body for CheckTransferShape for application/json ContentType.
 type CheckTransferShapeJSONRequestBody = TransferShape
 
-// CheckTransferProfilesJSONRequestBody defines body for CheckTransferProfiles for application/json ContentType.
-type CheckTransferProfilesJSONRequestBody = TransferRunsThereRequest
-
-// ExportTransferJSONRequestBody defines body for ExportTransfer for application/json ContentType.
-type ExportTransferJSONRequestBody ExportTransferJSONBody
-
 // StageTransferJSONRequestBody defines body for StageTransfer for application/json ContentType.
 type StageTransferJSONRequestBody = TransferManifest
 
 // ActivateTransferJSONRequestBody defines body for ActivateTransfer for application/json ContentType.
-type ActivateTransferJSONRequestBody = TransferRunsThereRequest
-
-// RecordTransferFamilyJSONRequestBody defines body for RecordTransferFamily for application/json ContentType.
-type RecordTransferFamilyJSONRequestBody RecordTransferFamilyJSONBody
+type ActivateTransferJSONRequestBody = TransferActivation
 
 // RecordTransferOccurrencesJSONRequestBody defines body for RecordTransferOccurrences for application/json ContentType.
 type RecordTransferOccurrencesJSONRequestBody = TransferOccurrences
 
-// RequestEditorFn is the function signature for the RequestEditor callback function
-type RequestEditorFn func(ctx context.Context, req *http.Request) error
-
-// Doer performs HTTP requests.
-//
-// The standard http.Client implements this interface.
-type HttpRequestDoer interface {
-	Do(req *http.Request) (*http.Response, error)
-}
-
-// Client which conforms to the OpenAPI3 specification for this service.
-type Client struct {
-	// The endpoint of the server conforming to this interface, with scheme,
-	// https://api.deepmap.com for example. This can contain a path relative
-	// to the server, such as https://api.deepmap.com/dev-test, and all the
-	// paths in the swagger spec will be appended to the server.
-	Server string
-
-	// Doer for performing requests, typically a *http.Client with any
-	// customized settings, such as certificate chains.
-	Client HttpRequestDoer
-
-	// A list of callbacks for modifying requests which are generated before sending over
-	// the network.
-	RequestEditors []RequestEditorFn
-}
-
-// ClientOption allows setting custom parameters during construction
-type ClientOption func(*Client) error
-
-// Creates a new Client, with reasonable defaults
-func NewClient(server string, opts ...ClientOption) (*Client, error) {
-	// create a client with sane default values
-	client := Client{
-		Server: server,
-	}
-	// mutate client and add all optional params
-	for _, o := range opts {
-		if err := o(&client); err != nil {
-			return nil, err
-		}
-	}
-	// ensure the server URL always has a trailing slash
-	if !strings.HasSuffix(client.Server, "/") {
-		client.Server += "/"
-	}
-	// create httpClient, if not already present
-	if client.Client == nil {
-		client.Client = &http.Client{}
-	}
-	return &client, nil
-}
-
-// WithHTTPClient allows overriding the default Doer, which is
-// automatically created using http.Client. This is useful for tests.
-func WithHTTPClient(doer HttpRequestDoer) ClientOption {
-	return func(c *Client) error {
-		c.Client = doer
-		return nil
-	}
-}
-
-// WithRequestEditorFn allows setting up a callback function, which will be
-// called right before sending the request. This can be used to mutate the request.
-func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
-	return func(c *Client) error {
-		c.RequestEditors = append(c.RequestEditors, fn)
-		return nil
-	}
-}
-
-// The interface specification for the client above.
-type ClientInterface interface {
-
-	// GetAuth Read login choices and redacted accounts
-	//
-	// Requires capability `provider_auth: 1`.
-	//
-	// Corresponds with GET /auth (the `GetAuth` operationId).
-	GetAuth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteAccount Remove an unreferenced provider account
-	//
-	// Signs the account out. Reject only an account that comes from the environment (`account_external`). A profile pinned to it by `account_id` goes back to automatic selection, and it leaves every `account_ids` list naming it; a list it empties becomes null. Does not interrupt captured credentials in an active request. Account IDs are never reused. Requires capability `provider_auth: 1`.
-	//
-	// Corresponds with DELETE /auth/accounts/{account_id} (the `DeleteAccount` operationId).
-	DeleteAccount(ctx context.Context, accountID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchAccountWithBody Rename, disable or enable a saved provider account
-	//
-	// Environment accounts cannot be renamed or disabled (`account_external`). Requires capability `provider_auth: 1`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /auth/accounts/{account_id} (the `PatchAccount` operationId).
-	PatchAccountWithBody(ctx context.Context, accountID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchAccountWithApplicationMergePatchPlusJSONBody Rename, disable or enable a saved provider account
-	//
-	// Environment accounts cannot be renamed or disabled (`account_external`). Requires capability `provider_auth: 1`.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /auth/accounts/{account_id} (the `PatchAccount` operationId).
-	PatchAccountWithApplicationMergePatchPlusJSONBody(ctx context.Context, accountID ID, body PatchAccountApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutKeyAccountWithBody Save an API key as a provider account
-	//
-	// The client chooses the account id (a UUIDv7). Replaying the same request returns the account; different content at a used id is `409 conflict`. Requires capability `provider_auth: 1`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /auth/keys/{account_id} (the `PutKeyAccount` operationId).
-	PutKeyAccountWithBody(ctx context.Context, accountID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutKeyAccount Save an API key as a provider account
-	//
-	// The client chooses the account id (a UUIDv7). Replaying the same request returns the account; different content at a used id is `409 conflict`. Requires capability `provider_auth: 1`.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /auth/keys/{account_id} (the `PutKeyAccount` operationId).
-	PutKeyAccount(ctx context.Context, accountID UUIDv7, body PutKeyAccountJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CancelLogin Cancel a login idempotently
-	//
-	// Cancellation stops only this flow; completed accounts remain saved. No If-Match is needed for identity-scoped cancellation. Requires capability `provider_auth: 1`.
-	//
-	// Corresponds with DELETE /auth/logins/{login_id} (the `CancelLogin` operationId).
-	CancelLogin(ctx context.Context, loginID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetLogin Inspect a provider login
-	//
-	// No credential or submitted form echo. Terminal records remain fifteen minutes; unfinished flows expire at their provider deadline. Requires capability `provider_auth: 1`.
-	//
-	// Corresponds with GET /auth/logins/{login_id} (the `GetLogin` operationId).
-	GetLogin(ctx context.Context, loginID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AnswerLoginWithBody Supply manual callback or code
-	//
-	// Requires capability `provider_auth: 1`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /auth/logins/{login_id} (the `AnswerLogin` operationId).
-	AnswerLoginWithBody(ctx context.Context, loginID ID, params *AnswerLoginParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AnswerLoginWithApplicationMergePatchPlusJSONBody Supply manual callback or code
-	//
-	// Requires capability `provider_auth: 1`.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /auth/logins/{login_id} (the `AnswerLogin` operationId).
-	AnswerLoginWithApplicationMergePatchPlusJSONBody(ctx context.Context, loginID ID, params *AnswerLoginParams, body AnswerLoginApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateLoginWithBody Start or recover an identified provider login
-	//
-	// UUIDv7 identity. Compare immutable private intent inside the daemon. Duplicate returns existing flow, never another browser/exchange. Restart turns unfinished flows into retained daemon_restarted failures; a new flow needs a new ID. Requires capability `provider_auth: 1`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /auth/logins/{login_id} (the `CreateLogin` operationId).
-	CreateLoginWithBody(ctx context.Context, loginID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateLogin Start or recover an identified provider login
-	//
-	// UUIDv7 identity. Compare immutable private intent inside the daemon. Duplicate returns existing flow, never another browser/exchange. Restart turns unfinished flows into retained daemon_restarted failures; a new flow needs a new ID. Requires capability `provider_auth: 1`.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /auth/logins/{login_id} (the `CreateLogin` operationId).
-	CreateLogin(ctx context.Context, loginID UUIDv7, body CreateLoginJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetEvents Upgrade to multiplexed live session events
-	//
-	// WebSocket upgrade endpoint, authenticated by the same bearer token and origin
-	// policy as other daemon routes. A socket owns at most 64 keyed follows.
-	// Client text frames are JSON objects: {key,type:"session",session_id,tail:0,
-	// after_generation?,after_seq?}, {key,type:"sessions",scope:"roots" or "all"},
-	// {key,type:"stop"}, or {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes.
-	// Session replay and tail validation match GET /sessions/{session_id} SSE.
-	// Subscribing an existing key releases that follow first, so a refused
-	// replacement leaves the key without one. after_seq accepts an
-	// integer or its decimal string; tail defaults to 100 and is at most 200.
-	// Server text frames are {key,batch:<unchanged SSE batch>}: session batches
-	// carry generation,cursor,events and optional snapshot; collection batches
-	// carry events. A successful send acknowledges its session cursor. A follow
-	// ending (including stop, deletion, failure or overflow) sends {key,end:true}.
-	// Invalid commands and admission refusals send {key,failure:{code,detail}}, which ends
-	// the key like an end frame;
-	// malformed commands without a usable key use an empty key. Session failures
-	// and collection overflow retain their SSE batch before the end frame.
-	// Ping replies and 15-second keepalives are {type:"pong"}. Commands are at
-	// most 4096 UTF-8 bytes; response frames are at most 1 MiB. Unsubscribe and
-	// socket closure release watches. Clients reconnect a follow with its last
-	// fully consumed cursor. Existing SSE routes remain available.
-	//
-	// Corresponds with GET /events (the `GetEvents` operationId).
-	GetEvents(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RunMovedAgentCallWithBody Run a handle call on a session that moved here
-	//
-	// Called by the daemon the session moved from, through its relay, after it authorized the caller as it would have before the move. The body is the handle call's own arguments; the answer is what the call answers.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/agents/sessions/{session_id}/{op} (the `RunMovedAgentCall` operationId).
-	RunMovedAgentCallWithBody(ctx context.Context, sessionID ID, op string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RunMovedAgentCall Run a handle call on a session that moved here
-	//
-	// Called by the daemon the session moved from, through its relay, after it authorized the caller as it would have before the move. The body is the handle call's own arguments; the answer is what the call answers.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/agents/sessions/{session_id}/{op} (the `RunMovedAgentCall` operationId).
-	RunMovedAgentCall(ctx context.Context, sessionID ID, op string, body RunMovedAgentCallJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReportArtifactErrorWithBody Record a failure in the page
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/errors (the `ReportArtifactError` operationId).
-	ReportArtifactErrorWithBody(ctx context.Context, frame string, version string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReportArtifactErrorWithTextBody Record a failure in the page
-	//
-	// Takes a body of the `text/plain` content type.
-	//
-	// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/errors (the `ReportArtifactError` operationId).
-	ReportArtifactErrorWithTextBody(ctx context.Context, frame string, version string, body ReportArtifactErrorTextRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SaveArtifactStateWithBody Save the page's localStorage
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/state (the `SaveArtifactState` operationId).
-	SaveArtifactStateWithBody(ctx context.Context, frame string, version string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SaveArtifactStateWithTextBody Save the page's localStorage
-	//
-	// Takes a body of the `text/plain` content type.
-	//
-	// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/state (the `SaveArtifactState` operationId).
-	SaveArtifactStateWithTextBody(ctx context.Context, frame string, version string, body SaveArtifactStateTextRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetArtifactLatestVersion Wait for a newer version of an artifact
-	//
-	// What a page open on `latest/` in a tab of its own asks to know when to reload. With `after`, the daemon holds the answer until the latest version passes it or about 25 seconds pass; without, it answers at once. The version in the path only has to exist.
-	//
-	// Corresponds with GET /extensions/artifacts/frame/{frame}/{version}/.albedo/version (the `GetArtifactLatestVersion` operationId).
-	GetArtifactLatestVersion(ctx context.Context, frame string, version string, params *GetArtifactLatestVersionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetArtifactFile Serve one file of one artifact version
-	//
-	// `albedo web` forwards `/frame/...` here; see extensions/artifacts/README.md. A wrong key answers 404. `path` may contain `/`; one ending in `/` serves its index.html, and an empty one the entry of that version. Under `latest` files are `no-cache` and the bridge is told to follow; the files of a numbered version are immutable.
-	//
-	// Corresponds with GET /extensions/artifacts/frame/{frame}/{version}/{path} (the `GetArtifactFile` operationId).
-	GetArtifactFile(ctx context.Context, frame string, version string, path string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListArtifacts List artifacts, newest change first
-	//
-	// Requires enabled extension artifacts. Artifacts outlive their session; `session_deleted` marks one whose session is gone.
-	//
-	// Corresponds with GET /extensions/artifacts/items (the `ListArtifacts` operationId).
-	ListArtifacts(ctx context.Context, params *ListArtifactsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteArtifact Delete an artifact and every version of it
-	//
-	// Corresponds with DELETE /extensions/artifacts/items/{artifact_id} (the `DeleteArtifact` operationId).
-	DeleteArtifact(ctx context.Context, artifactID ArtifactID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetArtifact Read one artifact with its versions
-	//
-	// Corresponds with GET /extensions/artifacts/items/{artifact_id} (the `GetArtifact` operationId).
-	GetArtifact(ctx context.Context, artifactID ArtifactID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListBrowserSessions List the sessions that have a browser to view
-	//
-	// Requires enabled extension browser. Every session whose kernel holds at least one registered browser, so a client can offer a view only where there is one, with one request for all of its windows.
-	//
-	// Corresponds with GET /extensions/browser/sessions (the `ListBrowserSessions` operationId).
-	ListBrowserSessions(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListBrowserViews List the browsers a session's kernel registered for viewing
-	//
-	// Requires enabled extension browser. A browser is listed once its kernel registered the CDP endpoint of a `browser.spawn()` or `browser.connect()` handle; a session holds at most 8. The endpoint itself never leaves the daemon.
-	//
-	// Corresponds with GET /extensions/browser/sessions/{session_id} (the `ListBrowserViews` operationId).
-	ListBrowserViews(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// OpenBrowserView Upgrade to a WebSocket view of a session's browser
-	//
-	// WebSocket upgrade endpoint for watching one registered browser and driving it. Authenticated and origin-checked like other daemon routes.
-	// Text frames from the server are JSON objects: {type:"ready",targets:[Target],active}, {type:"targets",targets,active} on any change, {type:"error",detail} when a command fails, {type:"closed",detail} when the browser is gone, and {type:"pong"}.
-	// Target is {id,url,title}, a page target only.
-	// Binary frames from the server carry one screencast frame: a 4-byte big-endian N, N bytes of UTF-8 JSON metadata {seq,width,height,offsetTop, pageScaleFactor,scrollX,scrollY,target}, and then the JPEG.
-	// Text frames from the client are JSON objects: {type:"ack",seq} after drawing a frame, {type:"resize",width,height,dpr}, {type:"target",id}, {type:"mouse",event,x,y,button,buttons,clickCount, modifiers,deltaX,deltaY}, {type:"key",event,key,code,keyCode,text, modifiers}, {type:"text",text}, {type:"navigate",url}, {type:"history",delta}, {type:"reload"}, {type:"ping"}. Binary client frames are ignored. The view never sends protocol traffic the client did not ask for.
-	//
-	// Corresponds with GET /extensions/browser/view/{session_id}/{browser_id} (the `OpenBrowserView` operationId).
-	OpenBrowserView(ctx context.Context, sessionID ID, browserID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListDiscordBots List Discord bots of every session without tokens
-	//
-	// Corresponds with GET /extensions/discord/bots (the `ListDiscordBots` operationId).
-	ListDiscordBots(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateDiscordBotWithBody Create the Discord bot of a session
-	//
-	// One bot per session (409 bot_exists). The token must have three dot-separated parts and is never returned.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/discord/bots (the `CreateDiscordBot` operationId).
-	CreateDiscordBotWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateDiscordBot Create the Discord bot of a session
-	//
-	// One bot per session (409 bot_exists). The token must have three dot-separated parts and is never returned.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/discord/bots (the `CreateDiscordBot` operationId).
-	CreateDiscordBot(ctx context.Context, body CreateDiscordBotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteDiscordBot Delete a Discord bot and its channel and DM settings
-	//
-	// Corresponds with DELETE /extensions/discord/bots/{bot_id} (the `DeleteDiscordBot` operationId).
-	DeleteDiscordBot(ctx context.Context, botID ID, params *DeleteDiscordBotParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetDiscordBot Read a Discord bot and its live state
-	//
-	// Corresponds with GET /extensions/discord/bots/{bot_id} (the `GetDiscordBot` operationId).
-	GetDiscordBot(ctx context.Context, botID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchDiscordBotWithBody Edit a Discord bot at an observed ETag
-	//
-	// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-	PatchDiscordBotWithBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchDiscordBotWithApplicationMergePatchPlusJSONBody Edit a Discord bot at an observed ETag
-	//
-	// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-	PatchDiscordBotWithApplicationMergePatchPlusJSONBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutDiscordChannelWithBody Set how a channel reaches the session
-	//
-	// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /extensions/discord/bots/{bot_id}/channels/{channel_id} (the `PutDiscordChannel` operationId).
-	PutDiscordChannelWithBody(ctx context.Context, botID ID, channelID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutDiscordChannel Set how a channel reaches the session
-	//
-	// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /extensions/discord/bots/{bot_id}/channels/{channel_id} (the `PutDiscordChannel` operationId).
-	PutDiscordChannel(ctx context.Context, botID ID, channelID ID, body PutDiscordChannelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetDiscordDMs Read the DM allow list and pending requests
-	//
-	// Corresponds with GET /extensions/discord/bots/{bot_id}/dms (the `GetDiscordDMs` operationId).
-	GetDiscordDMs(ctx context.Context, botID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteDiscordDM Remove a person from the DM allow list
-	//
-	// The owner cannot be removed (400). Removing a person gives the bot a new DiscordBotETag.
-	//
-	// Corresponds with DELETE /extensions/discord/bots/{bot_id}/dms/{user_id} (the `DeleteDiscordDM` operationId).
-	DeleteDiscordDM(ctx context.Context, botID ID, userID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutDiscordDMWithBody Allow a person to DM the session
-	//
-	// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /extensions/discord/bots/{bot_id}/dms/{user_id} (the `PutDiscordDM` operationId).
-	PutDiscordDMWithBody(ctx context.Context, botID ID, userID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutDiscordDM Allow a person to DM the session
-	//
-	// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /extensions/discord/bots/{bot_id}/dms/{user_id} (the `PutDiscordDM` operationId).
-	PutDiscordDM(ctx context.Context, botID ID, userID ID, body PutDiscordDMJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListDiscordGuilds List the servers and channels the bot can see, with their delivery
-	//
-	// Read live from the bot process; 503 bot_offline when the bot is not online.
-	//
-	// Corresponds with GET /extensions/discord/bots/{bot_id}/guilds (the `ListDiscordGuilds` operationId).
-	ListDiscordGuilds(ctx context.Context, botID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteDiscordRequest Dismiss a pending DM request
-	//
-	// Corresponds with DELETE /extensions/discord/bots/{bot_id}/requests/{user_id} (the `DeleteDiscordRequest` operationId).
-	DeleteDiscordRequest(ctx context.Context, botID ID, userID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReadHonchoSession Read Honcho enrollment and delivery status
-	//
-	// Corresponds with GET /extensions/honcho/sessions/{session_id} (the `ReadHonchoSession` operationId).
-	ReadHonchoSession(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ChangeHonchoSessionWithBody Change Honcho delivery for this session
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/honcho/sessions/{session_id} (the `ChangeHonchoSession` operationId).
-	ChangeHonchoSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ChangeHonchoSession Change Honcho delivery for this session
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/honcho/sessions/{session_id} (the `ChangeHonchoSession` operationId).
-	ChangeHonchoSession(ctx context.Context, sessionID ID, body ChangeHonchoSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UnlinkWorkspace Remove a member from the observed group
-	//
-	// Check membership at commit. Creates a singleton group; deletes no work or memory. Human-only.
-	//
-	// Corresponds with DELETE /extensions/links/groups (the `UnlinkWorkspace` operationId).
-	UnlinkWorkspace(ctx context.Context, params *UnlinkWorkspaceParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetLinkGroup Read linked membership and presence
-	//
-	// Only configuration view has the canonical membership ETag. Presence does not change that validator. A managed worktree uses its recorded origin's membership and validator. Unresolved legacy membership conflicts return 409 link_migration_conflict.
-	//
-	// Corresponds with GET /extensions/links/groups (the `GetLinkGroup` operationId).
-	GetLinkGroup(ctx context.Context, params *GetLinkGroupParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MergeLinkGroupsWithBody Merge two observed workspace groups
-	//
-	// Check both observed validators in one owner commit. Human-only; domain commit and notifications are separate. No automatic lost-response retry.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/links/groups (the `MergeLinkGroups` operationId).
-	MergeLinkGroupsWithBody(ctx context.Context, params *MergeLinkGroupsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MergeLinkGroups Merge two observed workspace groups
-	//
-	// Check both observed validators in one owner commit. Human-only; domain commit and notifications are separate. No automatic lost-response retry.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/links/groups (the `MergeLinkGroups` operationId).
-	MergeLinkGroups(ctx context.Context, params *MergeLinkGroupsParams, body MergeLinkGroupsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ClearQueueWithBody Drop everything waiting in the session's inbox
-	//
-	// A person's waiting input is cancelled, as cancelling the input would. What the running turn already took stays with it.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue (the `ClearQueue` operationId).
-	ClearQueueWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ClearQueue Drop everything waiting in the session's inbox
-	//
-	// A person's waiting input is cancelled, as cancelling the input would. What the running turn already took stays with it.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue (the `ClearQueue` operationId).
-	ClearQueue(ctx context.Context, sessionID ID, body ClearQueueJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReadQueue Read what waits in the session's inbox and the queue page
-	//
-	// Every input the session has not read yet, in the order it will read them, the first 200 shown. Reading never loads the session's kernel.
-	//
-	// Corresponds with GET /extensions/mail/sessions/{session_id}/queue (the `ReadQueue` operationId).
-	ReadQueue(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ArrangeQueueWithBody Put waiting inputs first, in the order given
-	//
-	// The listed inputs move to the front in this order; the rest keep their order after them. Ids that no longer wait are skipped.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /extensions/mail/sessions/{session_id}/queue/order (the `ArrangeQueue` operationId).
-	ArrangeQueueWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ArrangeQueue Put waiting inputs first, in the order given
-	//
-	// The listed inputs move to the front in this order; the rest keep their order after them. Ids that no longer wait are skipped.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /extensions/mail/sessions/{session_id}/queue/order (the `ArrangeQueue` operationId).
-	ArrangeQueue(ctx context.Context, sessionID ID, body ArrangeQueueJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DropQueuedWithBody Take one input out of the session's queue
-	//
-	// A person's input is cancelled, as cancelling the input would. Fails with 404 `queue_item_not_found` when nothing with that id waits, including an input the running turn already took.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue/{item_id} (the `DropQueued` operationId).
-	DropQueuedWithBody(ctx context.Context, sessionID ID, itemID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DropQueued Take one input out of the session's queue
-	//
-	// A person's input is cancelled, as cancelling the input would. Fails with 404 `queue_item_not_found` when nothing with that id waits, including an input the running turn already took.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue/{item_id} (the `DropQueued` operationId).
-	DropQueued(ctx context.Context, sessionID ID, itemID ID, body DropQueuedJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MoveQueuedFirstWithBody Move one waiting input to the front of the queue
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/mail/sessions/{session_id}/queue/{item_id}/first (the `MoveQueuedFirst` operationId).
-	MoveQueuedFirstWithBody(ctx context.Context, sessionID ID, itemID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MoveQueuedFirst Move one waiting input to the front of the queue
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/mail/sessions/{session_id}/queue/{item_id}/first (the `MoveQueuedFirst` operationId).
-	MoveQueuedFirst(ctx context.Context, sessionID ID, itemID ID, body MoveQueuedFirstJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListPaperclips List paperclips resources
-	//
-	// Requires enabled extension paperclips. Lists may include bounded page descriptors and glances.
-	//
-	// Corresponds with GET /extensions/paperclips/items (the `ListPaperclips` operationId).
-	ListPaperclips(ctx context.Context, params *ListPaperclipsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreatePaperclipsWithBody Create a paperclips resource
-	//
-	// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/paperclips/items (the `CreatePaperclips` operationId).
-	CreatePaperclipsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreatePaperclips Create a paperclips resource
-	//
-	// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/paperclips/items (the `CreatePaperclips` operationId).
-	CreatePaperclips(ctx context.Context, body CreatePaperclipsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeletePaperclips Delete a paperclips resource
-	//
-	// Committed deletion remains successful if notification fails. Work items with children cannot be deleted.
-	//
-	// Corresponds with DELETE /extensions/paperclips/items/{item_id} (the `DeletePaperclips` operationId).
-	DeletePaperclips(ctx context.Context, itemID ID, params *DeletePaperclipsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetPaperclips Read one paperclips resource
-	//
-	// Corresponds with GET /extensions/paperclips/items/{item_id} (the `GetPaperclips` operationId).
-	GetPaperclips(ctx context.Context, itemID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchPaperclipsWithBody Edit a paperclips resource
-	//
-	// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /extensions/paperclips/items/{item_id} (the `PatchPaperclips` operationId).
-	PatchPaperclipsWithBody(ctx context.Context, itemID ID, params *PatchPaperclipsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchPaperclipsWithApplicationMergePatchPlusJSONBody Edit a paperclips resource
-	//
-	// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /extensions/paperclips/items/{item_id} (the `PatchPaperclips` operationId).
-	PatchPaperclipsWithApplicationMergePatchPlusJSONBody(ctx context.Context, itemID ID, params *PatchPaperclipsParams, body PatchPaperclipsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ImportPersonaWithBody Explicitly import a persona file and its instruction blocks
-	//
-	// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
-	ImportPersonaWithBody(ctx context.Context, params *ImportPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ImportPersona Explicitly import a persona file and its instruction blocks
-	//
-	// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
-	ImportPersona(ctx context.Context, params *ImportPersonaParams, body ImportPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListPersonas List imported personas available in a workspace
-	//
-	// Workspace definitions shadow global definitions with the same filename-derived ID. No files are imported by reading this catalog.
-	//
-	// Corresponds with GET /extensions/personas/items (the `ListPersonas` operationId).
-	ListPersonas(ctx context.Context, params *ListPersonasParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeletePersona Archive a persona without removing revisions used by sessions
-	//
-	// Acts on the exact supplied scope. Existing sessions and forks retain their pinned revisions.
-	//
-	// Corresponds with DELETE /extensions/personas/items/{persona_id} (the `DeletePersona` operationId).
-	DeletePersona(ctx context.Context, personaID PersonaID, params *DeletePersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetPersona Read an imported persona definition
-	//
-	// Corresponds with GET /extensions/personas/items/{persona_id} (the `GetPersona` operationId).
-	GetPersona(ctx context.Context, personaID PersonaID, params *GetPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SavePersonaWithBody Create or edit a catalog persona without writing source files
-	//
-	// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
-	SavePersonaWithBody(ctx context.Context, personaID PersonaID, params *SavePersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// SavePersona Create or edit a catalog persona without writing source files
-	//
-	// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
-	SavePersona(ctx context.Context, personaID PersonaID, params *SavePersonaParams, body SavePersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ExportPersona Export a standalone persona Markdown file
-	//
-	// Corresponds with GET /extensions/personas/items/{persona_id}/export (the `ExportPersona` operationId).
-	ExportPersona(ctx context.Context, personaID PersonaID, params *ExportPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PreviewPersonaWithBody Resolve an unsaved persona draft without changing the catalog
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
-	PreviewPersonaWithBody(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PreviewPersona Resolve an unsaved persona draft without changing the catalog
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
-	PreviewPersona(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, body PreviewPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReloadPersonasWithBody Import changed conventional persona files without overwriting catalog edits
-	//
-	// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
-	ReloadPersonasWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReloadPersonas Import changed conventional persona files without overwriting catalog edits
-	//
-	// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
-	ReloadPersonas(ctx context.Context, body ReloadPersonasJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetPhotonStatus Read the local iMessage pairing and transport readiness
-	//
-	// Corresponds with GET /extensions/photon/status (the `GetPhotonStatus` operationId).
-	GetPhotonStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateProxyCompletionWithBody Run a stateless OpenAI chat completion
-	//
-	// Caller supplies full history. Tool IDs carry opaque provider state and must be echoed exactly. Bearer required unless anonymous loopback policy explicitly enabled. Providers apply only representable generation options; proxy transport documentation defines these differences. No automatic replay after request admission.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/proxy/v1/chat/completions (the `CreateProxyCompletion` operationId).
-	CreateProxyCompletionWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateProxyCompletion Run a stateless OpenAI chat completion
-	//
-	// Caller supplies full history. Tool IDs carry opaque provider state and must be echoed exactly. Bearer required unless anonymous loopback policy explicitly enabled. Providers apply only representable generation options; proxy transport documentation defines these differences. No automatic replay after request admission.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/proxy/v1/chat/completions (the `CreateProxyCompletion` operationId).
-	CreateProxyCompletion(ctx context.Context, body CreateProxyCompletionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListProxyModels List saved-profile OpenAI model IDs
-	//
-	// External OpenAI envelope. Bearer required unless operator explicitly configured anonymous loopback access.
-	//
-	// Corresponds with GET /extensions/proxy/v1/models (the `ListProxyModels` operationId).
-	ListProxyModels(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetProxyModel Read one saved-profile OpenAI model and its efforts
-	//
-	// External OpenAI envelope. Bearer required unless operator explicitly configured anonymous loopback access.
-	//
-	// Corresponds with GET /extensions/proxy/v1/models/{id} (the `GetProxyModel` operationId).
-	GetProxyModel(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListSessionQuestions List user-facing question sets for a session
-	//
-	// Requires enabled extension questions. Lists open (default) or all user-facing question sets for the session.
-	//
-	// Corresponds with GET /extensions/questions/sessions/{session_id} (the `ListSessionQuestions` operationId).
-	ListSessionQuestions(ctx context.Context, sessionID ID, params *ListSessionQuestionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetQuestionSet Read one question set
-	//
-	// Requires enabled extension questions.
-	//
-	// Corresponds with GET /extensions/questions/sets/{set_id} (the `GetQuestionSet` operationId).
-	GetQuestionSet(ctx context.Context, setID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AnswerQuestionSetWithBody Submit answers to an open user-facing question set
-	//
-	// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
-	AnswerQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AnswerQuestionSet Submit answers to an open user-facing question set
-	//
-	// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
-	AnswerQuestionSet(ctx context.Context, setID ID, body AnswerQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DismissQuestionSetWithBody Dismiss an open user-facing question set without answering
-	//
-	// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
-	DismissQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DismissQuestionSet Dismiss an open user-facing question set without answering
-	//
-	// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
-	DismissQuestionSet(ctx context.Context, setID ID, body DismissQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListJobs Read bounded live job observations and the jobs page
-	//
-	// Corresponds with GET /extensions/run/sessions/{session_id}/jobs (the `ListJobs` operationId).
-	ListJobs(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListRecentJobs Read the kernel's jobs, running and finished
-	//
-	// What the session's kernel still knows of the jobs its run tool started, newest first, with up to 100 rows. Finished jobs stay for as long as the kernel keeps their output (its 64 newest). A session with no kernel has none.
-	//
-	// Corresponds with GET /extensions/run/sessions/{session_id}/jobs/recent (the `ListRecentJobs` operationId).
-	ListRecentJobs(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReadJobOutput Read a page of one job's output
-	//
-	// Pages are byte ranges cut on character boundaries, so a reader that continues from `next_offset` loses none of what the job wrote; a running job's last character waits for the page after it. Without `offset` the page is the end of the output. Reading never counts as the model reading the job's result.
-	//
-	// Corresponds with GET /extensions/run/sessions/{session_id}/jobs/{job_id}/output (the `ReadJobOutput` operationId).
-	ReadJobOutput(ctx context.Context, sessionID ID, jobID ID, params *ReadJobOutputParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// StopJobWithBody Explicitly stop one observed process group
-	//
-	// No automatic retry after response loss. Read the job collection before confirming another attempt. A successful response confirms the supervisor verdict, not just signal delivery.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/run/sessions/{session_id}/jobs/{job_id}/stop (the `StopJob` operationId).
-	StopJobWithBody(ctx context.Context, sessionID ID, jobID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// StopJob Explicitly stop one observed process group
-	//
-	// No automatic retry after response loss. Read the job collection before confirming another attempt. A successful response confirms the supervisor verdict, not just signal delivery.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/run/sessions/{session_id}/jobs/{job_id}/stop (the `StopJob` operationId).
-	StopJob(ctx context.Context, sessionID ID, jobID ID, body StopJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListSchedule List schedule resources
-	//
-	// Requires enabled extension schedule. Lists may include bounded page descriptors and glances.
-	//
-	// Corresponds with GET /extensions/schedule/jobs (the `ListSchedule` operationId).
-	ListSchedule(ctx context.Context, params *ListScheduleParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateScheduleWithBody Create a schedule resource
-	//
-	// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/schedule/jobs (the `CreateSchedule` operationId).
-	CreateScheduleWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateSchedule Create a schedule resource
-	//
-	// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/schedule/jobs (the `CreateSchedule` operationId).
-	CreateSchedule(ctx context.Context, body CreateScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteSchedule Delete a schedule resource
-	//
-	// Committed deletion remains successful if notification fails. Work items with children cannot be deleted.
-	//
-	// Corresponds with DELETE /extensions/schedule/jobs/{job_id} (the `DeleteSchedule` operationId).
-	DeleteSchedule(ctx context.Context, jobID ID, params *DeleteScheduleParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSchedule Read one schedule resource
-	//
-	// Corresponds with GET /extensions/schedule/jobs/{job_id} (the `GetSchedule` operationId).
-	GetSchedule(ctx context.Context, jobID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchScheduleWithBody Edit a schedule resource
-	//
-	// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /extensions/schedule/jobs/{job_id} (the `PatchSchedule` operationId).
-	PatchScheduleWithBody(ctx context.Context, jobID ID, params *PatchScheduleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchScheduleWithApplicationMergePatchPlusJSONBody Edit a schedule resource
-	//
-	// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /extensions/schedule/jobs/{job_id} (the `PatchSchedule` operationId).
-	PatchScheduleWithApplicationMergePatchPlusJSONBody(ctx context.Context, jobID ID, params *PatchScheduleParams, body PatchScheduleApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListSkillLoads List the skills a session loaded
-	//
-	// Requires enabled extension skills. Each skill the session's model or user loaded, once, first loaded first; the session's sidebar glance lists the same.
-	//
-	// Corresponds with GET /extensions/skills/loads (the `ListSkillLoads` operationId).
-	ListSkillLoads(ctx context.Context, params *ListSkillLoadsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListWebSearchProviders List web search providers in the order a search tries them
-	//
-	// Requires enabled extension web-search. The global order lives in extensions.json.
-	//
-	// Corresponds with GET /extensions/web-search/providers (the `ListWebSearchProviders` operationId).
-	ListWebSearchProviders(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ChangeWebSearchProviderWithBody Move a web search provider up or down, or turn it on or off
-	//
-	// A move past either end leaves the order as it was.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/web-search/providers/{name} (the `ChangeWebSearchProvider` operationId).
-	ChangeWebSearchProviderWithBody(ctx context.Context, name ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ChangeWebSearchProvider Move a web search provider up or down, or turn it on or off
-	//
-	// A move past either end leaves the order as it was.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/web-search/providers/{name} (the `ChangeWebSearchProvider` operationId).
-	ChangeWebSearchProvider(ctx context.Context, name ID, body ChangeWebSearchProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetDelivery Read an accepted delivery payload
-	//
-	// Corresponds with GET /extensions/webhooks/deliveries/{delivery_id} (the `GetDelivery` operationId).
-	GetDelivery(ctx context.Context, deliveryID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListHooks List hooks without secrets
-	//
-	// Corresponds with GET /extensions/webhooks/hooks (the `ListHooks` operationId).
-	ListHooks(ctx context.Context, params *ListHooksParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateHookWithBody Create a hook and disclose its secret once
-	//
-	// Default enabled=true, signature_header=X-Albedo-Signature and signature_prefix=sha256=. Missing secret generates one. Lost secret requires explicit rotation; never retry creation automatically.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/webhooks/hooks (the `CreateHook` operationId).
-	CreateHookWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateHook Create a hook and disclose its secret once
-	//
-	// Default enabled=true, signature_header=X-Albedo-Signature and signature_prefix=sha256=. Missing secret generates one. Lost secret requires explicit rotation; never retry creation automatically.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/webhooks/hooks (the `CreateHook` operationId).
-	CreateHook(ctx context.Context, body CreateHookJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteHook Delete a hook while retaining accepted deliveries
-	//
-	// Corresponds with DELETE /extensions/webhooks/hooks/{hook_id} (the `DeleteHook` operationId).
-	DeleteHook(ctx context.Context, hookID ID, params *DeleteHookParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetHook Read hook state or canonical configuration
-	//
-	// ETag is present only on configuration view. Ordinary read exposes the configuration resource and validator plus runtime observations.
-	//
-	// Corresponds with GET /extensions/webhooks/hooks/{hook_id} (the `GetHook` operationId).
-	GetHook(ctx context.Context, hookID ID, params *GetHookParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchHookWithBody Edit the observed hook configuration
-	//
-	// Target session and secret are not writable. Agent callers need that session permission; HTTP bearer clients are operators.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /extensions/webhooks/hooks/{hook_id} (the `PatchHook` operationId).
-	PatchHookWithBody(ctx context.Context, hookID ID, params *PatchHookParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchHookWithApplicationMergePatchPlusJSONBody Edit the observed hook configuration
-	//
-	// Target session and secret are not writable. Agent callers need that session permission; HTTP bearer clients are operators.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /extensions/webhooks/hooks/{hook_id} (the `PatchHook` operationId).
-	PatchHookWithApplicationMergePatchPlusJSONBody(ctx context.Context, hookID ID, params *PatchHookParams, body PatchHookApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListHookDeliveries Read accepted hook delivery metadata
-	//
-	// Historical reads remain available after hook deletion while retained deliveries exist.
-	//
-	// Corresponds with GET /extensions/webhooks/hooks/{hook_id}/deliveries (the `ListHookDeliveries` operationId).
-	ListHookDeliveries(ctx context.Context, hookID ID, params *ListHookDeliveriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeliverWebhookWithBody Accept signed external data durably
-	//
-	// Authenticate configured HMAC-SHA256 over the exact raw body. A daemon bearer is not a substitute. Signature header name and prefix come from hook configuration. Same event ID and body returns original admission; changed body conflicts. A hook whose session moved to another daemon answers 410 naming the url to send to there. Pending inbox limit 1000. Raw body maximum 65536 bytes.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/webhooks/hooks/{hook_id}/deliveries (the `DeliverWebhook` operationId).
-	DeliverWebhookWithBody(ctx context.Context, hookID ID, params *DeliverWebhookParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RotateHookSecretWithBody Rotate and disclose the hook secret once
-	//
-	// If-Match is the observed hook configuration validator. Missing secret generates one. No automatic retry after a lost response.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/webhooks/hooks/{hook_id}/secret (the `RotateHookSecret` operationId).
-	RotateHookSecretWithBody(ctx context.Context, hookID ID, params *RotateHookSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RotateHookSecret Rotate and disclose the hook secret once
-	//
-	// If-Match is the observed hook configuration validator. Missing secret generates one. No automatic retry after a lost response.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/webhooks/hooks/{hook_id}/secret (the `RotateHookSecret` operationId).
-	RotateHookSecret(ctx context.Context, hookID ID, params *RotateHookSecretParams, body RotateHookSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetHookPermission Read agent hook-management permission
-	//
-	// Absent stored permission reads false with its initial canonical validator.
-	//
-	// Corresponds with GET /extensions/webhooks/permissions/{session_id} (the `GetHookPermission` operationId).
-	GetHookPermission(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchHookPermissionWithBody Set agent hook-management permission
-	//
-	// Only operator callers can grant permission. Omission retains it; turning off management keeps existing hooks enabled.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /extensions/webhooks/permissions/{session_id} (the `PatchHookPermission` operationId).
-	PatchHookPermissionWithBody(ctx context.Context, sessionID ID, params *PatchHookPermissionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchHookPermissionWithApplicationMergePatchPlusJSONBody Set agent hook-management permission
-	//
-	// Only operator callers can grant permission. Omission retains it; turning off management keeps existing hooks enabled.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /extensions/webhooks/permissions/{session_id} (the `PatchHookPermission` operationId).
-	PatchHookPermissionWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, params *PatchHookPermissionParams, body PatchHookPermissionApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListWork List work resources
-	//
-	// Requires enabled extension work. Lists may include bounded page descriptors and glances.
-	//
-	// Corresponds with GET /extensions/work/items (the `ListWork` operationId).
-	ListWork(ctx context.Context, params *ListWorkParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateWorkWithBody Create a work resource
-	//
-	// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /extensions/work/items (the `CreateWork` operationId).
-	CreateWorkWithBody(ctx context.Context, params *CreateWorkParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateWork Create a work resource
-	//
-	// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /extensions/work/items (the `CreateWork` operationId).
-	CreateWork(ctx context.Context, params *CreateWorkParams, body CreateWorkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteWork Delete a work resource
-	//
-	// Committed deletion remains successful if notification fails. Work items with children cannot be deleted.
-	//
-	// Corresponds with DELETE /extensions/work/items/{item_id} (the `DeleteWork` operationId).
-	DeleteWork(ctx context.Context, itemID ID, params *DeleteWorkParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetWork Read one work resource
-	//
-	// Corresponds with GET /extensions/work/items/{item_id} (the `GetWork` operationId).
-	GetWork(ctx context.Context, itemID ID, params *GetWorkParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchWorkWithBody Edit a work resource
-	//
-	// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /extensions/work/items/{item_id} (the `PatchWork` operationId).
-	PatchWorkWithBody(ctx context.Context, itemID ID, params *PatchWorkParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchWorkWithApplicationMergePatchPlusJSONBody Edit a work resource
-	//
-	// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /extensions/work/items/{item_id} (the `PatchWork` operationId).
-	PatchWorkWithApplicationMergePatchPlusJSONBody(ctx context.Context, itemID ID, params *PatchWorkParams, body PatchWorkApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListHosts Read known SSH hosts and cached state
-	//
-	// Requires capability `host_probes: 1`.
-	//
-	// Corresponds with GET /hosts (the `ListHosts` operationId).
-	ListHosts(ctx context.Context, params *ListHostsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ProbeHostWithBody Start or join a host probe
-	//
-	// Coalesce repeated probes. Authentication remains an explicit operator handoff; no background SSH sign-in. Requires capability `host_probes: 1`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /hosts/{host}/probe (the `ProbeHost` operationId).
-	ProbeHostWithBody(ctx context.Context, host ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ProbeHost Start or join a host probe
-	//
-	// Coalesce repeated probes. Authentication remains an explicit operator handoff; no background SSH sign-in. Requires capability `host_probes: 1`.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /hosts/{host}/probe (the `ProbeHost` operationId).
-	ProbeHost(ctx context.Context, host ID, body ProbeHostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdmitForwardedMailWithBody Admit letters from a daemon this one's sessions moved from
-	//
-	// Called by that daemon through its relay. Each letter is admitted once by its id; a repeat is acknowledged again without a copy. A sender that does not live here is kept with the origin daemon and host, so a reply goes back there.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /mail/forwarded (the `AdmitForwardedMail` operationId).
-	AdmitForwardedMailWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdmitForwardedMail Admit letters from a daemon this one's sessions moved from
-	//
-	// Called by that daemon through its relay. Each letter is admitted once by its id; a repeat is acknowledged again without a copy. A sender that does not live here is kept with the origin daemon and host, so a reply goes back there.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /mail/forwarded (the `AdmitForwardedMail` operationId).
-	AdmitForwardedMail(ctx context.Context, body AdmitForwardedMailJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CollectForwardedMailWithBody Collect the letters waiting here for the calling daemon
-	//
-	// A long-poll the daemon sessions moved from keeps open through its relay. It settles the letters the caller acknowledges (admitted, or refused, which bounces them to their sender here), then answers the letters waiting for it, holding the call until one is queued or wait_ms (at most five minutes) ends.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /mail/forwarded/collect (the `CollectForwardedMail` operationId).
-	CollectForwardedMailWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CollectForwardedMail Collect the letters waiting here for the calling daemon
-	//
-	// A long-poll the daemon sessions moved from keeps open through its relay. It settles the letters the caller acknowledges (admitted, or refused, which bounces them to their sender here), then answers the letters waiting for it, holding the call until one is queued or wait_ms (at most five minutes) ends.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /mail/forwarded/collect (the `CollectForwardedMail` operationId).
-	CollectForwardedMail(ctx context.Context, body CollectForwardedMailJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListModels Read provider model metadata
-	//
-	// In catalogue view, exactly one of provider_profile/provider is required. Endpoint is allowed only with provider. Unknown facts are null. A manual unlisted ID remains usable. Optional model returns one metadata row, including cap_key, for an unlisted manual ID; unknown facts stay null.
-	//
-	// Corresponds with GET /models (the `ListModels` operationId).
-	ListModels(ctx context.Context, params *ListModelsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetServer Read daemon identity and capabilities
-	//
-	// No startup or replacement. Authentication and protocol failures remain actionable errors. Pagination is valid only with include=quota_history.
-	//
-	// Corresponds with GET /server (the `GetServer` operationId).
-	GetServer(ctx context.Context, params *GetServerParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DisablePairing Turn pairing off and keep the paired browsers
-	//
-	// From a paired app, the companion that carries the request delivers this answer before it closes, so the app learns the outcome.
-	//
-	// Corresponds with DELETE /server/iroh (the `DisablePairing` operationId).
-	DisablePairing(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ConfigurePairingWithBody Choose the web address and relay used for pairing
-	//
-	// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
-	ConfigurePairingWithBody(ctx context.Context, params *ConfigurePairingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ConfigurePairingWithApplicationMergePatchPlusJSONBody Choose the web address and relay used for pairing
-	//
-	// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
-	ConfigurePairingWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *ConfigurePairingParams, body ConfigurePairingApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListPairedBrowsers List paired browsers
-	//
-	// Corresponds with GET /server/iroh/browsers (the `ListPairedBrowsers` operationId).
-	ListPairedBrowsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RevokePairedBrowser Remove a paired browser
-	//
-	// Corresponds with DELETE /server/iroh/browsers/{signer_id} (the `RevokePairedBrowser` operationId).
-	RevokePairedBrowser(ctx context.Context, signerID IrohSignerID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RenamePairedBrowserWithBody Rename a paired browser
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
-	RenamePairedBrowserWithBody(ctx context.Context, signerID IrohSignerID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RenamePairedBrowserWithApplicationMergePatchPlusJSONBody Rename a paired browser
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
-	RenamePairedBrowserWithApplicationMergePatchPlusJSONBody(ctx context.Context, signerID IrohSignerID, body RenamePairedBrowserApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreatePairingInvitationWithBody Turn pairing on and issue a five-minute invitation
-	//
-	// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
-	CreatePairingInvitationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreatePairingInvitation Turn pairing on and issue a five-minute invitation
-	//
-	// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
-	CreatePairingInvitation(ctx context.Context, body CreatePairingInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ShutdownServerWithBody Drain the identified daemon
-	//
-	// No automatic recovery or replay. The local launcher alone may offer replacement.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /server/shutdown (the `ShutdownServer` operationId).
-	ShutdownServerWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ShutdownServer Drain the identified daemon
-	//
-	// No automatic recovery or replay. The local launcher alone may offer replacement.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /server/shutdown (the `ShutdownServer` operationId).
-	ShutdownServer(ctx context.Context, body ShutdownServerJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ListSessions Browse sessions or watch collection changes
-	//
-	// JSON defaults to roots, or all with parent/family. Parent and family are exclusive. Explicit roots with either is invalid. `children` lists child sessions, which needs scope all. `search` matches a title, an id prefix, or the last segment of the working directory. SSE accepts the same scope filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
-	//
-	// Corresponds with GET /sessions (the `ListSessions` operationId).
-	ListSessions(ctx context.Context, params *ListSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// DeleteSession Delete a leaf or captured subtree
-	//
-	// Leaf requires idle and no children. Subtree requires the session's observed family revision and gates new children, interrupts captured members and deletes deepest first. Partial outcomes are explicit. Refresh before confirming a new attempt; never automatically replay after transport loss.
-	//
-	// Corresponds with DELETE /sessions/{session_id} (the `DeleteSession` operationId).
-	DeleteSession(ctx context.Context, sessionID ID, params *DeleteSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSession Read a session snapshot
-	//
-	// Corresponds with GET /sessions/{session_id} (the `GetSession` operationId).
-	GetSession(ctx context.Context, sessionID ID, params *GetSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateSessionWithBody Create a new, forked or child session
-	//
-	// Session ID must be UUIDv7. If-None-Match:* is required. Retain the identity and submitted intent after response loss. An existing resource returns 412; GET creation.submitted proves original intent. Child membership and task admission commit together.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /sessions/{session_id} (the `CreateSession` operationId).
-	CreateSessionWithBody(ctx context.Context, sessionID UUIDv7, params *CreateSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateSession Create a new, forked or child session
-	//
-	// Session ID must be UUIDv7. If-None-Match:* is required. Retain the identity and submitted intent after response loss. An existing resource returns 412; GET creation.submitted proves original intent. Child membership and task admission commit together.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /sessions/{session_id} (the `CreateSession` operationId).
-	CreateSession(ctx context.Context, sessionID UUIDv7, params *CreateSessionParams, body CreateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReleaseACPSession Release this connection's attachment
-	//
-	// Idempotent. Never cancels accepted inputs, the active turn, or the MCP overlay.
-	//
-	// Corresponds with DELETE /sessions/{session_id}/acp-attachment (the `ReleaseACPSession` operationId).
-	ReleaseACPSession(ctx context.Context, sessionID ID, params *ReleaseACPSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AttachACPSessionWithBody Attach this ACP connection as the session's single writer
-	//
-	// Attach or re-attach with the same token. 409 not_acp_session for a session created without kind acp; 409 workspace_mismatch unless workspace equals the session's canonical workspace exactly; 409 attachment_held while another token holds a live lease (never stolen); 409 session_busy when the session has an active turn and the overlay differs from the installed one (nothing changes); 409 mcp_overlay_conflict for duplicate editor names. Globally configured names take precedence; 409 mcp_overlay_failed when an idle replacement could not be prepared (the previous overlay and attachment stay as they were). 503 overlay_installed_reload_failed means publication succeeded but runtime reload failed; the replacement remains installed. 503 overlay_update_uncertain means publication or reload was not confirmed within 15 seconds and may still complete. An identical reattach retries a failed reload. With editor-mcp enabled, publication awaiting reload blocks turns with 409 overlay_installed_reload_failed. A missing required overlay after restart blocks turns with 409 overlay_reattach_required; the editor must resume and resupply its servers. An empty overlay permits daemon-driven turns after daemon restart, but old editor tokens are invalid. Failed setup releases a newly acquired lease and retains a preexisting same-token lease. An empty list removes only the editor overlay.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/acp-attachment (the `AttachACPSession` operationId).
-	AttachACPSessionWithBody(ctx context.Context, sessionID ID, params *AttachACPSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AttachACPSession Attach this ACP connection as the session's single writer
-	//
-	// Attach or re-attach with the same token. 409 not_acp_session for a session created without kind acp; 409 workspace_mismatch unless workspace equals the session's canonical workspace exactly; 409 attachment_held while another token holds a live lease (never stolen); 409 session_busy when the session has an active turn and the overlay differs from the installed one (nothing changes); 409 mcp_overlay_conflict for duplicate editor names. Globally configured names take precedence; 409 mcp_overlay_failed when an idle replacement could not be prepared (the previous overlay and attachment stay as they were). 503 overlay_installed_reload_failed means publication succeeded but runtime reload failed; the replacement remains installed. 503 overlay_update_uncertain means publication or reload was not confirmed within 15 seconds and may still complete. An identical reattach retries a failed reload. With editor-mcp enabled, publication awaiting reload blocks turns with 409 overlay_installed_reload_failed. A missing required overlay after restart blocks turns with 409 overlay_reattach_required; the editor must resume and resupply its servers. An empty overlay permits daemon-driven turns after daemon restart, but old editor tokens are invalid. Failed setup releases a newly acquired lease and retains a preexisting same-token lease. An empty list removes only the editor overlay.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/acp-attachment (the `AttachACPSession` operationId).
-	AttachACPSession(ctx context.Context, sessionID ID, params *AttachACPSessionParams, body AttachACPSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RenewACPSessionWithBody Extend this connection's attachment lease
-	//
-	// 409 attachment_lost when this token no longer holds the attachment (expired, released, or the daemon restarted). Renewal never re-attaches; the client must attach again.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/acp-attachment/renew (the `RenewACPSession` operationId).
-	RenewACPSessionWithBody(ctx context.Context, sessionID ID, params *RenewACPSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RenewACPSession Extend this connection's attachment lease
-	//
-	// 409 attachment_lost when this token no longer holds the attachment (expired, released, or the daemon restarted). Renewal never re-attaches; the client must attach again.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/acp-attachment/renew (the `RenewACPSession` operationId).
-	RenewACPSession(ctx context.Context, sessionID ID, params *RenewACPSessionParams, body RenewACPSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetACPPlan Read an ACP session's retained checklist
-	//
-	// Returns the full retained checklist in creation order. Open items map to pending plan entries and checked items map to completed entries. The session must have been created over ACP.
-	//
-	// Corresponds with GET /sessions/{session_id}/acp-plan (the `GetACPPlan` operationId).
-	GetACPPlan(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetActiveOutputContent Read unfinished output at a captured snapshot cutoff
-	//
-	// Pages contain at most 262144 UTF-8 bytes and remain within the captured cutoff. Preserve the required snapshot query when following next.
-	//
-	// Corresponds with GET /sessions/{session_id}/active-output/{content_id} (the `GetActiveOutputContent` operationId).
-	GetActiveOutputContent(ctx context.Context, sessionID ID, contentID ID, params *GetActiveOutputContentParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetCatalog Discover candidates, loaded commands and pages
-	//
-	// Discovery and loaded composition are separate. Reads do not reload. Continuation identifies its section; candidate revision guards discovery-based selection. Requires capability `catalog: 1`.
-	//
-	// Corresponds with GET /sessions/{session_id}/catalog (the `GetCatalog` operationId).
-	GetCatalog(ctx context.Context, sessionID ID, params *GetCatalogParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSessionChanges Read every change of the session's checkout
-	//
-	// Diffs the working copy of the checkout enclosing the session's workspace, on the machine the workspace is on (the daemon, or the host through SSH gathers). Read-only: git runs without optional locks and jj with `--ignore-working-copy`. `uncommitted` compares the working tree, staged and unstaged, with HEAD (git) or `@-` (jj); `upstream` compares it with the merge base of HEAD and the branch's upstream, else origin/HEAD, else origin/main (git), or with `fork_point(trunk() | @)` (jj). Untracked files that are not ignored are listed whole. A jj checkout colocated with git is answered by git and so includes edits jj has not snapshotted, listing a file new to git as `added`; one without git is as fresh as jj's last snapshot. Files sort by path, at most 1000 (`truncated` past that). A diff over 256 KiB is omitted `too_large`; once the JSON-encoded diffs reach 768 KiB, that file and every later one are omitted `budget`. Binary content, and text that is not UTF-8, is `binary`. `diff` is null exactly when `omitted` is set; counts are always filled (0 for binary, and for an untracked file over 64 MiB). The ETag hashes the answer: `If-None-Match` with it answers 304. A missing workspace folder is 404 `workspace_unavailable`. Requires capability `checkout_changes: 1`.
-	//
-	// Corresponds with GET /sessions/{session_id}/changes (the `GetSessionChanges` operationId).
-	GetSessionChanges(ctx context.Context, sessionID ID, params *GetSessionChangesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetCompaction Read a compaction receipt
-	//
-	// Corresponds with GET /sessions/{session_id}/compactions/{action_id} (the `GetCompaction` operationId).
-	GetCompaction(ctx context.Context, sessionID ID, actionID ID, params *GetCompactionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutCompactionWithBody Admit identified compaction
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/compactions/{action_id} (the `PutCompaction` operationId).
-	PutCompactionWithBody(ctx context.Context, sessionID ID, actionID ID, params *PutCompactionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutCompaction Admit identified compaction
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/compactions/{action_id} (the `PutCompaction` operationId).
-	PutCompaction(ctx context.Context, sessionID ID, actionID ID, params *PutCompactionParams, body PutCompactionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSessionConfiguration Read session configuration
-	//
-	// Corresponds with GET /sessions/{session_id}/configuration (the `GetSessionConfiguration` operationId).
-	GetSessionConfiguration(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchSessionWithBody Edit session configuration
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /sessions/{session_id}/configuration (the `PatchSession` operationId).
-	PatchSessionWithBody(ctx context.Context, sessionID ID, params *PatchSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchSessionWithApplicationMergePatchPlusJSONBody Edit session configuration
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /sessions/{session_id}/configuration (the `PatchSession` operationId).
-	PatchSessionWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, params *PatchSessionParams, body PatchSessionApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetContext Read ContextSummary
-	//
-	// Corresponds with GET /sessions/{session_id}/context (the `GetContext` operationId).
-	GetContext(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetContextWindow Read the window this session compacts against
-	//
-	// The session's own window outranks the model's. Reads do not prepare a request, so the answer is available while the prepared context is pending. Requires capability `context: 1`.
-	//
-	// Corresponds with GET /sessions/{session_id}/context-window (the `GetContextWindow` operationId).
-	GetContextWindow(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetContextSection Read ContextSectionPage
-	//
-	// Corresponds with GET /sessions/{session_id}/context/{snapshot_id}/sections/{section_id} (the `GetContextSection` operationId).
-	GetContextSection(ctx context.Context, sessionID ID, snapshotID ID, sectionID ID, params *GetContextSectionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// WatchSession Read session events
-	//
-	// Corresponds with GET /sessions/{session_id}/events (the `WatchSession` operationId).
-	WatchSession(ctx context.Context, sessionID ID, params *WatchSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetFastMode Read fast-mode state and provider capability
-	//
-	// Corresponds with GET /sessions/{session_id}/fast-mode (the `GetFastMode` operationId).
-	GetFastMode(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchFastModeWithBody Change session fast mode
-	//
-	// Conditional, user-facing configuration change. Requires the session
-	// configuration ETag. Enabling is rejected unless the provider reports
-	// fast mode supported; unknown capability is not inferred. Disabling is
-	// always allowed. `toggle` inverts the state protected by If-Match; replaying
-	// a successful toggle with the old ETag is refused rather than toggling twice.
-	// This setting can affect provider billing, so the editor of an ACP session
-	// owns it: another client gets 409 `acp_owned`, and a token that no
-	// longer holds the attachment gets 409 `attachment_lost`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /sessions/{session_id}/fast-mode (the `PatchFastMode` operationId).
-	PatchFastModeWithBody(ctx context.Context, sessionID ID, params *PatchFastModeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchFastModeWithApplicationMergePatchPlusJSONBody Change session fast mode
-	//
-	// Conditional, user-facing configuration change. Requires the session
-	// configuration ETag. Enabling is rejected unless the provider reports
-	// fast mode supported; unknown capability is not inferred. Disabling is
-	// always allowed. `toggle` inverts the state protected by If-Match; replaying
-	// a successful toggle with the old ETag is refused rather than toggling twice.
-	// This setting can affect provider billing, so the editor of an ACP session
-	// owns it: another client gets 409 `acp_owned`, and a token that no
-	// longer holds the attachment gets 409 `attachment_lost`.
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /sessions/{session_id}/fast-mode (the `PatchFastMode` operationId).
-	PatchFastModeWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, params *PatchFastModeParams, body PatchFastModeApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSessionFile Read a text file in the session's workspace
-	//
-	// Reads on the machine the workspace is on: the daemon for a local workspace, the host through one SSH gather for a remote one. A missing file, a directory or another non-regular file answers 404 `file_not_found`; an unknown session answers 404 like other session routes. A remote host that is not ready answers 503 `workspace_unavailable`, a failed gather 502. Requires capability `file_reading: 1`.
-	//
-	// Corresponds with GET /sessions/{session_id}/files (the `GetSessionFile` operationId).
-	GetSessionFile(ctx context.Context, sessionID ID, params *GetSessionFileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetHistory Page history or fork checkpoints
-	//
-	// Use only one of before/after/next. Durable positions are independent of actor replay. Pages are ascending and preserve complete display groups where bounded.
-	//
-	// Corresponds with GET /sessions/{session_id}/history (the `GetHistory` operationId).
-	GetHistory(ctx context.Context, sessionID ID, params *GetHistoryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetHistoryContentBatch Read several entries' full content in one walk
-	//
-	// The same parts and byte offsets as the single-entry route, for up to 200 entries, in the order `entries` names them. Follow next until null, repeating entries. One page stays inside the common encoded response bound, so a page whose entries are mostly references costs one request per byte budget instead of one request per entry.
-	//
-	// Corresponds with GET /sessions/{session_id}/history/content (the `GetHistoryContentBatch` operationId).
-	GetHistoryContentBatch(ctx context.Context, sessionID ID, params *GetHistoryContentBatchParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetHistoryContent Read full content in bounded pieces
-	//
-	// Follow next until null. UTF-8 pieces end at character boundaries. Reconstruct stored content, not shortened previews. Image fields are not paged here; their references name the image resource.
-	//
-	// Corresponds with GET /sessions/{session_id}/history/{entry_id} (the `GetHistoryContent` operationId).
-	GetHistoryContent(ctx context.Context, sessionID ID, entryID ID, params *GetHistoryContentParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetHistoryImage Read one image field as its own bytes
-	//
-	// Image references in history point here. The body is the stored image itself, not base64, and is never content-coded. When `edge` is given and either dimension exceeds it, the response is scaled down so its longer edge equals `edge` and encoded as lossy WebP; smaller images are returned untouched. An audio or video clip is always returned untouched. Ranges follow RFC 9110 section 14 for one range at a time. The response carries no validator, so any `If-Range` fails to match and the whole body is returned.
-	//
-	// Corresponds with GET /sessions/{session_id}/history/{entry_id}/{field} (the `GetHistoryImage` operationId).
-	GetHistoryImage(ctx context.Context, sessionID ID, entryID ID, field string, params *GetHistoryImageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetInput Read a durable input outcome
-	//
-	// Available after session deletion. Accepted is not consumed or answered. Retain pending and unfinished-turn identities; terminal decisions last seven days. Unknown old UUIDv7 returns 410, never a fresh admission.
-	//
-	// Corresponds with GET /sessions/{session_id}/inputs/{input_id} (the `GetInput` operationId).
-	GetInput(ctx context.Context, sessionID ID, inputID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutInputWithBody Admit immutable identified input
-	//
-	// Input ID is UUIDv7. Duplicate lookup precedes mutable validation and returns the original admission status with current delivery. Queue-full rejection remains rejected. No If-None-Match. Preserve the exact intent and identity while recovering an uncertain response.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/inputs/{input_id} (the `PutInput` operationId).
-	PutInputWithBody(ctx context.Context, sessionID ID, inputID UUIDv7, params *PutInputParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutInput Admit immutable identified input
-	//
-	// Input ID is UUIDv7. Duplicate lookup precedes mutable validation and returns the original admission status with current delivery. Queue-full rejection remains rejected. No If-None-Match. Preserve the exact intent and identity while recovering an uncertain response.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/inputs/{input_id} (the `PutInput` operationId).
-	PutInput(ctx context.Context, sessionID ID, inputID UUIDv7, params *PutInputParams, body PutInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CancelInputWithBody Cancel or interrupt only this input
-	//
-	// Never interrupts a later unrelated turn. shared_running leaves a shared turn running; retry only inspects or acts on this same input. ACP sessions require the current attachment token.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/cancel (the `CancelInput` operationId).
-	CancelInputWithBody(ctx context.Context, sessionID ID, inputID ID, params *CancelInputParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CancelInput Cancel or interrupt only this input
-	//
-	// Never interrupts a later unrelated turn. shared_running leaves a shared turn running; retry only inspects or acts on this same input. ACP sessions require the current attachment token.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/cancel (the `CancelInput` operationId).
-	CancelInput(ctx context.Context, sessionID ID, inputID ID, params *CancelInputParams, body CancelInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// EditInputWithBody Put an edited message in place of a waiting one
-	//
-	// Replaces a person's typed message that still waits, keeping its id and its place in the queue, and releases any hold on it. 409 input_not_waiting once the session read it or it was cancelled. Its images and clips are checked as a new message's are, so 409 image_rejected or media_budget refuse them the same way.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/edit (the `EditInput` operationId).
-	EditInputWithBody(ctx context.Context, sessionID ID, inputID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// EditInput Put an edited message in place of a waiting one
-	//
-	// Replaces a person's typed message that still waits, keeping its id and its place in the queue, and releases any hold on it. 409 input_not_waiting once the session read it or it was cancelled. Its images and clips are checked as a new message's are, so 409 image_rejected or media_budget refuse them the same way.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/edit (the `EditInput` operationId).
-	EditInput(ctx context.Context, sessionID ID, inputID ID, body EditInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReleaseInput Let a held message be read as it is
-	//
-	// Idempotent. A message that was never held is unaffected.
-	//
-	// Corresponds with DELETE /sessions/{session_id}/inputs/{input_id}/hold (the `ReleaseInput` operationId).
-	ReleaseInput(ctx context.Context, sessionID ID, inputID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// HoldInputWithBody Hold a waiting message while it is edited
-	//
-	// Holds a person's typed message that still waits in the session's queue, or renews the hold. Neither it nor anything queued after it is read until the edit is saved, the hold is released, or lease_ms pass without another hold. 409 input_not_waiting once the session read the message or it was cancelled; 409 input_not_editable for any other input.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/hold (the `HoldInput` operationId).
-	HoldInputWithBody(ctx context.Context, sessionID ID, inputID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// HoldInput Hold a waiting message while it is edited
-	//
-	// Holds a person's typed message that still waits in the session's queue, or renews the hold. Neither it nor anything queued after it is read until the edit is saved, the hold is released, or lease_ms pass without another hold. 409 input_not_waiting once the session read the message or it was cancelled; 409 input_not_editable for any other input.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/hold (the `HoldInput` operationId).
-	HoldInput(ctx context.Context, sessionID ID, inputID ID, body HoldInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// InterruptSessionWithBody Interrupt a captured run and waiting prefix
-	//
-	// Capture run_id and through_input_order from the installed session. Retry cannot interrupt a later run or cancel newer inputs.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/interrupt (the `InterruptSession` operationId).
-	InterruptSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// InterruptSession Interrupt a captured run and waiting prefix
-	//
-	// Capture run_id and through_input_order from the installed session. Retry cannot interrupt a later run or cancel newer inputs.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/interrupt (the `InterruptSession` operationId).
-	InterruptSession(ctx context.Context, sessionID ID, body InterruptSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RestartKernelWithBody Replace the session's kernel with an empty one
-	//
-	// Stop the running turn and cancel queued inputs as an interrupt does, discard the saved variables, and stop the kernel and its jobs. The response waits for the stop; the next turn boots an empty kernel. A stop that fails answers 503 kernel_restart_failed.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/kernel/restart (the `RestartKernel` operationId).
-	RestartKernelWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RestartKernel Replace the session's kernel with an empty one
-	//
-	// Stop the running turn and cancel queued inputs as an interrupt does, discard the saved variables, and stop the kernel and its jobs. The response waits for the stop; the next turn boots an empty kernel. A stop that fails answers 503 kernel_restart_failed.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/kernel/restart (the `RestartKernel` operationId).
-	RestartKernel(ctx context.Context, sessionID ID, body RestartKernelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UpgradeKernelWithBody Explicitly upgrade an idle kernel
-	//
-	// Stage and validate before swap. Report external jobs stopped during an unsuccessful upgrade; do not claim them restored. No automatic retry.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/kernel/upgrade (the `UpgradeKernel` operationId).
-	UpgradeKernelWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UpgradeKernel Explicitly upgrade an idle kernel
-	//
-	// Stage and validate before swap. Report external jobs stopped during an unsuccessful upgrade; do not claim them restored. No automatic retry.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/kernel/upgrade (the `UpgradeKernel` operationId).
-	UpgradeKernel(ctx context.Context, sessionID ID, body UpgradeKernelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSessionMedia List the pictures and clips a session's history holds
-	//
-	// Each stored picture or clip once, by the first hex digits of its payload hash, with every row that shows it. `clips_held` is the base64 bytes of the clips the session's next request carries, as its model is sent them, which `clip_budget` bounds; null when the session has no provider. `clip_budget` is what the wire of the session's current model takes, held to albedo's own 64 MiB, or that ceiling without a provider.
-	//
-	// Corresponds with GET /sessions/{session_id}/media (the `GetSessionMedia` operationId).
-	GetSessionMedia(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ShakeSessionMediaWithBody Drop pictures and clips from a session's history
-	//
-	// Removes what `media` names from every row and cell result of the session, which keep their text and gain a marker such as `[audio/wav clip removed by shake]`, and deletes payloads no other session names. Earlier messages change, so the next request misses the provider's prompt cache once. A running turn goes on with the new history from its next request. An unknown or ambiguous id, or a session compacting, is refused with 409 shake_refused.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/media/shake (the `ShakeSessionMedia` operationId).
-	ShakeSessionMediaWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ShakeSessionMedia Drop pictures and clips from a session's history
-	//
-	// Removes what `media` names from every row and cell result of the session, which keep their text and gain a marker such as `[audio/wav clip removed by shake]`, and deletes payloads no other session names. Earlier messages change, so the next request misses the provider's prompt cache once. A running turn goes on with the new history from its next request. An unknown or ambiguous id, or a session compacting, is refused with 409 shake_refused.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/media/shake (the `ShakeSessionMedia` operationId).
-	ShakeSessionMedia(ctx context.Context, sessionID ID, body ShakeSessionMediaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MoveSessionToDaemonWithBody Move a session and its same-workspace descendants to another host's daemon
-	//
-	// The source daemon drives the move to the end whether or not the client stays, and a restart resumes it from its state. A repeat with the same transfer id and target answers the move as it stands. Once active the sessions here are marked moved and refuse new input (409 session_moved). A move takes an ACP session from its editor, so only the attachment holder may move one; another client gets 409 `acp_owned`, and a token that no longer holds the attachment gets 409 `attachment_lost`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/move (the `MoveSessionToDaemon` operationId).
-	MoveSessionToDaemonWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MoveSessionToDaemon Move a session and its same-workspace descendants to another host's daemon
-	//
-	// The source daemon drives the move to the end whether or not the client stays, and a restart resumes it from its state. A repeat with the same transfer id and target answers the move as it stands. Once active the sessions here are marked moved and refuse new input (409 session_moved). A move takes an ACP session from its editor, so only the attachment holder may move one; another client gets 409 `acp_owned`, and a token that no longer holds the attachment gets 409 `attachment_lost`.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/move (the `MoveSessionToDaemon` operationId).
-	MoveSessionToDaemon(ctx context.Context, sessionID ID, body MoveSessionToDaemonJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReloadSessionWithBody Reload composition, models or both
-	//
-	// Session reload requires idle. Both targets return separate outcomes, preserving confirmed success when the other fails. Lost-response replay is not automatic.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/reload (the `ReloadSession` operationId).
-	ReloadSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReloadSession Reload composition, models or both
-	//
-	// Session reload requires idle. Both targets return separate outcomes, preserving confirmed success when the other fails. Lost-response replay is not automatic.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/reload (the `ReloadSession` operationId).
-	ReloadSession(ctx context.Context, sessionID ID, body ReloadSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSessionRequests Read RequestRecordPage
-	//
-	// Corresponds with GET /sessions/{session_id}/requests (the `GetSessionRequests` operationId).
-	GetSessionRequests(ctx context.Context, sessionID ID, params *GetSessionRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RewindSessionWithBody Cut a session back to before a user message and keep the removed tail as an archived session
-	//
-	// Idle required. The checkpoint must be a user message from the checkpoint view. The session keeps every row before it, and the full prior conversation is copied first into a new archived session. The session actor stops, so attached streams reconnect and reset. Python namespace and files on disk are not rewound. A requested summary is made before anything changes, so a failed summary leaves the session untouched. Requires capability `history_rewind: 1`.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/rewind (the `RewindSession` operationId).
-	RewindSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RewindSession Cut a session back to before a user message and keep the removed tail as an archived session
-	//
-	// Idle required. The checkpoint must be a user message from the checkpoint view. The session keeps every row before it, and the full prior conversation is copied first into a new archived session. The session actor stops, so attached streams reconnect and reset. Python namespace and files on disk are not rewound. A requested summary is made before anything changes, so a failed summary leaves the session untouched. Requires capability `history_rewind: 1`.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/rewind (the `RewindSession` operationId).
-	RewindSession(ctx context.Context, sessionID ID, body RewindSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetShellCommand Read a human shell command
-	//
-	// Corresponds with GET /sessions/{session_id}/shell-commands/{command_id} (the `GetShellCommand` operationId).
-	GetShellCommand(ctx context.Context, sessionID ID, commandID UUIDv7, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutShellCommandWithBody Admit one immutable human shell command
-	//
-	// Durable admission precedes process spawn. Same identity and command returns the original resource before mutable checks; changed intent conflicts. One running command and at most 32 uncommitted outcomes per session. No automatic model turn. Remote workspaces are refused.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/shell-commands/{command_id} (the `PutShellCommand` operationId).
-	PutShellCommandWithBody(ctx context.Context, sessionID ID, commandID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutShellCommand Admit one immutable human shell command
-	//
-	// Durable admission precedes process spawn. Same identity and command returns the original resource before mutable checks; changed intent conflicts. One running command and at most 32 uncommitted outcomes per session. No automatic model turn. Remote workspaces are refused.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/shell-commands/{command_id} (the `PutShellCommand` operationId).
-	PutShellCommand(ctx context.Context, sessionID ID, commandID UUIDv7, body PutShellCommandJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetShellCommandOutput Read retained sanitized shell output
-	//
-	// UTF-8 byte offsets, complete-codepoint pages, next_offset null at the current captured cutoff. Retained output is at most 16 MiB; no terminal controls are stored.
-	//
-	// Corresponds with GET /sessions/{session_id}/shell-commands/{command_id}/output (the `GetShellCommandOutput` operationId).
-	GetShellCommandOutput(ctx context.Context, sessionID ID, commandID UUIDv7, params *GetShellCommandOutputParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// StopShellCommand Request termination of one human shell command
-	//
-	// Stops this command process group only. Response can remain running until cleanup is confirmed; read the same resource for its terminal outcome.
-	//
-	// Corresponds with POST /sessions/{session_id}/shell-commands/{command_id}/stop (the `StopShellCommand` operationId).
-	StopShellCommand(ctx context.Context, sessionID ID, commandID UUIDv7, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchSideQuestionWithBody performs a PATCH /sessions/{session_id}/side-questions/{question_id} (the `PatchSideQuestion` operationId) request,
-	// with any type of body and a specified content type.
-	PatchSideQuestionWithBody(ctx context.Context, sessionID ID, questionID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchSideQuestionWithApplicationMergePatchPlusJSONBody performs a PATCH /sessions/{session_id}/side-questions/{question_id} (the `PatchSideQuestion` operationId) request.
-	// Takes a body of the `application/merge-patch+json` content type.
-	PatchSideQuestionWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, questionID UUIDv7, body PatchSideQuestionApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutSideQuestionWithBody performs a PUT /sessions/{session_id}/side-questions/{question_id} (the `PutSideQuestion` operationId) request,
-	// with any type of body and a specified content type.
-	PutSideQuestionWithBody(ctx context.Context, sessionID ID, questionID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutSideQuestion performs a PUT /sessions/{session_id}/side-questions/{question_id} (the `PutSideQuestion` operationId) request.
-	// Takes a body of the `application/json` content type.
-	PutSideQuestion(ctx context.Context, sessionID ID, questionID UUIDv7, body PutSideQuestionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CancelSideQuestionWithBody performs a POST /sessions/{session_id}/side-questions/{question_id}/cancel (the `CancelSideQuestion` operationId) request,
-	// with any type of body and a specified content type.
-	CancelSideQuestionWithBody(ctx context.Context, sessionID ID, questionID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CancelSideQuestion performs a POST /sessions/{session_id}/side-questions/{question_id}/cancel (the `CancelSideQuestion` operationId) request.
-	// Takes a body of the `application/json` content type.
-	CancelSideQuestion(ctx context.Context, sessionID ID, questionID UUIDv7, body CancelSideQuestionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSessionStatus Read session status
-	//
-	// Corresponds with GET /sessions/{session_id}/status (the `GetSessionStatus` operationId).
-	GetSessionStatus(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GenerateSessionTitleWithBody Generate a session name from the conversation
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/title-generation (the `GenerateSessionTitle` operationId).
-	GenerateSessionTitleWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GenerateSessionTitle Generate a session name from the conversation
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/title-generation (the `GenerateSessionTitle` operationId).
-	GenerateSessionTitle(ctx context.Context, sessionID ID, body GenerateSessionTitleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutUploadWithBody Upload a picture or clip as its own bytes
-	//
-	// Upload ID is UUIDv7. The body is the whole file, at most 20 MiB, and Content-Type its MIME type, which must match what its header says; a picture holds at most 5 MiB. A message names it with an `upload` entry in `images`, and the session's model is checked then, not here. The upload waits under the session until a message the session accepts takes it, or for a day; a message it refuses leaves it for the next one. Uploads no message has taken hold 256 MiB across every session.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/uploads/{upload_id} (the `PutUpload` operationId).
-	PutUploadWithBody(ctx context.Context, sessionID ID, uploadID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RecordVisitWithBody Count one deliberate opening
-	//
-	// Visit ID is UUIDv7. Same identity increments once and answers its original count again, even after the session is deleted; under another session it conflicts. Reads and refreshes never count.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/visits/{visit_id} (the `RecordVisit` operationId).
-	RecordVisitWithBody(ctx context.Context, sessionID ID, visitID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RecordVisit Count one deliberate opening
-	//
-	// Visit ID is UUIDv7. Same identity increments once and answers its original count again, even after the session is deleted; under another session it conflicts. Reads and refreshes never count.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /sessions/{session_id}/visits/{visit_id} (the `RecordVisit` operationId).
-	RecordVisit(ctx context.Context, sessionID ID, visitID UUIDv7, body RecordVisitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MoveSessionWorkspaceWithBody Move a session workspace
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/workspace (the `MoveSessionWorkspace` operationId).
-	MoveSessionWorkspaceWithBody(ctx context.Context, sessionID ID, params *MoveSessionWorkspaceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// MoveSessionWorkspace Move a session workspace
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /sessions/{session_id}/workspace (the `MoveSessionWorkspace` operationId).
-	MoveSessionWorkspace(ctx context.Context, sessionID ID, params *MoveSessionWorkspaceParams, body MoveSessionWorkspaceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSettings Read shared settings or one canonical group
-	//
-	// Return aggregate settings with canonical group resources.
-	//
-	// Corresponds with GET /settings (the `GetSettings` operationId).
-	GetSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetCapabilitySettings Read capabilities settings
-	//
-	// Corresponds with GET /settings/capabilities (the `GetCapabilitySettings` operationId).
-	GetCapabilitySettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchCapabilitySettingsWithBody Edit capabilities settings
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /settings/capabilities (the `PatchCapabilitySettings` operationId).
-	PatchCapabilitySettingsWithBody(ctx context.Context, params *PatchCapabilitySettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchCapabilitySettingsWithApplicationMergePatchPlusJSONBody Edit capabilities settings
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /settings/capabilities (the `PatchCapabilitySettings` operationId).
-	PatchCapabilitySettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchCapabilitySettingsParams, body PatchCapabilitySettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetDeclaredSettings Read extension_settings settings
-	//
-	// Corresponds with GET /settings/extension_settings (the `GetDeclaredSettings` operationId).
-	GetDeclaredSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchDeclaredSettingsWithBody Edit extension_settings settings
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /settings/extension_settings (the `PatchDeclaredSettings` operationId).
-	PatchDeclaredSettingsWithBody(ctx context.Context, params *PatchDeclaredSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchDeclaredSettingsWithApplicationMergePatchPlusJSONBody Edit extension_settings settings
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /settings/extension_settings (the `PatchDeclaredSettings` operationId).
-	PatchDeclaredSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchDeclaredSettingsParams, body PatchDeclaredSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetExtensionSettings Read extensions settings
-	//
-	// Corresponds with GET /settings/extensions (the `GetExtensionSettings` operationId).
-	GetExtensionSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchExtensionSettingsWithBody Edit extensions settings
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /settings/extensions (the `PatchExtensionSettings` operationId).
-	PatchExtensionSettingsWithBody(ctx context.Context, params *PatchExtensionSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchExtensionSettingsWithApplicationMergePatchPlusJSONBody Edit extensions settings
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /settings/extensions (the `PatchExtensionSettings` operationId).
-	PatchExtensionSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchExtensionSettingsParams, body PatchExtensionSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetMCPSettings Read mcp settings
-	//
-	// Corresponds with GET /settings/mcp (the `GetMCPSettings` operationId).
-	GetMCPSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchMCPSettingsWithBody Edit mcp settings
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /settings/mcp (the `PatchMCPSettings` operationId).
-	PatchMCPSettingsWithBody(ctx context.Context, params *PatchMCPSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchMCPSettingsWithApplicationMergePatchPlusJSONBody Edit mcp settings
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /settings/mcp (the `PatchMCPSettings` operationId).
-	PatchMCPSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchMCPSettingsParams, body PatchMCPSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetModelSettings Read models settings
-	//
-	// Corresponds with GET /settings/models (the `GetModelSettings` operationId).
-	GetModelSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchModelSettingsWithBody Edit models settings
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /settings/models (the `PatchModelSettings` operationId).
-	PatchModelSettingsWithBody(ctx context.Context, params *PatchModelSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchModelSettingsWithApplicationMergePatchPlusJSONBody Edit models settings
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /settings/models (the `PatchModelSettings` operationId).
-	PatchModelSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchModelSettingsParams, body PatchModelSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetProviderSettings Read providers settings
-	//
-	// Corresponds with GET /settings/providers (the `GetProviderSettings` operationId).
-	GetProviderSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchProviderSettingsWithBody Edit providers settings
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /settings/providers (the `PatchProviderSettings` operationId).
-	PatchProviderSettingsWithBody(ctx context.Context, params *PatchProviderSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchProviderSettingsWithApplicationMergePatchPlusJSONBody Edit providers settings
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /settings/providers (the `PatchProviderSettings` operationId).
-	PatchProviderSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchProviderSettingsParams, body PatchProviderSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetUISettings Read ui settings
-	//
-	// Corresponds with GET /settings/ui (the `GetUISettings` operationId).
-	GetUISettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchUISettingsWithBody Edit ui settings
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /settings/ui (the `PatchUISettings` operationId).
-	PatchUISettingsWithBody(ctx context.Context, params *PatchUISettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PatchUISettingsWithApplicationMergePatchPlusJSONBody Edit ui settings
-	//
-	// Takes a body of the `application/merge-patch+json` content type.
-	//
-	// Corresponds with PATCH /settings/ui (the `PatchUISettings` operationId).
-	PatchUISettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchUISettingsParams, body PatchUISettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetStorage Read storage accounting
-	//
-	// Each section has its own continuation. Totals cover complete storage. Paths never authorize local mutation. Requires capability `storage_report: 1`.
-	//
-	// Corresponds with GET /storage (the `GetStorage` operationId).
-	GetStorage(ctx context.Context, params *GetStorageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CloseTerminal Explicitly close an interactive pseudo-terminal session
-	//
-	// Terminates the pseudo-terminal process group and releases its resources.
-	//
-	// Corresponds with DELETE /terminals/{terminal_id} (the `CloseTerminal` operationId).
-	CloseTerminal(ctx context.Context, terminalID ID, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AttachTerminal Upgrade to interactive pseudo-terminal session
-	//
-	// WebSocket upgrade endpoint for an interactive terminal. Authenticated by the same bearer token and origin policy as other daemon routes.
-	// Binary frames carry raw terminal PTY bytes. Text frames are JSON objects for control commands:
-	// {type:"ping"}, {type:"input",data:...}, {type:"resize",cols:...,rows:...}, {type:"signal",signal:"SIGINT"|"SIGTERM"|...}, {type:"restart",cols:...,rows:...}.
-	// Server sends {type:"ready",id,cwd,shell,cols,rows,state,exit_code} on attach, binary frames for terminal output (including initial scrollback history),
-	// {type:"exit",exit_code} when the shell process exits, and {type:"pong"} keepalives.
-	//
-	// Corresponds with GET /terminals/{terminal_id} (the `AttachTerminal` operationId).
-	AttachTerminal(ctx context.Context, terminalID ID, params *AttachTerminalParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CheckTransferShapeWithBody Whether this daemon would stage rows of these shapes
-	//
-	// Called by a source's preflight through the relay. Runs the owner, table, version and column checks of staging and nothing else. It reads table columns only, and writes no receipt, staging directory or expiry, and checks no free space. A daemon from before this route answers 404 or 405, and the source then leaves the decision to staging. The 422 problem's code is `transfer_unsupported` for an owner or table this build lacks, `transfer_extension_unavailable` for an extension built in here that failed to load, `transfer_version` for a version or column this daemon lacks, or `transfer_protocol` for another transfer protocol.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /transfers/check (the `CheckTransferShape` operationId).
-	CheckTransferShapeWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CheckTransferShape Whether this daemon would stage rows of these shapes
-	//
-	// Called by a source's preflight through the relay. Runs the owner, table, version and column checks of staging and nothing else. It reads table columns only, and writes no receipt, staging directory or expiry, and checks no free space. A daemon from before this route answers 404 or 405, and the source then leaves the decision to staging. The 422 problem's code is `transfer_unsupported` for an owner or table this build lacks, `transfer_extension_unavailable` for an extension built in here that failed to load, `transfer_version` for a version or column this daemon lacks, or `transfer_protocol` for another transfer protocol.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /transfers/check (the `CheckTransferShape` operationId).
-	CheckTransferShape(ctx context.Context, body CheckTransferShapeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetTransferPreflight Whether a session could move to another daemon now
-	//
-	// Answers within about ten seconds. A target out of reach, a daemon there that speaks another transfer protocol or can't take what the export would send, a session mid-turn or one that already moved is available false with the reason, not an error. The target is asked through its read-only `POST /transfers/check`. A target from before that route is not checked, and its staging refuses what it lacks once the move starts.
-	//
-	// Corresponds with GET /transfers/preflight (the `GetTransferPreflight` operationId).
-	GetTransferPreflight(ctx context.Context, params *GetTransferPreflightParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetTransferProtocol The session transfer protocol this daemon speaks
-	//
-	// A source's preflight reads it through the relay before it exports anything.
-	//
-	// Corresponds with GET /transfers/protocol (the `GetTransferProtocol` operationId).
-	GetTransferProtocol(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CheckTransferProfilesWithBody Whether sessions moving here can run on the profiles they name
-	//
-	// Called by a source through the relay. For each session, ok when this daemon has the profile and it offers the model; otherwise problem says which is missing and alternatives lists the profiles here offering the model.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /transfers/runs-there (the `CheckTransferProfiles` operationId).
-	CheckTransferProfilesWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CheckTransferProfiles Whether sessions moving here can run on the profiles they name
-	//
-	// Called by a source through the relay. For each session, ok when this daemon has the profile and it offers the model; otherwise problem says which is missing and alternatives lists the profiles here offering the model.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /transfers/runs-there (the `CheckTransferProfiles` operationId).
-	CheckTransferProfiles(ctx context.Context, body CheckTransferProfilesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetTransfer Read a move this daemon drives
-	//
-	// Corresponds with GET /transfers/{transfer_id} (the `GetTransfer` operationId).
-	GetTransfer(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetTransferExport Read an export's manifest
-	//
-	// Corresponds with GET /transfers/{transfer_id}/export (the `GetTransferExport` operationId).
-	GetTransferExport(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ExportTransferWithBody Export a session and its same-workspace descendants for a move
-	//
-	// One consistent snapshot per transfer id; a repeat answers the same manifest. Every session in scope must be idle.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/export (the `ExportTransfer` operationId).
-	ExportTransferWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ExportTransfer Export a session and its same-workspace descendants for a move
-	//
-	// One consistent snapshot per transfer id; a repeat answers the same manifest. Every session in scope must be idle.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/export (the `ExportTransfer` operationId).
-	ExportTransfer(ctx context.Context, transferID string, body ExportTransferJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetTransferSegment Read one chunk of an exported segment
-	//
-	// At most 512 KiB from offset; an empty body past the end.
-	//
-	// Corresponds with GET /transfers/{transfer_id}/export/segments/{index} (the `GetTransferSegment` operationId).
-	GetTransferSegment(ctx context.Context, transferID string, index int64, params *GetTransferSegmentParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// FinishTransfer Disarm the source's bindings and finish a move waiting at its checklist
-	//
-	// Disarms every binding the move lists (schedules and heartbeats deleted, webhooks answering 410 with their new url, the discord bot stopped), reports what this daemon delivered after the export snapshot to the target so it skips those, then marks the sessions moved and the move active. A step that fails leaves the move at checklist with that binding's status failed and the move's error set; a repeat goes on from there, and a repeat once active answers the move.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/finish (the `FinishTransfer` operationId).
-	FinishTransfer(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CancelTransferImport Cancel an import that is not live yet
-	//
-	// Removes the rows activation applied, last segment first, then the staged files; poll until cancelled. Refused once the import is installing or active.
-	//
-	// Corresponds with DELETE /transfers/{transfer_id}/import (the `CancelTransferImport` operationId).
-	CancelTransferImport(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetTransferImport Read a staged transfer's progress
-	//
-	// Corresponds with GET /transfers/{transfer_id}/import (the `GetTransferImport` operationId).
-	GetTransferImport(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// StageTransferWithBody Stage a source's manifest, inactive
-	//
-	// Refuses an unknown owner or table version, a session that already lives here, or too little free space, before any byte arrives. A repeat with the same manifest and workspace answers the status; another workspace is a conflict.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /transfers/{transfer_id}/import (the `StageTransfer` operationId).
-	StageTransferWithBody(ctx context.Context, transferID string, params *StageTransferParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// StageTransfer Stage a source's manifest, inactive
-	//
-	// Refuses an unknown owner or table version, a session that already lives here, or too little free space, before any byte arrives. A repeat with the same manifest and workspace answers the status; another workspace is a conflict.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /transfers/{transfer_id}/import (the `StageTransfer` operationId).
-	StageTransfer(ctx context.Context, transferID string, params *StageTransferParams, body StageTransferJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ActivateTransferWithBody Make a ready import live, in bounded batches
-	//
-	// Answers at once and goes on in the background; poll the import until its state is active. The sessions stay invisible and inert (stage importing) until one commit makes them live. A repeat answers the status and never applies a row twice. A row whose key this daemon already holds sends the import back to ready with error transfer_collision, nothing applied. A body names what each session runs on here; a ready import with a session that can't is refused with 422 profile_unavailable before anything applies, and the profiles it names are switched in the commit that makes the sessions live.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/import/activate (the `ActivateTransfer` operationId).
-	ActivateTransferWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ActivateTransfer Make a ready import live, in bounded batches
-	//
-	// Answers at once and goes on in the background; poll the import until its state is active. The sessions stay invisible and inert (stage importing) until one commit makes them live. A repeat answers the status and never applies a row twice. A row whose key this daemon already holds sends the import back to ready with error transfer_collision, nothing applied. A body names what each session runs on here; a ready import with a session that can't is refused with 422 profile_unavailable before anything applies, and the profiles it names are switched in the commit that makes the sessions live.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/import/activate (the `ActivateTransfer` operationId).
-	ActivateTransfer(ctx context.Context, transferID string, body ActivateTransferJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RecordTransferFamilyWithBody Record the relatives the moved sessions left on the source
-	//
-	// Called by the source as the import goes live. Each stub names a moved session, a relative of it on the source (its parent, a child, or a sibling) and the name it addresses it by, so "parent" and those names keep resolving here to the same session ids. A repeat updates them.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/import/family (the `RecordTransferFamily` operationId).
-	RecordTransferFamilyWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RecordTransferFamily Record the relatives the moved sessions left on the source
-	//
-	// Called by the source as the import goes live. Each stub names a moved session, a relative of it on the source (its parent, a child, or a sibling) and the name it addresses it by, so "parent" and those names keep resolving here to the same session ids. A repeat updates them.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/import/family (the `RecordTransferFamily` operationId).
-	RecordTransferFamily(ctx context.Context, transferID string, body RecordTransferFamilyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RecordTransferOccurrencesWithBody Record what the source delivered after its export, so this daemon skips it
-	//
-	// Called by the source when it finishes a move. Each occurrence is a schedule (its source id and due time, in seconds), a webhook event (hook id and event id) or a letter (its id); a repeat records nothing twice. The schedule due scan, webhook intake and discord delivery skip a recorded occurrence.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/import/occurrences (the `RecordTransferOccurrences` operationId).
-	RecordTransferOccurrencesWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RecordTransferOccurrences Record what the source delivered after its export, so this daemon skips it
-	//
-	// Called by the source when it finishes a move. Each occurrence is a schedule (its source id and due time, in seconds), a webhook event (hook id and event id) or a letter (its id); a repeat records nothing twice. The schedule due scan, webhook intake and discord delivery skip a recorded occurrence.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/import/occurrences (the `RecordTransferOccurrences` operationId).
-	RecordTransferOccurrences(ctx context.Context, transferID string, body RecordTransferOccurrencesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// ReadyTransfer Verify every staged segment; the import stays inactive
-	//
-	// A segment that fails its digest or framing is dropped and named, to be sent again.
-	//
-	// Corresponds with POST /transfers/{transfer_id}/import/ready (the `ReadyTransfer` operationId).
-	ReadyTransfer(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// PutTransferSegmentWithBody Write one chunk of a staged segment
-	//
-	// Offsets resume where the segment's bytes end; a repeat of bytes already there is accepted, different bytes are not.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /transfers/{transfer_id}/import/segments/{index} (the `PutTransferSegment` operationId).
-	PutTransferSegmentWithBody(ctx context.Context, transferID string, index int64, params *PutTransferSegmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetUsage Read what the provider calls used
-	//
-	// Totals come from hourly counts kept beside the request records, so they cost the same however long the history is and keep the use of sessions since deleted. Hours are UTC; in a zone that is not a whole number of hours from UTC the hour that straddles midnight counts in the earlier day. Counts are as the providers reported them, and providers differ on whether `input_tokens` includes `cached_input_tokens`. `provider` and `account` narrow the days and lines to one scope, while `scopes` always lists every scope the window saw. Requires capability `usage_summary: 1`.
-	//
-	// Corresponds with GET /usage (the `GetUsage` operationId).
-	GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetWorkspaces Browse recent locations or a directory
-	//
-	// Without location return recent workspaces. include requires location. Paths resolve on the daemon host; cached host state does not perform SSH sign-in. Requires capability `workspace_browsing: 1`.
-	//
-	// Corresponds with GET /workspaces (the `GetWorkspaces` operationId).
-	GetWorkspaces(ctx context.Context, params *GetWorkspacesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-}
-
-// GetAuth Read login choices and redacted accounts
-//
-// Requires capability `provider_auth: 1`.
-//
-// Corresponds with GET /auth (the `GetAuth` operationId).
-func (c *Client) GetAuth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetAuthRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteAccount Remove an unreferenced provider account
-//
-// Signs the account out. Reject only an account that comes from the environment (`account_external`). A profile pinned to it by `account_id` goes back to automatic selection, and it leaves every `account_ids` list naming it; a list it empties becomes null. Does not interrupt captured credentials in an active request. Account IDs are never reused. Requires capability `provider_auth: 1`.
-//
-// Corresponds with DELETE /auth/accounts/{account_id} (the `DeleteAccount` operationId).
-func (c *Client) DeleteAccount(ctx context.Context, accountID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteAccountRequest(c.Server, accountID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchAccountWithBody Rename, disable or enable a saved provider account
-//
-// Environment accounts cannot be renamed or disabled (`account_external`). Requires capability `provider_auth: 1`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /auth/accounts/{account_id} (the `PatchAccount` operationId).
-func (c *Client) PatchAccountWithBody(ctx context.Context, accountID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchAccountRequestWithBody(c.Server, accountID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchAccountWithApplicationMergePatchPlusJSONBody Rename, disable or enable a saved provider account
-//
-// Environment accounts cannot be renamed or disabled (`account_external`). Requires capability `provider_auth: 1`.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /auth/accounts/{account_id} (the `PatchAccount` operationId).
-func (c *Client) PatchAccountWithApplicationMergePatchPlusJSONBody(ctx context.Context, accountID ID, body PatchAccountApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchAccountRequestWithApplicationMergePatchPlusJSONBody(c.Server, accountID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutKeyAccountWithBody Save an API key as a provider account
-//
-// The client chooses the account id (a UUIDv7). Replaying the same request returns the account; different content at a used id is `409 conflict`. Requires capability `provider_auth: 1`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /auth/keys/{account_id} (the `PutKeyAccount` operationId).
-func (c *Client) PutKeyAccountWithBody(ctx context.Context, accountID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutKeyAccountRequestWithBody(c.Server, accountID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutKeyAccount Save an API key as a provider account
-//
-// The client chooses the account id (a UUIDv7). Replaying the same request returns the account; different content at a used id is `409 conflict`. Requires capability `provider_auth: 1`.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /auth/keys/{account_id} (the `PutKeyAccount` operationId).
-func (c *Client) PutKeyAccount(ctx context.Context, accountID UUIDv7, body PutKeyAccountJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutKeyAccountRequest(c.Server, accountID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CancelLogin Cancel a login idempotently
-//
-// Cancellation stops only this flow; completed accounts remain saved. No If-Match is needed for identity-scoped cancellation. Requires capability `provider_auth: 1`.
-//
-// Corresponds with DELETE /auth/logins/{login_id} (the `CancelLogin` operationId).
-func (c *Client) CancelLogin(ctx context.Context, loginID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCancelLoginRequest(c.Server, loginID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetLogin Inspect a provider login
-//
-// No credential or submitted form echo. Terminal records remain fifteen minutes; unfinished flows expire at their provider deadline. Requires capability `provider_auth: 1`.
-//
-// Corresponds with GET /auth/logins/{login_id} (the `GetLogin` operationId).
-func (c *Client) GetLogin(ctx context.Context, loginID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetLoginRequest(c.Server, loginID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AnswerLoginWithBody Supply manual callback or code
-//
-// Requires capability `provider_auth: 1`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /auth/logins/{login_id} (the `AnswerLogin` operationId).
-func (c *Client) AnswerLoginWithBody(ctx context.Context, loginID ID, params *AnswerLoginParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAnswerLoginRequestWithBody(c.Server, loginID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AnswerLoginWithApplicationMergePatchPlusJSONBody Supply manual callback or code
-//
-// Requires capability `provider_auth: 1`.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /auth/logins/{login_id} (the `AnswerLogin` operationId).
-func (c *Client) AnswerLoginWithApplicationMergePatchPlusJSONBody(ctx context.Context, loginID ID, params *AnswerLoginParams, body AnswerLoginApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAnswerLoginRequestWithApplicationMergePatchPlusJSONBody(c.Server, loginID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateLoginWithBody Start or recover an identified provider login
-//
-// UUIDv7 identity. Compare immutable private intent inside the daemon. Duplicate returns existing flow, never another browser/exchange. Restart turns unfinished flows into retained daemon_restarted failures; a new flow needs a new ID. Requires capability `provider_auth: 1`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /auth/logins/{login_id} (the `CreateLogin` operationId).
-func (c *Client) CreateLoginWithBody(ctx context.Context, loginID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateLoginRequestWithBody(c.Server, loginID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateLogin Start or recover an identified provider login
-//
-// UUIDv7 identity. Compare immutable private intent inside the daemon. Duplicate returns existing flow, never another browser/exchange. Restart turns unfinished flows into retained daemon_restarted failures; a new flow needs a new ID. Requires capability `provider_auth: 1`.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /auth/logins/{login_id} (the `CreateLogin` operationId).
-func (c *Client) CreateLogin(ctx context.Context, loginID UUIDv7, body CreateLoginJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateLoginRequest(c.Server, loginID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetEvents Upgrade to multiplexed live session events
-//
-// WebSocket upgrade endpoint, authenticated by the same bearer token and origin
-// policy as other daemon routes. A socket owns at most 64 keyed follows.
-// Client text frames are JSON objects: {key,type:"session",session_id,tail:0,
-// after_generation?,after_seq?}, {key,type:"sessions",scope:"roots" or "all"},
-// {key,type:"stop"}, or {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes.
-// Session replay and tail validation match GET /sessions/{session_id} SSE.
-// Subscribing an existing key releases that follow first, so a refused
-// replacement leaves the key without one. after_seq accepts an
-// integer or its decimal string; tail defaults to 100 and is at most 200.
-// Server text frames are {key,batch:<unchanged SSE batch>}: session batches
-// carry generation,cursor,events and optional snapshot; collection batches
-// carry events. A successful send acknowledges its session cursor. A follow
-// ending (including stop, deletion, failure or overflow) sends {key,end:true}.
-// Invalid commands and admission refusals send {key,failure:{code,detail}}, which ends
-// the key like an end frame;
-// malformed commands without a usable key use an empty key. Session failures
-// and collection overflow retain their SSE batch before the end frame.
-// Ping replies and 15-second keepalives are {type:"pong"}. Commands are at
-// most 4096 UTF-8 bytes; response frames are at most 1 MiB. Unsubscribe and
-// socket closure release watches. Clients reconnect a follow with its last
-// fully consumed cursor. Existing SSE routes remain available.
-//
-// Corresponds with GET /events (the `GetEvents` operationId).
-func (c *Client) GetEvents(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetEventsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RunMovedAgentCallWithBody Run a handle call on a session that moved here
-//
-// Called by the daemon the session moved from, through its relay, after it authorized the caller as it would have before the move. The body is the handle call's own arguments; the answer is what the call answers.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/agents/sessions/{session_id}/{op} (the `RunMovedAgentCall` operationId).
-func (c *Client) RunMovedAgentCallWithBody(ctx context.Context, sessionID ID, op string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRunMovedAgentCallRequestWithBody(c.Server, sessionID, op, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RunMovedAgentCall Run a handle call on a session that moved here
-//
-// Called by the daemon the session moved from, through its relay, after it authorized the caller as it would have before the move. The body is the handle call's own arguments; the answer is what the call answers.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/agents/sessions/{session_id}/{op} (the `RunMovedAgentCall` operationId).
-func (c *Client) RunMovedAgentCall(ctx context.Context, sessionID ID, op string, body RunMovedAgentCallJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRunMovedAgentCallRequest(c.Server, sessionID, op, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReportArtifactErrorWithBody Record a failure in the page
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/errors (the `ReportArtifactError` operationId).
-func (c *Client) ReportArtifactErrorWithBody(ctx context.Context, frame string, version string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReportArtifactErrorRequestWithBody(c.Server, frame, version, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReportArtifactErrorWithTextBody Record a failure in the page
-//
-// Takes a body of the `text/plain` content type.
-//
-// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/errors (the `ReportArtifactError` operationId).
-func (c *Client) ReportArtifactErrorWithTextBody(ctx context.Context, frame string, version string, body ReportArtifactErrorTextRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReportArtifactErrorRequestWithTextBody(c.Server, frame, version, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SaveArtifactStateWithBody Save the page's localStorage
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/state (the `SaveArtifactState` operationId).
-func (c *Client) SaveArtifactStateWithBody(ctx context.Context, frame string, version string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSaveArtifactStateRequestWithBody(c.Server, frame, version, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SaveArtifactStateWithTextBody Save the page's localStorage
-//
-// Takes a body of the `text/plain` content type.
-//
-// Corresponds with POST /extensions/artifacts/frame/{frame}/{version}/.albedo/state (the `SaveArtifactState` operationId).
-func (c *Client) SaveArtifactStateWithTextBody(ctx context.Context, frame string, version string, body SaveArtifactStateTextRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSaveArtifactStateRequestWithTextBody(c.Server, frame, version, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetArtifactLatestVersion Wait for a newer version of an artifact
-//
-// What a page open on `latest/` in a tab of its own asks to know when to reload. With `after`, the daemon holds the answer until the latest version passes it or about 25 seconds pass; without, it answers at once. The version in the path only has to exist.
-//
-// Corresponds with GET /extensions/artifacts/frame/{frame}/{version}/.albedo/version (the `GetArtifactLatestVersion` operationId).
-func (c *Client) GetArtifactLatestVersion(ctx context.Context, frame string, version string, params *GetArtifactLatestVersionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetArtifactLatestVersionRequest(c.Server, frame, version, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetArtifactFile Serve one file of one artifact version
-//
-// `albedo web` forwards `/frame/...` here; see extensions/artifacts/README.md. A wrong key answers 404. `path` may contain `/`; one ending in `/` serves its index.html, and an empty one the entry of that version. Under `latest` files are `no-cache` and the bridge is told to follow; the files of a numbered version are immutable.
-//
-// Corresponds with GET /extensions/artifacts/frame/{frame}/{version}/{path} (the `GetArtifactFile` operationId).
-func (c *Client) GetArtifactFile(ctx context.Context, frame string, version string, path string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetArtifactFileRequest(c.Server, frame, version, path)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListArtifacts List artifacts, newest change first
-//
-// Requires enabled extension artifacts. Artifacts outlive their session; `session_deleted` marks one whose session is gone.
-//
-// Corresponds with GET /extensions/artifacts/items (the `ListArtifacts` operationId).
-func (c *Client) ListArtifacts(ctx context.Context, params *ListArtifactsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListArtifactsRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteArtifact Delete an artifact and every version of it
-//
-// Corresponds with DELETE /extensions/artifacts/items/{artifact_id} (the `DeleteArtifact` operationId).
-func (c *Client) DeleteArtifact(ctx context.Context, artifactID ArtifactID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteArtifactRequest(c.Server, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetArtifact Read one artifact with its versions
-//
-// Corresponds with GET /extensions/artifacts/items/{artifact_id} (the `GetArtifact` operationId).
-func (c *Client) GetArtifact(ctx context.Context, artifactID ArtifactID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetArtifactRequest(c.Server, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListBrowserSessions List the sessions that have a browser to view
-//
-// Requires enabled extension browser. Every session whose kernel holds at least one registered browser, so a client can offer a view only where there is one, with one request for all of its windows.
-//
-// Corresponds with GET /extensions/browser/sessions (the `ListBrowserSessions` operationId).
-func (c *Client) ListBrowserSessions(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListBrowserSessionsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListBrowserViews List the browsers a session's kernel registered for viewing
-//
-// Requires enabled extension browser. A browser is listed once its kernel registered the CDP endpoint of a `browser.spawn()` or `browser.connect()` handle; a session holds at most 8. The endpoint itself never leaves the daemon.
-//
-// Corresponds with GET /extensions/browser/sessions/{session_id} (the `ListBrowserViews` operationId).
-func (c *Client) ListBrowserViews(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListBrowserViewsRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// OpenBrowserView Upgrade to a WebSocket view of a session's browser
-//
-// WebSocket upgrade endpoint for watching one registered browser and driving it. Authenticated and origin-checked like other daemon routes.
-// Text frames from the server are JSON objects: {type:"ready",targets:[Target],active}, {type:"targets",targets,active} on any change, {type:"error",detail} when a command fails, {type:"closed",detail} when the browser is gone, and {type:"pong"}.
-// Target is {id,url,title}, a page target only.
-// Binary frames from the server carry one screencast frame: a 4-byte big-endian N, N bytes of UTF-8 JSON metadata {seq,width,height,offsetTop, pageScaleFactor,scrollX,scrollY,target}, and then the JPEG.
-// Text frames from the client are JSON objects: {type:"ack",seq} after drawing a frame, {type:"resize",width,height,dpr}, {type:"target",id}, {type:"mouse",event,x,y,button,buttons,clickCount, modifiers,deltaX,deltaY}, {type:"key",event,key,code,keyCode,text, modifiers}, {type:"text",text}, {type:"navigate",url}, {type:"history",delta}, {type:"reload"}, {type:"ping"}. Binary client frames are ignored. The view never sends protocol traffic the client did not ask for.
-//
-// Corresponds with GET /extensions/browser/view/{session_id}/{browser_id} (the `OpenBrowserView` operationId).
-func (c *Client) OpenBrowserView(ctx context.Context, sessionID ID, browserID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewOpenBrowserViewRequest(c.Server, sessionID, browserID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListDiscordBots List Discord bots of every session without tokens
-//
-// Corresponds with GET /extensions/discord/bots (the `ListDiscordBots` operationId).
-func (c *Client) ListDiscordBots(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListDiscordBotsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateDiscordBotWithBody Create the Discord bot of a session
-//
-// One bot per session (409 bot_exists). The token must have three dot-separated parts and is never returned.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/discord/bots (the `CreateDiscordBot` operationId).
-func (c *Client) CreateDiscordBotWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateDiscordBotRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateDiscordBot Create the Discord bot of a session
-//
-// One bot per session (409 bot_exists). The token must have three dot-separated parts and is never returned.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/discord/bots (the `CreateDiscordBot` operationId).
-func (c *Client) CreateDiscordBot(ctx context.Context, body CreateDiscordBotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateDiscordBotRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteDiscordBot Delete a Discord bot and its channel and DM settings
-//
-// Corresponds with DELETE /extensions/discord/bots/{bot_id} (the `DeleteDiscordBot` operationId).
-func (c *Client) DeleteDiscordBot(ctx context.Context, botID ID, params *DeleteDiscordBotParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteDiscordBotRequest(c.Server, botID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetDiscordBot Read a Discord bot and its live state
-//
-// Corresponds with GET /extensions/discord/bots/{bot_id} (the `GetDiscordBot` operationId).
-func (c *Client) GetDiscordBot(ctx context.Context, botID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetDiscordBotRequest(c.Server, botID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchDiscordBotWithBody Edit a Discord bot at an observed ETag
-//
-// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-func (c *Client) PatchDiscordBotWithBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchDiscordBotRequestWithBody(c.Server, botID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchDiscordBotWithApplicationMergePatchPlusJSONBody Edit a Discord bot at an observed ETag
-//
-// A token or enabled change restarts or stops the bot process. A missing If-Match header is 428 precondition_required and a stale ETag is 412 precondition_failed.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /extensions/discord/bots/{bot_id} (the `PatchDiscordBot` operationId).
-func (c *Client) PatchDiscordBotWithApplicationMergePatchPlusJSONBody(ctx context.Context, botID ID, params *PatchDiscordBotParams, body PatchDiscordBotApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchDiscordBotRequestWithApplicationMergePatchPlusJSONBody(c.Server, botID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutDiscordChannelWithBody Set how a channel reaches the session
-//
-// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /extensions/discord/bots/{bot_id}/channels/{channel_id} (the `PutDiscordChannel` operationId).
-func (c *Client) PutDiscordChannelWithBody(ctx context.Context, botID ID, channelID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutDiscordChannelRequestWithBody(c.Server, botID, channelID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutDiscordChannel Set how a channel reaches the session
-//
-// Delivery off removes the channel; threads follow their parent channel. Any change to the bot's channels gives it a new DiscordBotETag.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /extensions/discord/bots/{bot_id}/channels/{channel_id} (the `PutDiscordChannel` operationId).
-func (c *Client) PutDiscordChannel(ctx context.Context, botID ID, channelID ID, body PutDiscordChannelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutDiscordChannelRequest(c.Server, botID, channelID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetDiscordDMs Read the DM allow list and pending requests
-//
-// Corresponds with GET /extensions/discord/bots/{bot_id}/dms (the `GetDiscordDMs` operationId).
-func (c *Client) GetDiscordDMs(ctx context.Context, botID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetDiscordDMsRequest(c.Server, botID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteDiscordDM Remove a person from the DM allow list
-//
-// The owner cannot be removed (400). Removing a person gives the bot a new DiscordBotETag.
-//
-// Corresponds with DELETE /extensions/discord/bots/{bot_id}/dms/{user_id} (the `DeleteDiscordDM` operationId).
-func (c *Client) DeleteDiscordDM(ctx context.Context, botID ID, userID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteDiscordDMRequest(c.Server, botID, userID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutDiscordDMWithBody Allow a person to DM the session
-//
-// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /extensions/discord/bots/{bot_id}/dms/{user_id} (the `PutDiscordDM` operationId).
-func (c *Client) PutDiscordDMWithBody(ctx context.Context, botID ID, userID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutDiscordDMRequestWithBody(c.Server, botID, userID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutDiscordDM Allow a person to DM the session
-//
-// A null name is resolved from Discord when the bot is online. Allowing removes a pending request and gives the bot a new DiscordBotETag.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /extensions/discord/bots/{bot_id}/dms/{user_id} (the `PutDiscordDM` operationId).
-func (c *Client) PutDiscordDM(ctx context.Context, botID ID, userID ID, body PutDiscordDMJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutDiscordDMRequest(c.Server, botID, userID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListDiscordGuilds List the servers and channels the bot can see, with their delivery
-//
-// Read live from the bot process; 503 bot_offline when the bot is not online.
-//
-// Corresponds with GET /extensions/discord/bots/{bot_id}/guilds (the `ListDiscordGuilds` operationId).
-func (c *Client) ListDiscordGuilds(ctx context.Context, botID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListDiscordGuildsRequest(c.Server, botID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteDiscordRequest Dismiss a pending DM request
-//
-// Corresponds with DELETE /extensions/discord/bots/{bot_id}/requests/{user_id} (the `DeleteDiscordRequest` operationId).
-func (c *Client) DeleteDiscordRequest(ctx context.Context, botID ID, userID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteDiscordRequestRequest(c.Server, botID, userID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReadHonchoSession Read Honcho enrollment and delivery status
-//
-// Corresponds with GET /extensions/honcho/sessions/{session_id} (the `ReadHonchoSession` operationId).
-func (c *Client) ReadHonchoSession(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReadHonchoSessionRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ChangeHonchoSessionWithBody Change Honcho delivery for this session
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/honcho/sessions/{session_id} (the `ChangeHonchoSession` operationId).
-func (c *Client) ChangeHonchoSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewChangeHonchoSessionRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ChangeHonchoSession Change Honcho delivery for this session
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/honcho/sessions/{session_id} (the `ChangeHonchoSession` operationId).
-func (c *Client) ChangeHonchoSession(ctx context.Context, sessionID ID, body ChangeHonchoSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewChangeHonchoSessionRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// UnlinkWorkspace Remove a member from the observed group
-//
-// Check membership at commit. Creates a singleton group; deletes no work or memory. Human-only.
-//
-// Corresponds with DELETE /extensions/links/groups (the `UnlinkWorkspace` operationId).
-func (c *Client) UnlinkWorkspace(ctx context.Context, params *UnlinkWorkspaceParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUnlinkWorkspaceRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetLinkGroup Read linked membership and presence
-//
-// Only configuration view has the canonical membership ETag. Presence does not change that validator. A managed worktree uses its recorded origin's membership and validator. Unresolved legacy membership conflicts return 409 link_migration_conflict.
-//
-// Corresponds with GET /extensions/links/groups (the `GetLinkGroup` operationId).
-func (c *Client) GetLinkGroup(ctx context.Context, params *GetLinkGroupParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetLinkGroupRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MergeLinkGroupsWithBody Merge two observed workspace groups
-//
-// Check both observed validators in one owner commit. Human-only; domain commit and notifications are separate. No automatic lost-response retry.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/links/groups (the `MergeLinkGroups` operationId).
-func (c *Client) MergeLinkGroupsWithBody(ctx context.Context, params *MergeLinkGroupsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMergeLinkGroupsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MergeLinkGroups Merge two observed workspace groups
-//
-// Check both observed validators in one owner commit. Human-only; domain commit and notifications are separate. No automatic lost-response retry.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/links/groups (the `MergeLinkGroups` operationId).
-func (c *Client) MergeLinkGroups(ctx context.Context, params *MergeLinkGroupsParams, body MergeLinkGroupsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMergeLinkGroupsRequest(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ClearQueueWithBody Drop everything waiting in the session's inbox
-//
-// A person's waiting input is cancelled, as cancelling the input would. What the running turn already took stays with it.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue (the `ClearQueue` operationId).
-func (c *Client) ClearQueueWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewClearQueueRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ClearQueue Drop everything waiting in the session's inbox
-//
-// A person's waiting input is cancelled, as cancelling the input would. What the running turn already took stays with it.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue (the `ClearQueue` operationId).
-func (c *Client) ClearQueue(ctx context.Context, sessionID ID, body ClearQueueJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewClearQueueRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReadQueue Read what waits in the session's inbox and the queue page
-//
-// Every input the session has not read yet, in the order it will read them, the first 200 shown. Reading never loads the session's kernel.
-//
-// Corresponds with GET /extensions/mail/sessions/{session_id}/queue (the `ReadQueue` operationId).
-func (c *Client) ReadQueue(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReadQueueRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ArrangeQueueWithBody Put waiting inputs first, in the order given
-//
-// The listed inputs move to the front in this order; the rest keep their order after them. Ids that no longer wait are skipped.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /extensions/mail/sessions/{session_id}/queue/order (the `ArrangeQueue` operationId).
-func (c *Client) ArrangeQueueWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewArrangeQueueRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ArrangeQueue Put waiting inputs first, in the order given
-//
-// The listed inputs move to the front in this order; the rest keep their order after them. Ids that no longer wait are skipped.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /extensions/mail/sessions/{session_id}/queue/order (the `ArrangeQueue` operationId).
-func (c *Client) ArrangeQueue(ctx context.Context, sessionID ID, body ArrangeQueueJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewArrangeQueueRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DropQueuedWithBody Take one input out of the session's queue
-//
-// A person's input is cancelled, as cancelling the input would. Fails with 404 `queue_item_not_found` when nothing with that id waits, including an input the running turn already took.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue/{item_id} (the `DropQueued` operationId).
-func (c *Client) DropQueuedWithBody(ctx context.Context, sessionID ID, itemID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDropQueuedRequestWithBody(c.Server, sessionID, itemID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DropQueued Take one input out of the session's queue
-//
-// A person's input is cancelled, as cancelling the input would. Fails with 404 `queue_item_not_found` when nothing with that id waits, including an input the running turn already took.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with DELETE /extensions/mail/sessions/{session_id}/queue/{item_id} (the `DropQueued` operationId).
-func (c *Client) DropQueued(ctx context.Context, sessionID ID, itemID ID, body DropQueuedJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDropQueuedRequest(c.Server, sessionID, itemID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MoveQueuedFirstWithBody Move one waiting input to the front of the queue
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/mail/sessions/{session_id}/queue/{item_id}/first (the `MoveQueuedFirst` operationId).
-func (c *Client) MoveQueuedFirstWithBody(ctx context.Context, sessionID ID, itemID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMoveQueuedFirstRequestWithBody(c.Server, sessionID, itemID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MoveQueuedFirst Move one waiting input to the front of the queue
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/mail/sessions/{session_id}/queue/{item_id}/first (the `MoveQueuedFirst` operationId).
-func (c *Client) MoveQueuedFirst(ctx context.Context, sessionID ID, itemID ID, body MoveQueuedFirstJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMoveQueuedFirstRequest(c.Server, sessionID, itemID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListPaperclips List paperclips resources
-//
-// Requires enabled extension paperclips. Lists may include bounded page descriptors and glances.
-//
-// Corresponds with GET /extensions/paperclips/items (the `ListPaperclips` operationId).
-func (c *Client) ListPaperclips(ctx context.Context, params *ListPaperclipsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListPaperclipsRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreatePaperclipsWithBody Create a paperclips resource
-//
-// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/paperclips/items (the `CreatePaperclips` operationId).
-func (c *Client) CreatePaperclipsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePaperclipsRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreatePaperclips Create a paperclips resource
-//
-// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/paperclips/items (the `CreatePaperclips` operationId).
-func (c *Client) CreatePaperclips(ctx context.Context, body CreatePaperclipsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePaperclipsRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeletePaperclips Delete a paperclips resource
-//
-// Committed deletion remains successful if notification fails. Work items with children cannot be deleted.
-//
-// Corresponds with DELETE /extensions/paperclips/items/{item_id} (the `DeletePaperclips` operationId).
-func (c *Client) DeletePaperclips(ctx context.Context, itemID ID, params *DeletePaperclipsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeletePaperclipsRequest(c.Server, itemID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetPaperclips Read one paperclips resource
-//
-// Corresponds with GET /extensions/paperclips/items/{item_id} (the `GetPaperclips` operationId).
-func (c *Client) GetPaperclips(ctx context.Context, itemID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetPaperclipsRequest(c.Server, itemID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchPaperclipsWithBody Edit a paperclips resource
-//
-// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /extensions/paperclips/items/{item_id} (the `PatchPaperclips` operationId).
-func (c *Client) PatchPaperclipsWithBody(ctx context.Context, itemID ID, params *PatchPaperclipsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchPaperclipsRequestWithBody(c.Server, itemID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchPaperclipsWithApplicationMergePatchPlusJSONBody Edit a paperclips resource
-//
-// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /extensions/paperclips/items/{item_id} (the `PatchPaperclips` operationId).
-func (c *Client) PatchPaperclipsWithApplicationMergePatchPlusJSONBody(ctx context.Context, itemID ID, params *PatchPaperclipsParams, body PatchPaperclipsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchPaperclipsRequestWithApplicationMergePatchPlusJSONBody(c.Server, itemID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ImportPersonaWithBody Explicitly import a persona file and its instruction blocks
-//
-// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
-func (c *Client) ImportPersonaWithBody(ctx context.Context, params *ImportPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewImportPersonaRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ImportPersona Explicitly import a persona file and its instruction blocks
-//
-// Requires exactly one conditional header. If-None-Match creates a catalog head; If-Match replaces the observed revision. Validation fails without changing the saved definition. An unchanged import retains its revision. No automatic lost-response retry.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/personas/import (the `ImportPersona` operationId).
-func (c *Client) ImportPersona(ctx context.Context, params *ImportPersonaParams, body ImportPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewImportPersonaRequest(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListPersonas List imported personas available in a workspace
-//
-// Workspace definitions shadow global definitions with the same filename-derived ID. No files are imported by reading this catalog.
-//
-// Corresponds with GET /extensions/personas/items (the `ListPersonas` operationId).
-func (c *Client) ListPersonas(ctx context.Context, params *ListPersonasParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListPersonasRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeletePersona Archive a persona without removing revisions used by sessions
-//
-// Acts on the exact supplied scope. Existing sessions and forks retain their pinned revisions.
-//
-// Corresponds with DELETE /extensions/personas/items/{persona_id} (the `DeletePersona` operationId).
-func (c *Client) DeletePersona(ctx context.Context, personaID PersonaID, params *DeletePersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeletePersonaRequest(c.Server, personaID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetPersona Read an imported persona definition
-//
-// Corresponds with GET /extensions/personas/items/{persona_id} (the `GetPersona` operationId).
-func (c *Client) GetPersona(ctx context.Context, personaID PersonaID, params *GetPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetPersonaRequest(c.Server, personaID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SavePersonaWithBody Create or edit a catalog persona without writing source files
-//
-// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
-func (c *Client) SavePersonaWithBody(ctx context.Context, personaID PersonaID, params *SavePersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSavePersonaRequestWithBody(c.Server, personaID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// SavePersona Create or edit a catalog persona without writing source files
-//
-// Create requires If-None-Match: *. Replace requires the inspected If-Match. Includes resolve relative to the existing source or conventional filename. Editing does not change existing session snapshots or overwrite files.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /extensions/personas/items/{persona_id} (the `SavePersona` operationId).
-func (c *Client) SavePersona(ctx context.Context, personaID PersonaID, params *SavePersonaParams, body SavePersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSavePersonaRequest(c.Server, personaID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ExportPersona Export a standalone persona Markdown file
-//
-// Corresponds with GET /extensions/personas/items/{persona_id}/export (the `ExportPersona` operationId).
-func (c *Client) ExportPersona(ctx context.Context, personaID PersonaID, params *ExportPersonaParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewExportPersonaRequest(c.Server, personaID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PreviewPersonaWithBody Resolve an unsaved persona draft without changing the catalog
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
-func (c *Client) PreviewPersonaWithBody(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPreviewPersonaRequestWithBody(c.Server, personaID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PreviewPersona Resolve an unsaved persona draft without changing the catalog
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/personas/items/{persona_id}/preview (the `PreviewPersona` operationId).
-func (c *Client) PreviewPersona(ctx context.Context, personaID PersonaID, params *PreviewPersonaParams, body PreviewPersonaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPreviewPersonaRequest(c.Server, personaID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReloadPersonasWithBody Import changed conventional persona files without overwriting catalog edits
-//
-// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
-func (c *Client) ReloadPersonasWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReloadPersonasRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReloadPersonas Import changed conventional persona files without overwriting catalog edits
-//
-// Explicit scan of daemon-home/personas and workspace/.albedo/personas, including changed instruction blocks. Invalid files retain last good revisions; diverged catalog heads report conflicts; deleted files do not archive; existing sessions stay pinned.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/personas/reload (the `ReloadPersonas` operationId).
-func (c *Client) ReloadPersonas(ctx context.Context, body ReloadPersonasJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReloadPersonasRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetPhotonStatus Read the local iMessage pairing and transport readiness
-//
-// Corresponds with GET /extensions/photon/status (the `GetPhotonStatus` operationId).
-func (c *Client) GetPhotonStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetPhotonStatusRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateProxyCompletionWithBody Run a stateless OpenAI chat completion
-//
-// Caller supplies full history. Tool IDs carry opaque provider state and must be echoed exactly. Bearer required unless anonymous loopback policy explicitly enabled. Providers apply only representable generation options; proxy transport documentation defines these differences. No automatic replay after request admission.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/proxy/v1/chat/completions (the `CreateProxyCompletion` operationId).
-func (c *Client) CreateProxyCompletionWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateProxyCompletionRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateProxyCompletion Run a stateless OpenAI chat completion
-//
-// Caller supplies full history. Tool IDs carry opaque provider state and must be echoed exactly. Bearer required unless anonymous loopback policy explicitly enabled. Providers apply only representable generation options; proxy transport documentation defines these differences. No automatic replay after request admission.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/proxy/v1/chat/completions (the `CreateProxyCompletion` operationId).
-func (c *Client) CreateProxyCompletion(ctx context.Context, body CreateProxyCompletionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateProxyCompletionRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListProxyModels List saved-profile OpenAI model IDs
-//
-// External OpenAI envelope. Bearer required unless operator explicitly configured anonymous loopback access.
-//
-// Corresponds with GET /extensions/proxy/v1/models (the `ListProxyModels` operationId).
-func (c *Client) ListProxyModels(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListProxyModelsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetProxyModel Read one saved-profile OpenAI model and its efforts
-//
-// External OpenAI envelope. Bearer required unless operator explicitly configured anonymous loopback access.
-//
-// Corresponds with GET /extensions/proxy/v1/models/{id} (the `GetProxyModel` operationId).
-func (c *Client) GetProxyModel(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetProxyModelRequest(c.Server, id)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListSessionQuestions List user-facing question sets for a session
-//
-// Requires enabled extension questions. Lists open (default) or all user-facing question sets for the session.
-//
-// Corresponds with GET /extensions/questions/sessions/{session_id} (the `ListSessionQuestions` operationId).
-func (c *Client) ListSessionQuestions(ctx context.Context, sessionID ID, params *ListSessionQuestionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListSessionQuestionsRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetQuestionSet Read one question set
-//
-// Requires enabled extension questions.
-//
-// Corresponds with GET /extensions/questions/sets/{set_id} (the `GetQuestionSet` operationId).
-func (c *Client) GetQuestionSet(ctx context.Context, setID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetQuestionSetRequest(c.Server, setID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AnswerQuestionSetWithBody Submit answers to an open user-facing question set
-//
-// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
-func (c *Client) AnswerQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAnswerQuestionSetRequestWithBody(c.Server, setID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AnswerQuestionSet Submit answers to an open user-facing question set
-//
-// Atomically settles an open user-facing question set and posts the structured answers to the asking session's inbox with steer delivery. `via` names the client that settled it, such as `terminal` or `web`, and the answer the session reads says so.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/questions/sets/{set_id}/answer (the `AnswerQuestionSet` operationId).
-func (c *Client) AnswerQuestionSet(ctx context.Context, setID ID, body AnswerQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAnswerQuestionSetRequest(c.Server, setID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DismissQuestionSetWithBody Dismiss an open user-facing question set without answering
-//
-// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
-func (c *Client) DismissQuestionSetWithBody(ctx context.Context, setID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDismissQuestionSetRequestWithBody(c.Server, setID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DismissQuestionSet Dismiss an open user-facing question set without answering
-//
-// Atomically dismisses an open user-facing question set and notifies the asking session via its inbox.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/questions/sets/{set_id}/dismiss (the `DismissQuestionSet` operationId).
-func (c *Client) DismissQuestionSet(ctx context.Context, setID ID, body DismissQuestionSetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDismissQuestionSetRequest(c.Server, setID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListJobs Read bounded live job observations and the jobs page
-//
-// Corresponds with GET /extensions/run/sessions/{session_id}/jobs (the `ListJobs` operationId).
-func (c *Client) ListJobs(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListJobsRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListRecentJobs Read the kernel's jobs, running and finished
-//
-// What the session's kernel still knows of the jobs its run tool started, newest first, with up to 100 rows. Finished jobs stay for as long as the kernel keeps their output (its 64 newest). A session with no kernel has none.
-//
-// Corresponds with GET /extensions/run/sessions/{session_id}/jobs/recent (the `ListRecentJobs` operationId).
-func (c *Client) ListRecentJobs(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListRecentJobsRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReadJobOutput Read a page of one job's output
-//
-// Pages are byte ranges cut on character boundaries, so a reader that continues from `next_offset` loses none of what the job wrote; a running job's last character waits for the page after it. Without `offset` the page is the end of the output. Reading never counts as the model reading the job's result.
-//
-// Corresponds with GET /extensions/run/sessions/{session_id}/jobs/{job_id}/output (the `ReadJobOutput` operationId).
-func (c *Client) ReadJobOutput(ctx context.Context, sessionID ID, jobID ID, params *ReadJobOutputParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReadJobOutputRequest(c.Server, sessionID, jobID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// StopJobWithBody Explicitly stop one observed process group
-//
-// No automatic retry after response loss. Read the job collection before confirming another attempt. A successful response confirms the supervisor verdict, not just signal delivery.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/run/sessions/{session_id}/jobs/{job_id}/stop (the `StopJob` operationId).
-func (c *Client) StopJobWithBody(ctx context.Context, sessionID ID, jobID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewStopJobRequestWithBody(c.Server, sessionID, jobID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// StopJob Explicitly stop one observed process group
-//
-// No automatic retry after response loss. Read the job collection before confirming another attempt. A successful response confirms the supervisor verdict, not just signal delivery.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/run/sessions/{session_id}/jobs/{job_id}/stop (the `StopJob` operationId).
-func (c *Client) StopJob(ctx context.Context, sessionID ID, jobID ID, body StopJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewStopJobRequest(c.Server, sessionID, jobID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListSchedule List schedule resources
-//
-// Requires enabled extension schedule. Lists may include bounded page descriptors and glances.
-//
-// Corresponds with GET /extensions/schedule/jobs (the `ListSchedule` operationId).
-func (c *Client) ListSchedule(ctx context.Context, params *ListScheduleParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListScheduleRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateScheduleWithBody Create a schedule resource
-//
-// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/schedule/jobs (the `CreateSchedule` operationId).
-func (c *Client) CreateScheduleWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateScheduleRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateSchedule Create a schedule resource
-//
-// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/schedule/jobs (the `CreateSchedule` operationId).
-func (c *Client) CreateSchedule(ctx context.Context, body CreateScheduleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateScheduleRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteSchedule Delete a schedule resource
-//
-// Committed deletion remains successful if notification fails. Work items with children cannot be deleted.
-//
-// Corresponds with DELETE /extensions/schedule/jobs/{job_id} (the `DeleteSchedule` operationId).
-func (c *Client) DeleteSchedule(ctx context.Context, jobID ID, params *DeleteScheduleParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteScheduleRequest(c.Server, jobID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSchedule Read one schedule resource
-//
-// Corresponds with GET /extensions/schedule/jobs/{job_id} (the `GetSchedule` operationId).
-func (c *Client) GetSchedule(ctx context.Context, jobID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetScheduleRequest(c.Server, jobID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchScheduleWithBody Edit a schedule resource
-//
-// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /extensions/schedule/jobs/{job_id} (the `PatchSchedule` operationId).
-func (c *Client) PatchScheduleWithBody(ctx context.Context, jobID ID, params *PatchScheduleParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchScheduleRequestWithBody(c.Server, jobID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchScheduleWithApplicationMergePatchPlusJSONBody Edit a schedule resource
-//
-// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /extensions/schedule/jobs/{job_id} (the `PatchSchedule` operationId).
-func (c *Client) PatchScheduleWithApplicationMergePatchPlusJSONBody(ctx context.Context, jobID ID, params *PatchScheduleParams, body PatchScheduleApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchScheduleRequestWithApplicationMergePatchPlusJSONBody(c.Server, jobID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListSkillLoads List the skills a session loaded
-//
-// Requires enabled extension skills. Each skill the session's model or user loaded, once, first loaded first; the session's sidebar glance lists the same.
-//
-// Corresponds with GET /extensions/skills/loads (the `ListSkillLoads` operationId).
-func (c *Client) ListSkillLoads(ctx context.Context, params *ListSkillLoadsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListSkillLoadsRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListWebSearchProviders List web search providers in the order a search tries them
-//
-// Requires enabled extension web-search. The global order lives in extensions.json.
-//
-// Corresponds with GET /extensions/web-search/providers (the `ListWebSearchProviders` operationId).
-func (c *Client) ListWebSearchProviders(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListWebSearchProvidersRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ChangeWebSearchProviderWithBody Move a web search provider up or down, or turn it on or off
-//
-// A move past either end leaves the order as it was.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/web-search/providers/{name} (the `ChangeWebSearchProvider` operationId).
-func (c *Client) ChangeWebSearchProviderWithBody(ctx context.Context, name ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewChangeWebSearchProviderRequestWithBody(c.Server, name, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ChangeWebSearchProvider Move a web search provider up or down, or turn it on or off
-//
-// A move past either end leaves the order as it was.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/web-search/providers/{name} (the `ChangeWebSearchProvider` operationId).
-func (c *Client) ChangeWebSearchProvider(ctx context.Context, name ID, body ChangeWebSearchProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewChangeWebSearchProviderRequest(c.Server, name, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetDelivery Read an accepted delivery payload
-//
-// Corresponds with GET /extensions/webhooks/deliveries/{delivery_id} (the `GetDelivery` operationId).
-func (c *Client) GetDelivery(ctx context.Context, deliveryID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetDeliveryRequest(c.Server, deliveryID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListHooks List hooks without secrets
-//
-// Corresponds with GET /extensions/webhooks/hooks (the `ListHooks` operationId).
-func (c *Client) ListHooks(ctx context.Context, params *ListHooksParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListHooksRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateHookWithBody Create a hook and disclose its secret once
-//
-// Default enabled=true, signature_header=X-Albedo-Signature and signature_prefix=sha256=. Missing secret generates one. Lost secret requires explicit rotation; never retry creation automatically.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/webhooks/hooks (the `CreateHook` operationId).
-func (c *Client) CreateHookWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateHookRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateHook Create a hook and disclose its secret once
-//
-// Default enabled=true, signature_header=X-Albedo-Signature and signature_prefix=sha256=. Missing secret generates one. Lost secret requires explicit rotation; never retry creation automatically.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/webhooks/hooks (the `CreateHook` operationId).
-func (c *Client) CreateHook(ctx context.Context, body CreateHookJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateHookRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteHook Delete a hook while retaining accepted deliveries
-//
-// Corresponds with DELETE /extensions/webhooks/hooks/{hook_id} (the `DeleteHook` operationId).
-func (c *Client) DeleteHook(ctx context.Context, hookID ID, params *DeleteHookParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteHookRequest(c.Server, hookID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetHook Read hook state or canonical configuration
-//
-// ETag is present only on configuration view. Ordinary read exposes the configuration resource and validator plus runtime observations.
-//
-// Corresponds with GET /extensions/webhooks/hooks/{hook_id} (the `GetHook` operationId).
-func (c *Client) GetHook(ctx context.Context, hookID ID, params *GetHookParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetHookRequest(c.Server, hookID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchHookWithBody Edit the observed hook configuration
-//
-// Target session and secret are not writable. Agent callers need that session permission; HTTP bearer clients are operators.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /extensions/webhooks/hooks/{hook_id} (the `PatchHook` operationId).
-func (c *Client) PatchHookWithBody(ctx context.Context, hookID ID, params *PatchHookParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchHookRequestWithBody(c.Server, hookID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchHookWithApplicationMergePatchPlusJSONBody Edit the observed hook configuration
-//
-// Target session and secret are not writable. Agent callers need that session permission; HTTP bearer clients are operators.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /extensions/webhooks/hooks/{hook_id} (the `PatchHook` operationId).
-func (c *Client) PatchHookWithApplicationMergePatchPlusJSONBody(ctx context.Context, hookID ID, params *PatchHookParams, body PatchHookApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchHookRequestWithApplicationMergePatchPlusJSONBody(c.Server, hookID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListHookDeliveries Read accepted hook delivery metadata
-//
-// Historical reads remain available after hook deletion while retained deliveries exist.
-//
-// Corresponds with GET /extensions/webhooks/hooks/{hook_id}/deliveries (the `ListHookDeliveries` operationId).
-func (c *Client) ListHookDeliveries(ctx context.Context, hookID ID, params *ListHookDeliveriesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListHookDeliveriesRequest(c.Server, hookID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeliverWebhookWithBody Accept signed external data durably
-//
-// Authenticate configured HMAC-SHA256 over the exact raw body. A daemon bearer is not a substitute. Signature header name and prefix come from hook configuration. Same event ID and body returns original admission; changed body conflicts. A hook whose session moved to another daemon answers 410 naming the url to send to there. Pending inbox limit 1000. Raw body maximum 65536 bytes.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/webhooks/hooks/{hook_id}/deliveries (the `DeliverWebhook` operationId).
-func (c *Client) DeliverWebhookWithBody(ctx context.Context, hookID ID, params *DeliverWebhookParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeliverWebhookRequestWithBody(c.Server, hookID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RotateHookSecretWithBody Rotate and disclose the hook secret once
-//
-// If-Match is the observed hook configuration validator. Missing secret generates one. No automatic retry after a lost response.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/webhooks/hooks/{hook_id}/secret (the `RotateHookSecret` operationId).
-func (c *Client) RotateHookSecretWithBody(ctx context.Context, hookID ID, params *RotateHookSecretParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRotateHookSecretRequestWithBody(c.Server, hookID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RotateHookSecret Rotate and disclose the hook secret once
-//
-// If-Match is the observed hook configuration validator. Missing secret generates one. No automatic retry after a lost response.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/webhooks/hooks/{hook_id}/secret (the `RotateHookSecret` operationId).
-func (c *Client) RotateHookSecret(ctx context.Context, hookID ID, params *RotateHookSecretParams, body RotateHookSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRotateHookSecretRequest(c.Server, hookID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetHookPermission Read agent hook-management permission
-//
-// Absent stored permission reads false with its initial canonical validator.
-//
-// Corresponds with GET /extensions/webhooks/permissions/{session_id} (the `GetHookPermission` operationId).
-func (c *Client) GetHookPermission(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetHookPermissionRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchHookPermissionWithBody Set agent hook-management permission
-//
-// Only operator callers can grant permission. Omission retains it; turning off management keeps existing hooks enabled.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /extensions/webhooks/permissions/{session_id} (the `PatchHookPermission` operationId).
-func (c *Client) PatchHookPermissionWithBody(ctx context.Context, sessionID ID, params *PatchHookPermissionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchHookPermissionRequestWithBody(c.Server, sessionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchHookPermissionWithApplicationMergePatchPlusJSONBody Set agent hook-management permission
-//
-// Only operator callers can grant permission. Omission retains it; turning off management keeps existing hooks enabled.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /extensions/webhooks/permissions/{session_id} (the `PatchHookPermission` operationId).
-func (c *Client) PatchHookPermissionWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, params *PatchHookPermissionParams, body PatchHookPermissionApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchHookPermissionRequestWithApplicationMergePatchPlusJSONBody(c.Server, sessionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListWork List work resources
-//
-// Requires enabled extension work. Lists may include bounded page descriptors and glances.
-//
-// Corresponds with GET /extensions/work/items (the `ListWork` operationId).
-func (c *Client) ListWork(ctx context.Context, params *ListWorkParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListWorkRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateWorkWithBody Create a work resource
-//
-// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /extensions/work/items (the `CreateWork` operationId).
-func (c *Client) CreateWorkWithBody(ctx context.Context, params *CreateWorkParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateWorkRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateWork Create a work resource
-//
-// No automatic lost-response retry. Notification outcome does not undo a committed domain edit.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /extensions/work/items (the `CreateWork` operationId).
-func (c *Client) CreateWork(ctx context.Context, params *CreateWorkParams, body CreateWorkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateWorkRequest(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteWork Delete a work resource
-//
-// Committed deletion remains successful if notification fails. Work items with children cannot be deleted.
-//
-// Corresponds with DELETE /extensions/work/items/{item_id} (the `DeleteWork` operationId).
-func (c *Client) DeleteWork(ctx context.Context, itemID ID, params *DeleteWorkParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteWorkRequest(c.Server, itemID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetWork Read one work resource
-//
-// Corresponds with GET /extensions/work/items/{item_id} (the `GetWork` operationId).
-func (c *Client) GetWork(ctx context.Context, itemID ID, params *GetWorkParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetWorkRequest(c.Server, itemID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchWorkWithBody Edit a work resource
-//
-// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /extensions/work/items/{item_id} (the `PatchWork` operationId).
-func (c *Client) PatchWorkWithBody(ctx context.Context, itemID ID, params *PatchWorkParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchWorkRequestWithBody(c.Server, itemID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchWorkWithApplicationMergePatchPlusJSONBody Edit a work resource
-//
-// Use the displayed item validator. Reject readonly/unknown fields. No automatic lost-response retry.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /extensions/work/items/{item_id} (the `PatchWork` operationId).
-func (c *Client) PatchWorkWithApplicationMergePatchPlusJSONBody(ctx context.Context, itemID ID, params *PatchWorkParams, body PatchWorkApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchWorkRequestWithApplicationMergePatchPlusJSONBody(c.Server, itemID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListHosts Read known SSH hosts and cached state
-//
-// Requires capability `host_probes: 1`.
-//
-// Corresponds with GET /hosts (the `ListHosts` operationId).
-func (c *Client) ListHosts(ctx context.Context, params *ListHostsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListHostsRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ProbeHostWithBody Start or join a host probe
-//
-// Coalesce repeated probes. Authentication remains an explicit operator handoff; no background SSH sign-in. Requires capability `host_probes: 1`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /hosts/{host}/probe (the `ProbeHost` operationId).
-func (c *Client) ProbeHostWithBody(ctx context.Context, host ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewProbeHostRequestWithBody(c.Server, host, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ProbeHost Start or join a host probe
-//
-// Coalesce repeated probes. Authentication remains an explicit operator handoff; no background SSH sign-in. Requires capability `host_probes: 1`.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /hosts/{host}/probe (the `ProbeHost` operationId).
-func (c *Client) ProbeHost(ctx context.Context, host ID, body ProbeHostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewProbeHostRequest(c.Server, host, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdmitForwardedMailWithBody Admit letters from a daemon this one's sessions moved from
-//
-// Called by that daemon through its relay. Each letter is admitted once by its id; a repeat is acknowledged again without a copy. A sender that does not live here is kept with the origin daemon and host, so a reply goes back there.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /mail/forwarded (the `AdmitForwardedMail` operationId).
-func (c *Client) AdmitForwardedMailWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdmitForwardedMailRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdmitForwardedMail Admit letters from a daemon this one's sessions moved from
-//
-// Called by that daemon through its relay. Each letter is admitted once by its id; a repeat is acknowledged again without a copy. A sender that does not live here is kept with the origin daemon and host, so a reply goes back there.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /mail/forwarded (the `AdmitForwardedMail` operationId).
-func (c *Client) AdmitForwardedMail(ctx context.Context, body AdmitForwardedMailJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdmitForwardedMailRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CollectForwardedMailWithBody Collect the letters waiting here for the calling daemon
-//
-// A long-poll the daemon sessions moved from keeps open through its relay. It settles the letters the caller acknowledges (admitted, or refused, which bounces them to their sender here), then answers the letters waiting for it, holding the call until one is queued or wait_ms (at most five minutes) ends.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /mail/forwarded/collect (the `CollectForwardedMail` operationId).
-func (c *Client) CollectForwardedMailWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCollectForwardedMailRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CollectForwardedMail Collect the letters waiting here for the calling daemon
-//
-// A long-poll the daemon sessions moved from keeps open through its relay. It settles the letters the caller acknowledges (admitted, or refused, which bounces them to their sender here), then answers the letters waiting for it, holding the call until one is queued or wait_ms (at most five minutes) ends.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /mail/forwarded/collect (the `CollectForwardedMail` operationId).
-func (c *Client) CollectForwardedMail(ctx context.Context, body CollectForwardedMailJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCollectForwardedMailRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListModels Read provider model metadata
-//
-// In catalogue view, exactly one of provider_profile/provider is required. Endpoint is allowed only with provider. Unknown facts are null. A manual unlisted ID remains usable. Optional model returns one metadata row, including cap_key, for an unlisted manual ID; unknown facts stay null.
-//
-// Corresponds with GET /models (the `ListModels` operationId).
-func (c *Client) ListModels(ctx context.Context, params *ListModelsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListModelsRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetServer Read daemon identity and capabilities
-//
-// No startup or replacement. Authentication and protocol failures remain actionable errors. Pagination is valid only with include=quota_history.
-//
-// Corresponds with GET /server (the `GetServer` operationId).
-func (c *Client) GetServer(ctx context.Context, params *GetServerParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetServerRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DisablePairing Turn pairing off and keep the paired browsers
-//
-// From a paired app, the companion that carries the request delivers this answer before it closes, so the app learns the outcome.
-//
-// Corresponds with DELETE /server/iroh (the `DisablePairing` operationId).
-func (c *Client) DisablePairing(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDisablePairingRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ConfigurePairingWithBody Choose the web address and relay used for pairing
-//
-// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
-func (c *Client) ConfigurePairingWithBody(ctx context.Context, params *ConfigurePairingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewConfigurePairingRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ConfigurePairingWithApplicationMergePatchPlusJSONBody Choose the web address and relay used for pairing
-//
-// A field left out keeps its value, and null restores the default. A new relay restarts the companion and cancels the open invitation. Other apps paired through the old relay need a new invitation. A paired app moves the relay with preparePairingRelayMove instead, and a change from a paired app that would move the relay is refused with iroh_move_required. If-Match carries the ETag from the pairing listing or the last address change, so a change made from older addresses is refused. A relay is checked by the pairing helper's own parser and saved as the helper writes it: iroh_relay_refused when the helper refuses it, and iroh_unavailable when the helper is missing. A null relay goes back to default_relay, ALBEDO_IROH_RELAY, when the listing names one; it is checked the same way, and refused with iroh_relay_refused when the helper refuses ALBEDO_IROH_RELAY. Otherwise a null relay measures n0's public relays again and saves the closest as the automatic relay, or the built-in relay when measuring fails. That takes a few seconds, and is a relay change like any other when the closest relay differs.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /server/iroh (the `ConfigurePairing` operationId).
-func (c *Client) ConfigurePairingWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *ConfigurePairingParams, body ConfigurePairingApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewConfigurePairingRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListPairedBrowsers List paired browsers
-//
-// Corresponds with GET /server/iroh/browsers (the `ListPairedBrowsers` operationId).
-func (c *Client) ListPairedBrowsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListPairedBrowsersRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RevokePairedBrowser Remove a paired browser
-//
-// Corresponds with DELETE /server/iroh/browsers/{signer_id} (the `RevokePairedBrowser` operationId).
-func (c *Client) RevokePairedBrowser(ctx context.Context, signerID IrohSignerID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRevokePairedBrowserRequest(c.Server, signerID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RenamePairedBrowserWithBody Rename a paired browser
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
-func (c *Client) RenamePairedBrowserWithBody(ctx context.Context, signerID IrohSignerID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRenamePairedBrowserRequestWithBody(c.Server, signerID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RenamePairedBrowserWithApplicationMergePatchPlusJSONBody Rename a paired browser
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /server/iroh/browsers/{signer_id} (the `RenamePairedBrowser` operationId).
-func (c *Client) RenamePairedBrowserWithApplicationMergePatchPlusJSONBody(ctx context.Context, signerID IrohSignerID, body RenamePairedBrowserApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRenamePairedBrowserRequestWithApplicationMergePatchPlusJSONBody(c.Server, signerID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreatePairingInvitationWithBody Turn pairing on and issue a five-minute invitation
-//
-// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
-func (c *Client) CreatePairingInvitationWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePairingInvitationRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreatePairingInvitation Turn pairing on and issue a five-minute invitation
-//
-// A new invitation replaces the open one. A request with an invalid web_url is refused before that, so the open invitation stays usable. When the listing's measures_relay is true, the invitation first measures n0's public relays and saves the closest as the automatic relay, which takes a few seconds. When measuring fails, the built-in relay is saved instead. Turning pairing off meanwhile refuses the invitation. The daemon answers within 33 seconds of the request's arrival.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /server/iroh/invitations (the `CreatePairingInvitation` operationId).
-func (c *Client) CreatePairingInvitation(ctx context.Context, body CreatePairingInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreatePairingInvitationRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ShutdownServerWithBody Drain the identified daemon
-//
-// No automatic recovery or replay. The local launcher alone may offer replacement.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /server/shutdown (the `ShutdownServer` operationId).
-func (c *Client) ShutdownServerWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewShutdownServerRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ShutdownServer Drain the identified daemon
-//
-// No automatic recovery or replay. The local launcher alone may offer replacement.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /server/shutdown (the `ShutdownServer` operationId).
-func (c *Client) ShutdownServer(ctx context.Context, body ShutdownServerJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewShutdownServerRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ListSessions Browse sessions or watch collection changes
-//
-// JSON defaults to roots, or all with parent/family. Parent and family are exclusive. Explicit roots with either is invalid. `children` lists child sessions, which needs scope all. `search` matches a title, an id prefix, or the last segment of the working directory. SSE accepts the same scope filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
-//
-// Corresponds with GET /sessions (the `ListSessions` operationId).
-func (c *Client) ListSessions(ctx context.Context, params *ListSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListSessionsRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// DeleteSession Delete a leaf or captured subtree
-//
-// Leaf requires idle and no children. Subtree requires the session's observed family revision and gates new children, interrupts captured members and deletes deepest first. Partial outcomes are explicit. Refresh before confirming a new attempt; never automatically replay after transport loss.
-//
-// Corresponds with DELETE /sessions/{session_id} (the `DeleteSession` operationId).
-func (c *Client) DeleteSession(ctx context.Context, sessionID ID, params *DeleteSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDeleteSessionRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSession Read a session snapshot
-//
-// Corresponds with GET /sessions/{session_id} (the `GetSession` operationId).
-func (c *Client) GetSession(ctx context.Context, sessionID ID, params *GetSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateSessionWithBody Create a new, forked or child session
-//
-// Session ID must be UUIDv7. If-None-Match:* is required. Retain the identity and submitted intent after response loss. An existing resource returns 412; GET creation.submitted proves original intent. Child membership and task admission commit together.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /sessions/{session_id} (the `CreateSession` operationId).
-func (c *Client) CreateSessionWithBody(ctx context.Context, sessionID UUIDv7, params *CreateSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateSessionRequestWithBody(c.Server, sessionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateSession Create a new, forked or child session
-//
-// Session ID must be UUIDv7. If-None-Match:* is required. Retain the identity and submitted intent after response loss. An existing resource returns 412; GET creation.submitted proves original intent. Child membership and task admission commit together.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /sessions/{session_id} (the `CreateSession` operationId).
-func (c *Client) CreateSession(ctx context.Context, sessionID UUIDv7, params *CreateSessionParams, body CreateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateSessionRequest(c.Server, sessionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReleaseACPSession Release this connection's attachment
-//
-// Idempotent. Never cancels accepted inputs, the active turn, or the MCP overlay.
-//
-// Corresponds with DELETE /sessions/{session_id}/acp-attachment (the `ReleaseACPSession` operationId).
-func (c *Client) ReleaseACPSession(ctx context.Context, sessionID ID, params *ReleaseACPSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReleaseACPSessionRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AttachACPSessionWithBody Attach this ACP connection as the session's single writer
-//
-// Attach or re-attach with the same token. 409 not_acp_session for a session created without kind acp; 409 workspace_mismatch unless workspace equals the session's canonical workspace exactly; 409 attachment_held while another token holds a live lease (never stolen); 409 session_busy when the session has an active turn and the overlay differs from the installed one (nothing changes); 409 mcp_overlay_conflict for duplicate editor names. Globally configured names take precedence; 409 mcp_overlay_failed when an idle replacement could not be prepared (the previous overlay and attachment stay as they were). 503 overlay_installed_reload_failed means publication succeeded but runtime reload failed; the replacement remains installed. 503 overlay_update_uncertain means publication or reload was not confirmed within 15 seconds and may still complete. An identical reattach retries a failed reload. With editor-mcp enabled, publication awaiting reload blocks turns with 409 overlay_installed_reload_failed. A missing required overlay after restart blocks turns with 409 overlay_reattach_required; the editor must resume and resupply its servers. An empty overlay permits daemon-driven turns after daemon restart, but old editor tokens are invalid. Failed setup releases a newly acquired lease and retains a preexisting same-token lease. An empty list removes only the editor overlay.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /sessions/{session_id}/acp-attachment (the `AttachACPSession` operationId).
-func (c *Client) AttachACPSessionWithBody(ctx context.Context, sessionID ID, params *AttachACPSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAttachACPSessionRequestWithBody(c.Server, sessionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AttachACPSession Attach this ACP connection as the session's single writer
-//
-// Attach or re-attach with the same token. 409 not_acp_session for a session created without kind acp; 409 workspace_mismatch unless workspace equals the session's canonical workspace exactly; 409 attachment_held while another token holds a live lease (never stolen); 409 session_busy when the session has an active turn and the overlay differs from the installed one (nothing changes); 409 mcp_overlay_conflict for duplicate editor names. Globally configured names take precedence; 409 mcp_overlay_failed when an idle replacement could not be prepared (the previous overlay and attachment stay as they were). 503 overlay_installed_reload_failed means publication succeeded but runtime reload failed; the replacement remains installed. 503 overlay_update_uncertain means publication or reload was not confirmed within 15 seconds and may still complete. An identical reattach retries a failed reload. With editor-mcp enabled, publication awaiting reload blocks turns with 409 overlay_installed_reload_failed. A missing required overlay after restart blocks turns with 409 overlay_reattach_required; the editor must resume and resupply its servers. An empty overlay permits daemon-driven turns after daemon restart, but old editor tokens are invalid. Failed setup releases a newly acquired lease and retains a preexisting same-token lease. An empty list removes only the editor overlay.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /sessions/{session_id}/acp-attachment (the `AttachACPSession` operationId).
-func (c *Client) AttachACPSession(ctx context.Context, sessionID ID, params *AttachACPSessionParams, body AttachACPSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAttachACPSessionRequest(c.Server, sessionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RenewACPSessionWithBody Extend this connection's attachment lease
-//
-// 409 attachment_lost when this token no longer holds the attachment (expired, released, or the daemon restarted). Renewal never re-attaches; the client must attach again.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/acp-attachment/renew (the `RenewACPSession` operationId).
-func (c *Client) RenewACPSessionWithBody(ctx context.Context, sessionID ID, params *RenewACPSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRenewACPSessionRequestWithBody(c.Server, sessionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RenewACPSession Extend this connection's attachment lease
-//
-// 409 attachment_lost when this token no longer holds the attachment (expired, released, or the daemon restarted). Renewal never re-attaches; the client must attach again.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/acp-attachment/renew (the `RenewACPSession` operationId).
-func (c *Client) RenewACPSession(ctx context.Context, sessionID ID, params *RenewACPSessionParams, body RenewACPSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRenewACPSessionRequest(c.Server, sessionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetACPPlan Read an ACP session's retained checklist
-//
-// Returns the full retained checklist in creation order. Open items map to pending plan entries and checked items map to completed entries. The session must have been created over ACP.
-//
-// Corresponds with GET /sessions/{session_id}/acp-plan (the `GetACPPlan` operationId).
-func (c *Client) GetACPPlan(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetACPPlanRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetActiveOutputContent Read unfinished output at a captured snapshot cutoff
-//
-// Pages contain at most 262144 UTF-8 bytes and remain within the captured cutoff. Preserve the required snapshot query when following next.
-//
-// Corresponds with GET /sessions/{session_id}/active-output/{content_id} (the `GetActiveOutputContent` operationId).
-func (c *Client) GetActiveOutputContent(ctx context.Context, sessionID ID, contentID ID, params *GetActiveOutputContentParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetActiveOutputContentRequest(c.Server, sessionID, contentID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetCatalog Discover candidates, loaded commands and pages
-//
-// Discovery and loaded composition are separate. Reads do not reload. Continuation identifies its section; candidate revision guards discovery-based selection. Requires capability `catalog: 1`.
-//
-// Corresponds with GET /sessions/{session_id}/catalog (the `GetCatalog` operationId).
-func (c *Client) GetCatalog(ctx context.Context, sessionID ID, params *GetCatalogParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetCatalogRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSessionChanges Read every change of the session's checkout
-//
-// Diffs the working copy of the checkout enclosing the session's workspace, on the machine the workspace is on (the daemon, or the host through SSH gathers). Read-only: git runs without optional locks and jj with `--ignore-working-copy`. `uncommitted` compares the working tree, staged and unstaged, with HEAD (git) or `@-` (jj); `upstream` compares it with the merge base of HEAD and the branch's upstream, else origin/HEAD, else origin/main (git), or with `fork_point(trunk() | @)` (jj). Untracked files that are not ignored are listed whole. A jj checkout colocated with git is answered by git and so includes edits jj has not snapshotted, listing a file new to git as `added`; one without git is as fresh as jj's last snapshot. Files sort by path, at most 1000 (`truncated` past that). A diff over 256 KiB is omitted `too_large`; once the JSON-encoded diffs reach 768 KiB, that file and every later one are omitted `budget`. Binary content, and text that is not UTF-8, is `binary`. `diff` is null exactly when `omitted` is set; counts are always filled (0 for binary, and for an untracked file over 64 MiB). The ETag hashes the answer: `If-None-Match` with it answers 304. A missing workspace folder is 404 `workspace_unavailable`. Requires capability `checkout_changes: 1`.
-//
-// Corresponds with GET /sessions/{session_id}/changes (the `GetSessionChanges` operationId).
-func (c *Client) GetSessionChanges(ctx context.Context, sessionID ID, params *GetSessionChangesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionChangesRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetCompaction Read a compaction receipt
-//
-// Corresponds with GET /sessions/{session_id}/compactions/{action_id} (the `GetCompaction` operationId).
-func (c *Client) GetCompaction(ctx context.Context, sessionID ID, actionID ID, params *GetCompactionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetCompactionRequest(c.Server, sessionID, actionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutCompactionWithBody Admit identified compaction
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /sessions/{session_id}/compactions/{action_id} (the `PutCompaction` operationId).
-func (c *Client) PutCompactionWithBody(ctx context.Context, sessionID ID, actionID ID, params *PutCompactionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutCompactionRequestWithBody(c.Server, sessionID, actionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutCompaction Admit identified compaction
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /sessions/{session_id}/compactions/{action_id} (the `PutCompaction` operationId).
-func (c *Client) PutCompaction(ctx context.Context, sessionID ID, actionID ID, params *PutCompactionParams, body PutCompactionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutCompactionRequest(c.Server, sessionID, actionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSessionConfiguration Read session configuration
-//
-// Corresponds with GET /sessions/{session_id}/configuration (the `GetSessionConfiguration` operationId).
-func (c *Client) GetSessionConfiguration(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionConfigurationRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchSessionWithBody Edit session configuration
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /sessions/{session_id}/configuration (the `PatchSession` operationId).
-func (c *Client) PatchSessionWithBody(ctx context.Context, sessionID ID, params *PatchSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchSessionRequestWithBody(c.Server, sessionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchSessionWithApplicationMergePatchPlusJSONBody Edit session configuration
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /sessions/{session_id}/configuration (the `PatchSession` operationId).
-func (c *Client) PatchSessionWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, params *PatchSessionParams, body PatchSessionApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchSessionRequestWithApplicationMergePatchPlusJSONBody(c.Server, sessionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetContext Read ContextSummary
-//
-// Corresponds with GET /sessions/{session_id}/context (the `GetContext` operationId).
-func (c *Client) GetContext(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetContextRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetContextWindow Read the window this session compacts against
-//
-// The session's own window outranks the model's. Reads do not prepare a request, so the answer is available while the prepared context is pending. Requires capability `context: 1`.
-//
-// Corresponds with GET /sessions/{session_id}/context-window (the `GetContextWindow` operationId).
-func (c *Client) GetContextWindow(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetContextWindowRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetContextSection Read ContextSectionPage
-//
-// Corresponds with GET /sessions/{session_id}/context/{snapshot_id}/sections/{section_id} (the `GetContextSection` operationId).
-func (c *Client) GetContextSection(ctx context.Context, sessionID ID, snapshotID ID, sectionID ID, params *GetContextSectionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetContextSectionRequest(c.Server, sessionID, snapshotID, sectionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// WatchSession Read session events
-//
-// Corresponds with GET /sessions/{session_id}/events (the `WatchSession` operationId).
-func (c *Client) WatchSession(ctx context.Context, sessionID ID, params *WatchSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewWatchSessionRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetFastMode Read fast-mode state and provider capability
-//
-// Corresponds with GET /sessions/{session_id}/fast-mode (the `GetFastMode` operationId).
-func (c *Client) GetFastMode(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetFastModeRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchFastModeWithBody Change session fast mode
-//
-// Conditional, user-facing configuration change. Requires the session
-// configuration ETag. Enabling is rejected unless the provider reports
-// fast mode supported; unknown capability is not inferred. Disabling is
-// always allowed. `toggle` inverts the state protected by If-Match; replaying
-// a successful toggle with the old ETag is refused rather than toggling twice.
-// This setting can affect provider billing, so the editor of an ACP session
-// owns it: another client gets 409 `acp_owned`, and a token that no
-// longer holds the attachment gets 409 `attachment_lost`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /sessions/{session_id}/fast-mode (the `PatchFastMode` operationId).
-func (c *Client) PatchFastModeWithBody(ctx context.Context, sessionID ID, params *PatchFastModeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchFastModeRequestWithBody(c.Server, sessionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchFastModeWithApplicationMergePatchPlusJSONBody Change session fast mode
-//
-// Conditional, user-facing configuration change. Requires the session
-// configuration ETag. Enabling is rejected unless the provider reports
-// fast mode supported; unknown capability is not inferred. Disabling is
-// always allowed. `toggle` inverts the state protected by If-Match; replaying
-// a successful toggle with the old ETag is refused rather than toggling twice.
-// This setting can affect provider billing, so the editor of an ACP session
-// owns it: another client gets 409 `acp_owned`, and a token that no
-// longer holds the attachment gets 409 `attachment_lost`.
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /sessions/{session_id}/fast-mode (the `PatchFastMode` operationId).
-func (c *Client) PatchFastModeWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, params *PatchFastModeParams, body PatchFastModeApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchFastModeRequestWithApplicationMergePatchPlusJSONBody(c.Server, sessionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSessionFile Read a text file in the session's workspace
-//
-// Reads on the machine the workspace is on: the daemon for a local workspace, the host through one SSH gather for a remote one. A missing file, a directory or another non-regular file answers 404 `file_not_found`; an unknown session answers 404 like other session routes. A remote host that is not ready answers 503 `workspace_unavailable`, a failed gather 502. Requires capability `file_reading: 1`.
-//
-// Corresponds with GET /sessions/{session_id}/files (the `GetSessionFile` operationId).
-func (c *Client) GetSessionFile(ctx context.Context, sessionID ID, params *GetSessionFileParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionFileRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetHistory Page history or fork checkpoints
-//
-// Use only one of before/after/next. Durable positions are independent of actor replay. Pages are ascending and preserve complete display groups where bounded.
-//
-// Corresponds with GET /sessions/{session_id}/history (the `GetHistory` operationId).
-func (c *Client) GetHistory(ctx context.Context, sessionID ID, params *GetHistoryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetHistoryRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetHistoryContentBatch Read several entries' full content in one walk
-//
-// The same parts and byte offsets as the single-entry route, for up to 200 entries, in the order `entries` names them. Follow next until null, repeating entries. One page stays inside the common encoded response bound, so a page whose entries are mostly references costs one request per byte budget instead of one request per entry.
-//
-// Corresponds with GET /sessions/{session_id}/history/content (the `GetHistoryContentBatch` operationId).
-func (c *Client) GetHistoryContentBatch(ctx context.Context, sessionID ID, params *GetHistoryContentBatchParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetHistoryContentBatchRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetHistoryContent Read full content in bounded pieces
-//
-// Follow next until null. UTF-8 pieces end at character boundaries. Reconstruct stored content, not shortened previews. Image fields are not paged here; their references name the image resource.
-//
-// Corresponds with GET /sessions/{session_id}/history/{entry_id} (the `GetHistoryContent` operationId).
-func (c *Client) GetHistoryContent(ctx context.Context, sessionID ID, entryID ID, params *GetHistoryContentParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetHistoryContentRequest(c.Server, sessionID, entryID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetHistoryImage Read one image field as its own bytes
-//
-// Image references in history point here. The body is the stored image itself, not base64, and is never content-coded. When `edge` is given and either dimension exceeds it, the response is scaled down so its longer edge equals `edge` and encoded as lossy WebP; smaller images are returned untouched. An audio or video clip is always returned untouched. Ranges follow RFC 9110 section 14 for one range at a time. The response carries no validator, so any `If-Range` fails to match and the whole body is returned.
-//
-// Corresponds with GET /sessions/{session_id}/history/{entry_id}/{field} (the `GetHistoryImage` operationId).
-func (c *Client) GetHistoryImage(ctx context.Context, sessionID ID, entryID ID, field string, params *GetHistoryImageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetHistoryImageRequest(c.Server, sessionID, entryID, field, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetInput Read a durable input outcome
-//
-// Available after session deletion. Accepted is not consumed or answered. Retain pending and unfinished-turn identities; terminal decisions last seven days. Unknown old UUIDv7 returns 410, never a fresh admission.
-//
-// Corresponds with GET /sessions/{session_id}/inputs/{input_id} (the `GetInput` operationId).
-func (c *Client) GetInput(ctx context.Context, sessionID ID, inputID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetInputRequest(c.Server, sessionID, inputID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutInputWithBody Admit immutable identified input
-//
-// Input ID is UUIDv7. Duplicate lookup precedes mutable validation and returns the original admission status with current delivery. Queue-full rejection remains rejected. No If-None-Match. Preserve the exact intent and identity while recovering an uncertain response.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /sessions/{session_id}/inputs/{input_id} (the `PutInput` operationId).
-func (c *Client) PutInputWithBody(ctx context.Context, sessionID ID, inputID UUIDv7, params *PutInputParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutInputRequestWithBody(c.Server, sessionID, inputID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutInput Admit immutable identified input
-//
-// Input ID is UUIDv7. Duplicate lookup precedes mutable validation and returns the original admission status with current delivery. Queue-full rejection remains rejected. No If-None-Match. Preserve the exact intent and identity while recovering an uncertain response.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /sessions/{session_id}/inputs/{input_id} (the `PutInput` operationId).
-func (c *Client) PutInput(ctx context.Context, sessionID ID, inputID UUIDv7, params *PutInputParams, body PutInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutInputRequest(c.Server, sessionID, inputID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CancelInputWithBody Cancel or interrupt only this input
-//
-// Never interrupts a later unrelated turn. shared_running leaves a shared turn running; retry only inspects or acts on this same input. ACP sessions require the current attachment token.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/cancel (the `CancelInput` operationId).
-func (c *Client) CancelInputWithBody(ctx context.Context, sessionID ID, inputID ID, params *CancelInputParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCancelInputRequestWithBody(c.Server, sessionID, inputID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CancelInput Cancel or interrupt only this input
-//
-// Never interrupts a later unrelated turn. shared_running leaves a shared turn running; retry only inspects or acts on this same input. ACP sessions require the current attachment token.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/cancel (the `CancelInput` operationId).
-func (c *Client) CancelInput(ctx context.Context, sessionID ID, inputID ID, params *CancelInputParams, body CancelInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCancelInputRequest(c.Server, sessionID, inputID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// EditInputWithBody Put an edited message in place of a waiting one
-//
-// Replaces a person's typed message that still waits, keeping its id and its place in the queue, and releases any hold on it. 409 input_not_waiting once the session read it or it was cancelled. Its images and clips are checked as a new message's are, so 409 image_rejected or media_budget refuse them the same way.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/edit (the `EditInput` operationId).
-func (c *Client) EditInputWithBody(ctx context.Context, sessionID ID, inputID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewEditInputRequestWithBody(c.Server, sessionID, inputID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// EditInput Put an edited message in place of a waiting one
-//
-// Replaces a person's typed message that still waits, keeping its id and its place in the queue, and releases any hold on it. 409 input_not_waiting once the session read it or it was cancelled. Its images and clips are checked as a new message's are, so 409 image_rejected or media_budget refuse them the same way.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/edit (the `EditInput` operationId).
-func (c *Client) EditInput(ctx context.Context, sessionID ID, inputID ID, body EditInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewEditInputRequest(c.Server, sessionID, inputID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReleaseInput Let a held message be read as it is
-//
-// Idempotent. A message that was never held is unaffected.
-//
-// Corresponds with DELETE /sessions/{session_id}/inputs/{input_id}/hold (the `ReleaseInput` operationId).
-func (c *Client) ReleaseInput(ctx context.Context, sessionID ID, inputID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReleaseInputRequest(c.Server, sessionID, inputID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// HoldInputWithBody Hold a waiting message while it is edited
-//
-// Holds a person's typed message that still waits in the session's queue, or renews the hold. Neither it nor anything queued after it is read until the edit is saved, the hold is released, or lease_ms pass without another hold. 409 input_not_waiting once the session read the message or it was cancelled; 409 input_not_editable for any other input.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/hold (the `HoldInput` operationId).
-func (c *Client) HoldInputWithBody(ctx context.Context, sessionID ID, inputID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewHoldInputRequestWithBody(c.Server, sessionID, inputID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// HoldInput Hold a waiting message while it is edited
-//
-// Holds a person's typed message that still waits in the session's queue, or renews the hold. Neither it nor anything queued after it is read until the edit is saved, the hold is released, or lease_ms pass without another hold. 409 input_not_waiting once the session read the message or it was cancelled; 409 input_not_editable for any other input.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/inputs/{input_id}/hold (the `HoldInput` operationId).
-func (c *Client) HoldInput(ctx context.Context, sessionID ID, inputID ID, body HoldInputJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewHoldInputRequest(c.Server, sessionID, inputID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// InterruptSessionWithBody Interrupt a captured run and waiting prefix
-//
-// Capture run_id and through_input_order from the installed session. Retry cannot interrupt a later run or cancel newer inputs.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/interrupt (the `InterruptSession` operationId).
-func (c *Client) InterruptSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewInterruptSessionRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// InterruptSession Interrupt a captured run and waiting prefix
-//
-// Capture run_id and through_input_order from the installed session. Retry cannot interrupt a later run or cancel newer inputs.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/interrupt (the `InterruptSession` operationId).
-func (c *Client) InterruptSession(ctx context.Context, sessionID ID, body InterruptSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewInterruptSessionRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RestartKernelWithBody Replace the session's kernel with an empty one
-//
-// Stop the running turn and cancel queued inputs as an interrupt does, discard the saved variables, and stop the kernel and its jobs. The response waits for the stop; the next turn boots an empty kernel. A stop that fails answers 503 kernel_restart_failed.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/kernel/restart (the `RestartKernel` operationId).
-func (c *Client) RestartKernelWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRestartKernelRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RestartKernel Replace the session's kernel with an empty one
-//
-// Stop the running turn and cancel queued inputs as an interrupt does, discard the saved variables, and stop the kernel and its jobs. The response waits for the stop; the next turn boots an empty kernel. A stop that fails answers 503 kernel_restart_failed.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/kernel/restart (the `RestartKernel` operationId).
-func (c *Client) RestartKernel(ctx context.Context, sessionID ID, body RestartKernelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRestartKernelRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// UpgradeKernelWithBody Explicitly upgrade an idle kernel
-//
-// Stage and validate before swap. Report external jobs stopped during an unsuccessful upgrade; do not claim them restored. No automatic retry.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/kernel/upgrade (the `UpgradeKernel` operationId).
-func (c *Client) UpgradeKernelWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpgradeKernelRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// UpgradeKernel Explicitly upgrade an idle kernel
-//
-// Stage and validate before swap. Report external jobs stopped during an unsuccessful upgrade; do not claim them restored. No automatic retry.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/kernel/upgrade (the `UpgradeKernel` operationId).
-func (c *Client) UpgradeKernel(ctx context.Context, sessionID ID, body UpgradeKernelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUpgradeKernelRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSessionMedia List the pictures and clips a session's history holds
-//
-// Each stored picture or clip once, by the first hex digits of its payload hash, with every row that shows it. `clips_held` is the base64 bytes of the clips the session's next request carries, as its model is sent them, which `clip_budget` bounds; null when the session has no provider. `clip_budget` is what the wire of the session's current model takes, held to albedo's own 64 MiB, or that ceiling without a provider.
-//
-// Corresponds with GET /sessions/{session_id}/media (the `GetSessionMedia` operationId).
-func (c *Client) GetSessionMedia(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionMediaRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ShakeSessionMediaWithBody Drop pictures and clips from a session's history
-//
-// Removes what `media` names from every row and cell result of the session, which keep their text and gain a marker such as `[audio/wav clip removed by shake]`, and deletes payloads no other session names. Earlier messages change, so the next request misses the provider's prompt cache once. A running turn goes on with the new history from its next request. An unknown or ambiguous id, or a session compacting, is refused with 409 shake_refused.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/media/shake (the `ShakeSessionMedia` operationId).
-func (c *Client) ShakeSessionMediaWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewShakeSessionMediaRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ShakeSessionMedia Drop pictures and clips from a session's history
-//
-// Removes what `media` names from every row and cell result of the session, which keep their text and gain a marker such as `[audio/wav clip removed by shake]`, and deletes payloads no other session names. Earlier messages change, so the next request misses the provider's prompt cache once. A running turn goes on with the new history from its next request. An unknown or ambiguous id, or a session compacting, is refused with 409 shake_refused.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/media/shake (the `ShakeSessionMedia` operationId).
-func (c *Client) ShakeSessionMedia(ctx context.Context, sessionID ID, body ShakeSessionMediaJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewShakeSessionMediaRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MoveSessionToDaemonWithBody Move a session and its same-workspace descendants to another host's daemon
-//
-// The source daemon drives the move to the end whether or not the client stays, and a restart resumes it from its state. A repeat with the same transfer id and target answers the move as it stands. Once active the sessions here are marked moved and refuse new input (409 session_moved). A move takes an ACP session from its editor, so only the attachment holder may move one; another client gets 409 `acp_owned`, and a token that no longer holds the attachment gets 409 `attachment_lost`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/move (the `MoveSessionToDaemon` operationId).
-func (c *Client) MoveSessionToDaemonWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMoveSessionToDaemonRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MoveSessionToDaemon Move a session and its same-workspace descendants to another host's daemon
-//
-// The source daemon drives the move to the end whether or not the client stays, and a restart resumes it from its state. A repeat with the same transfer id and target answers the move as it stands. Once active the sessions here are marked moved and refuse new input (409 session_moved). A move takes an ACP session from its editor, so only the attachment holder may move one; another client gets 409 `acp_owned`, and a token that no longer holds the attachment gets 409 `attachment_lost`.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/move (the `MoveSessionToDaemon` operationId).
-func (c *Client) MoveSessionToDaemon(ctx context.Context, sessionID ID, body MoveSessionToDaemonJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMoveSessionToDaemonRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReloadSessionWithBody Reload composition, models or both
-//
-// Session reload requires idle. Both targets return separate outcomes, preserving confirmed success when the other fails. Lost-response replay is not automatic.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/reload (the `ReloadSession` operationId).
-func (c *Client) ReloadSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReloadSessionRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReloadSession Reload composition, models or both
-//
-// Session reload requires idle. Both targets return separate outcomes, preserving confirmed success when the other fails. Lost-response replay is not automatic.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/reload (the `ReloadSession` operationId).
-func (c *Client) ReloadSession(ctx context.Context, sessionID ID, body ReloadSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReloadSessionRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSessionRequests Read RequestRecordPage
-//
-// Corresponds with GET /sessions/{session_id}/requests (the `GetSessionRequests` operationId).
-func (c *Client) GetSessionRequests(ctx context.Context, sessionID ID, params *GetSessionRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionRequestsRequest(c.Server, sessionID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RewindSessionWithBody Cut a session back to before a user message and keep the removed tail as an archived session
-//
-// Idle required. The checkpoint must be a user message from the checkpoint view. The session keeps every row before it, and the full prior conversation is copied first into a new archived session. The session actor stops, so attached streams reconnect and reset. Python namespace and files on disk are not rewound. A requested summary is made before anything changes, so a failed summary leaves the session untouched. Requires capability `history_rewind: 1`.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/rewind (the `RewindSession` operationId).
-func (c *Client) RewindSessionWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRewindSessionRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RewindSession Cut a session back to before a user message and keep the removed tail as an archived session
-//
-// Idle required. The checkpoint must be a user message from the checkpoint view. The session keeps every row before it, and the full prior conversation is copied first into a new archived session. The session actor stops, so attached streams reconnect and reset. Python namespace and files on disk are not rewound. A requested summary is made before anything changes, so a failed summary leaves the session untouched. Requires capability `history_rewind: 1`.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/rewind (the `RewindSession` operationId).
-func (c *Client) RewindSession(ctx context.Context, sessionID ID, body RewindSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRewindSessionRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetShellCommand Read a human shell command
-//
-// Corresponds with GET /sessions/{session_id}/shell-commands/{command_id} (the `GetShellCommand` operationId).
-func (c *Client) GetShellCommand(ctx context.Context, sessionID ID, commandID UUIDv7, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetShellCommandRequest(c.Server, sessionID, commandID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutShellCommandWithBody Admit one immutable human shell command
-//
-// Durable admission precedes process spawn. Same identity and command returns the original resource before mutable checks; changed intent conflicts. One running command and at most 32 uncommitted outcomes per session. No automatic model turn. Remote workspaces are refused.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /sessions/{session_id}/shell-commands/{command_id} (the `PutShellCommand` operationId).
-func (c *Client) PutShellCommandWithBody(ctx context.Context, sessionID ID, commandID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutShellCommandRequestWithBody(c.Server, sessionID, commandID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutShellCommand Admit one immutable human shell command
-//
-// Durable admission precedes process spawn. Same identity and command returns the original resource before mutable checks; changed intent conflicts. One running command and at most 32 uncommitted outcomes per session. No automatic model turn. Remote workspaces are refused.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /sessions/{session_id}/shell-commands/{command_id} (the `PutShellCommand` operationId).
-func (c *Client) PutShellCommand(ctx context.Context, sessionID ID, commandID UUIDv7, body PutShellCommandJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutShellCommandRequest(c.Server, sessionID, commandID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetShellCommandOutput Read retained sanitized shell output
-//
-// UTF-8 byte offsets, complete-codepoint pages, next_offset null at the current captured cutoff. Retained output is at most 16 MiB; no terminal controls are stored.
-//
-// Corresponds with GET /sessions/{session_id}/shell-commands/{command_id}/output (the `GetShellCommandOutput` operationId).
-func (c *Client) GetShellCommandOutput(ctx context.Context, sessionID ID, commandID UUIDv7, params *GetShellCommandOutputParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetShellCommandOutputRequest(c.Server, sessionID, commandID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// StopShellCommand Request termination of one human shell command
-//
-// Stops this command process group only. Response can remain running until cleanup is confirmed; read the same resource for its terminal outcome.
-//
-// Corresponds with POST /sessions/{session_id}/shell-commands/{command_id}/stop (the `StopShellCommand` operationId).
-func (c *Client) StopShellCommand(ctx context.Context, sessionID ID, commandID UUIDv7, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewStopShellCommandRequest(c.Server, sessionID, commandID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchSideQuestionWithBody performs a PATCH /sessions/{session_id}/side-questions/{question_id} (the `PatchSideQuestion` operationId) request,
-// with any type of body and a specified content type.
-func (c *Client) PatchSideQuestionWithBody(ctx context.Context, sessionID ID, questionID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchSideQuestionRequestWithBody(c.Server, sessionID, questionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchSideQuestionWithApplicationMergePatchPlusJSONBody performs a PATCH /sessions/{session_id}/side-questions/{question_id} (the `PatchSideQuestion` operationId) request.
-// Takes a body of the `application/merge-patch+json` content type.
-func (c *Client) PatchSideQuestionWithApplicationMergePatchPlusJSONBody(ctx context.Context, sessionID ID, questionID UUIDv7, body PatchSideQuestionApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchSideQuestionRequestWithApplicationMergePatchPlusJSONBody(c.Server, sessionID, questionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutSideQuestionWithBody performs a PUT /sessions/{session_id}/side-questions/{question_id} (the `PutSideQuestion` operationId) request,
-// with any type of body and a specified content type.
-func (c *Client) PutSideQuestionWithBody(ctx context.Context, sessionID ID, questionID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutSideQuestionRequestWithBody(c.Server, sessionID, questionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutSideQuestion performs a PUT /sessions/{session_id}/side-questions/{question_id} (the `PutSideQuestion` operationId) request.
-// Takes a body of the `application/json` content type.
-func (c *Client) PutSideQuestion(ctx context.Context, sessionID ID, questionID UUIDv7, body PutSideQuestionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutSideQuestionRequest(c.Server, sessionID, questionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CancelSideQuestionWithBody performs a POST /sessions/{session_id}/side-questions/{question_id}/cancel (the `CancelSideQuestion` operationId) request,
-// with any type of body and a specified content type.
-func (c *Client) CancelSideQuestionWithBody(ctx context.Context, sessionID ID, questionID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCancelSideQuestionRequestWithBody(c.Server, sessionID, questionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CancelSideQuestion performs a POST /sessions/{session_id}/side-questions/{question_id}/cancel (the `CancelSideQuestion` operationId) request.
-// Takes a body of the `application/json` content type.
-func (c *Client) CancelSideQuestion(ctx context.Context, sessionID ID, questionID UUIDv7, body CancelSideQuestionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCancelSideQuestionRequest(c.Server, sessionID, questionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSessionStatus Read session status
-//
-// Corresponds with GET /sessions/{session_id}/status (the `GetSessionStatus` operationId).
-func (c *Client) GetSessionStatus(ctx context.Context, sessionID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionStatusRequest(c.Server, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GenerateSessionTitleWithBody Generate a session name from the conversation
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/title-generation (the `GenerateSessionTitle` operationId).
-func (c *Client) GenerateSessionTitleWithBody(ctx context.Context, sessionID ID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGenerateSessionTitleRequestWithBody(c.Server, sessionID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GenerateSessionTitle Generate a session name from the conversation
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/title-generation (the `GenerateSessionTitle` operationId).
-func (c *Client) GenerateSessionTitle(ctx context.Context, sessionID ID, body GenerateSessionTitleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGenerateSessionTitleRequest(c.Server, sessionID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutUploadWithBody Upload a picture or clip as its own bytes
-//
-// Upload ID is UUIDv7. The body is the whole file, at most 20 MiB, and Content-Type its MIME type, which must match what its header says; a picture holds at most 5 MiB. A message names it with an `upload` entry in `images`, and the session's model is checked then, not here. The upload waits under the session until a message the session accepts takes it, or for a day; a message it refuses leaves it for the next one. Uploads no message has taken hold 256 MiB across every session.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /sessions/{session_id}/uploads/{upload_id} (the `PutUpload` operationId).
-func (c *Client) PutUploadWithBody(ctx context.Context, sessionID ID, uploadID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutUploadRequestWithBody(c.Server, sessionID, uploadID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RecordVisitWithBody Count one deliberate opening
-//
-// Visit ID is UUIDv7. Same identity increments once and answers its original count again, even after the session is deleted; under another session it conflicts. Reads and refreshes never count.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /sessions/{session_id}/visits/{visit_id} (the `RecordVisit` operationId).
-func (c *Client) RecordVisitWithBody(ctx context.Context, sessionID ID, visitID UUIDv7, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRecordVisitRequestWithBody(c.Server, sessionID, visitID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RecordVisit Count one deliberate opening
-//
-// Visit ID is UUIDv7. Same identity increments once and answers its original count again, even after the session is deleted; under another session it conflicts. Reads and refreshes never count.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /sessions/{session_id}/visits/{visit_id} (the `RecordVisit` operationId).
-func (c *Client) RecordVisit(ctx context.Context, sessionID ID, visitID UUIDv7, body RecordVisitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRecordVisitRequest(c.Server, sessionID, visitID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MoveSessionWorkspaceWithBody Move a session workspace
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /sessions/{session_id}/workspace (the `MoveSessionWorkspace` operationId).
-func (c *Client) MoveSessionWorkspaceWithBody(ctx context.Context, sessionID ID, params *MoveSessionWorkspaceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMoveSessionWorkspaceRequestWithBody(c.Server, sessionID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// MoveSessionWorkspace Move a session workspace
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /sessions/{session_id}/workspace (the `MoveSessionWorkspace` operationId).
-func (c *Client) MoveSessionWorkspace(ctx context.Context, sessionID ID, params *MoveSessionWorkspaceParams, body MoveSessionWorkspaceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMoveSessionWorkspaceRequest(c.Server, sessionID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetSettings Read shared settings or one canonical group
-//
-// Return aggregate settings with canonical group resources.
-//
-// Corresponds with GET /settings (the `GetSettings` operationId).
-func (c *Client) GetSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetCapabilitySettings Read capabilities settings
-//
-// Corresponds with GET /settings/capabilities (the `GetCapabilitySettings` operationId).
-func (c *Client) GetCapabilitySettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetCapabilitySettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchCapabilitySettingsWithBody Edit capabilities settings
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /settings/capabilities (the `PatchCapabilitySettings` operationId).
-func (c *Client) PatchCapabilitySettingsWithBody(ctx context.Context, params *PatchCapabilitySettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchCapabilitySettingsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchCapabilitySettingsWithApplicationMergePatchPlusJSONBody Edit capabilities settings
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /settings/capabilities (the `PatchCapabilitySettings` operationId).
-func (c *Client) PatchCapabilitySettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchCapabilitySettingsParams, body PatchCapabilitySettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchCapabilitySettingsRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetDeclaredSettings Read extension_settings settings
-//
-// Corresponds with GET /settings/extension_settings (the `GetDeclaredSettings` operationId).
-func (c *Client) GetDeclaredSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetDeclaredSettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchDeclaredSettingsWithBody Edit extension_settings settings
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /settings/extension_settings (the `PatchDeclaredSettings` operationId).
-func (c *Client) PatchDeclaredSettingsWithBody(ctx context.Context, params *PatchDeclaredSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchDeclaredSettingsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchDeclaredSettingsWithApplicationMergePatchPlusJSONBody Edit extension_settings settings
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /settings/extension_settings (the `PatchDeclaredSettings` operationId).
-func (c *Client) PatchDeclaredSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchDeclaredSettingsParams, body PatchDeclaredSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchDeclaredSettingsRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetExtensionSettings Read extensions settings
-//
-// Corresponds with GET /settings/extensions (the `GetExtensionSettings` operationId).
-func (c *Client) GetExtensionSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetExtensionSettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchExtensionSettingsWithBody Edit extensions settings
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /settings/extensions (the `PatchExtensionSettings` operationId).
-func (c *Client) PatchExtensionSettingsWithBody(ctx context.Context, params *PatchExtensionSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchExtensionSettingsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchExtensionSettingsWithApplicationMergePatchPlusJSONBody Edit extensions settings
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /settings/extensions (the `PatchExtensionSettings` operationId).
-func (c *Client) PatchExtensionSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchExtensionSettingsParams, body PatchExtensionSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchExtensionSettingsRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetMCPSettings Read mcp settings
-//
-// Corresponds with GET /settings/mcp (the `GetMCPSettings` operationId).
-func (c *Client) GetMCPSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetMCPSettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchMCPSettingsWithBody Edit mcp settings
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /settings/mcp (the `PatchMCPSettings` operationId).
-func (c *Client) PatchMCPSettingsWithBody(ctx context.Context, params *PatchMCPSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchMCPSettingsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchMCPSettingsWithApplicationMergePatchPlusJSONBody Edit mcp settings
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /settings/mcp (the `PatchMCPSettings` operationId).
-func (c *Client) PatchMCPSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchMCPSettingsParams, body PatchMCPSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchMCPSettingsRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetModelSettings Read models settings
-//
-// Corresponds with GET /settings/models (the `GetModelSettings` operationId).
-func (c *Client) GetModelSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetModelSettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchModelSettingsWithBody Edit models settings
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /settings/models (the `PatchModelSettings` operationId).
-func (c *Client) PatchModelSettingsWithBody(ctx context.Context, params *PatchModelSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchModelSettingsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchModelSettingsWithApplicationMergePatchPlusJSONBody Edit models settings
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /settings/models (the `PatchModelSettings` operationId).
-func (c *Client) PatchModelSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchModelSettingsParams, body PatchModelSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchModelSettingsRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetProviderSettings Read providers settings
-//
-// Corresponds with GET /settings/providers (the `GetProviderSettings` operationId).
-func (c *Client) GetProviderSettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetProviderSettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchProviderSettingsWithBody Edit providers settings
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /settings/providers (the `PatchProviderSettings` operationId).
-func (c *Client) PatchProviderSettingsWithBody(ctx context.Context, params *PatchProviderSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchProviderSettingsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchProviderSettingsWithApplicationMergePatchPlusJSONBody Edit providers settings
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /settings/providers (the `PatchProviderSettings` operationId).
-func (c *Client) PatchProviderSettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchProviderSettingsParams, body PatchProviderSettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchProviderSettingsRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetUISettings Read ui settings
-//
-// Corresponds with GET /settings/ui (the `GetUISettings` operationId).
-func (c *Client) GetUISettings(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetUISettingsRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchUISettingsWithBody Edit ui settings
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /settings/ui (the `PatchUISettings` operationId).
-func (c *Client) PatchUISettingsWithBody(ctx context.Context, params *PatchUISettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchUISettingsRequestWithBody(c.Server, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PatchUISettingsWithApplicationMergePatchPlusJSONBody Edit ui settings
-//
-// Takes a body of the `application/merge-patch+json` content type.
-//
-// Corresponds with PATCH /settings/ui (the `PatchUISettings` operationId).
-func (c *Client) PatchUISettingsWithApplicationMergePatchPlusJSONBody(ctx context.Context, params *PatchUISettingsParams, body PatchUISettingsApplicationMergePatchPlusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPatchUISettingsRequestWithApplicationMergePatchPlusJSONBody(c.Server, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetStorage Read storage accounting
-//
-// Each section has its own continuation. Totals cover complete storage. Paths never authorize local mutation. Requires capability `storage_report: 1`.
-//
-// Corresponds with GET /storage (the `GetStorage` operationId).
-func (c *Client) GetStorage(ctx context.Context, params *GetStorageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetStorageRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CloseTerminal Explicitly close an interactive pseudo-terminal session
-//
-// Terminates the pseudo-terminal process group and releases its resources.
-//
-// Corresponds with DELETE /terminals/{terminal_id} (the `CloseTerminal` operationId).
-func (c *Client) CloseTerminal(ctx context.Context, terminalID ID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCloseTerminalRequest(c.Server, terminalID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AttachTerminal Upgrade to interactive pseudo-terminal session
-//
-// WebSocket upgrade endpoint for an interactive terminal. Authenticated by the same bearer token and origin policy as other daemon routes.
-// Binary frames carry raw terminal PTY bytes. Text frames are JSON objects for control commands:
-// {type:"ping"}, {type:"input",data:...}, {type:"resize",cols:...,rows:...}, {type:"signal",signal:"SIGINT"|"SIGTERM"|...}, {type:"restart",cols:...,rows:...}.
-// Server sends {type:"ready",id,cwd,shell,cols,rows,state,exit_code} on attach, binary frames for terminal output (including initial scrollback history),
-// {type:"exit",exit_code} when the shell process exits, and {type:"pong"} keepalives.
-//
-// Corresponds with GET /terminals/{terminal_id} (the `AttachTerminal` operationId).
-func (c *Client) AttachTerminal(ctx context.Context, terminalID ID, params *AttachTerminalParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAttachTerminalRequest(c.Server, terminalID, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CheckTransferShapeWithBody Whether this daemon would stage rows of these shapes
-//
-// Called by a source's preflight through the relay. Runs the owner, table, version and column checks of staging and nothing else. It reads table columns only, and writes no receipt, staging directory or expiry, and checks no free space. A daemon from before this route answers 404 or 405, and the source then leaves the decision to staging. The 422 problem's code is `transfer_unsupported` for an owner or table this build lacks, `transfer_extension_unavailable` for an extension built in here that failed to load, `transfer_version` for a version or column this daemon lacks, or `transfer_protocol` for another transfer protocol.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /transfers/check (the `CheckTransferShape` operationId).
-func (c *Client) CheckTransferShapeWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCheckTransferShapeRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CheckTransferShape Whether this daemon would stage rows of these shapes
-//
-// Called by a source's preflight through the relay. Runs the owner, table, version and column checks of staging and nothing else. It reads table columns only, and writes no receipt, staging directory or expiry, and checks no free space. A daemon from before this route answers 404 or 405, and the source then leaves the decision to staging. The 422 problem's code is `transfer_unsupported` for an owner or table this build lacks, `transfer_extension_unavailable` for an extension built in here that failed to load, `transfer_version` for a version or column this daemon lacks, or `transfer_protocol` for another transfer protocol.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /transfers/check (the `CheckTransferShape` operationId).
-func (c *Client) CheckTransferShape(ctx context.Context, body CheckTransferShapeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCheckTransferShapeRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetTransferPreflight Whether a session could move to another daemon now
-//
-// Answers within about ten seconds. A target out of reach, a daemon there that speaks another transfer protocol or can't take what the export would send, a session mid-turn or one that already moved is available false with the reason, not an error. The target is asked through its read-only `POST /transfers/check`. A target from before that route is not checked, and its staging refuses what it lacks once the move starts.
-//
-// Corresponds with GET /transfers/preflight (the `GetTransferPreflight` operationId).
-func (c *Client) GetTransferPreflight(ctx context.Context, params *GetTransferPreflightParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetTransferPreflightRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetTransferProtocol The session transfer protocol this daemon speaks
-//
-// A source's preflight reads it through the relay before it exports anything.
-//
-// Corresponds with GET /transfers/protocol (the `GetTransferProtocol` operationId).
-func (c *Client) GetTransferProtocol(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetTransferProtocolRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CheckTransferProfilesWithBody Whether sessions moving here can run on the profiles they name
-//
-// Called by a source through the relay. For each session, ok when this daemon has the profile and it offers the model; otherwise problem says which is missing and alternatives lists the profiles here offering the model.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /transfers/runs-there (the `CheckTransferProfiles` operationId).
-func (c *Client) CheckTransferProfilesWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCheckTransferProfilesRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CheckTransferProfiles Whether sessions moving here can run on the profiles they name
-//
-// Called by a source through the relay. For each session, ok when this daemon has the profile and it offers the model; otherwise problem says which is missing and alternatives lists the profiles here offering the model.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /transfers/runs-there (the `CheckTransferProfiles` operationId).
-func (c *Client) CheckTransferProfiles(ctx context.Context, body CheckTransferProfilesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCheckTransferProfilesRequest(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetTransfer Read a move this daemon drives
-//
-// Corresponds with GET /transfers/{transfer_id} (the `GetTransfer` operationId).
-func (c *Client) GetTransfer(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetTransferRequest(c.Server, transferID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetTransferExport Read an export's manifest
-//
-// Corresponds with GET /transfers/{transfer_id}/export (the `GetTransferExport` operationId).
-func (c *Client) GetTransferExport(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetTransferExportRequest(c.Server, transferID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ExportTransferWithBody Export a session and its same-workspace descendants for a move
-//
-// One consistent snapshot per transfer id; a repeat answers the same manifest. Every session in scope must be idle.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/export (the `ExportTransfer` operationId).
-func (c *Client) ExportTransferWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewExportTransferRequestWithBody(c.Server, transferID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ExportTransfer Export a session and its same-workspace descendants for a move
-//
-// One consistent snapshot per transfer id; a repeat answers the same manifest. Every session in scope must be idle.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/export (the `ExportTransfer` operationId).
-func (c *Client) ExportTransfer(ctx context.Context, transferID string, body ExportTransferJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewExportTransferRequest(c.Server, transferID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetTransferSegment Read one chunk of an exported segment
-//
-// At most 512 KiB from offset; an empty body past the end.
-//
-// Corresponds with GET /transfers/{transfer_id}/export/segments/{index} (the `GetTransferSegment` operationId).
-func (c *Client) GetTransferSegment(ctx context.Context, transferID string, index int64, params *GetTransferSegmentParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetTransferSegmentRequest(c.Server, transferID, index, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// FinishTransfer Disarm the source's bindings and finish a move waiting at its checklist
-//
-// Disarms every binding the move lists (schedules and heartbeats deleted, webhooks answering 410 with their new url, the discord bot stopped), reports what this daemon delivered after the export snapshot to the target so it skips those, then marks the sessions moved and the move active. A step that fails leaves the move at checklist with that binding's status failed and the move's error set; a repeat goes on from there, and a repeat once active answers the move.
-//
-// Corresponds with POST /transfers/{transfer_id}/finish (the `FinishTransfer` operationId).
-func (c *Client) FinishTransfer(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewFinishTransferRequest(c.Server, transferID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CancelTransferImport Cancel an import that is not live yet
-//
-// Removes the rows activation applied, last segment first, then the staged files; poll until cancelled. Refused once the import is installing or active.
-//
-// Corresponds with DELETE /transfers/{transfer_id}/import (the `CancelTransferImport` operationId).
-func (c *Client) CancelTransferImport(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCancelTransferImportRequest(c.Server, transferID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetTransferImport Read a staged transfer's progress
-//
-// Corresponds with GET /transfers/{transfer_id}/import (the `GetTransferImport` operationId).
-func (c *Client) GetTransferImport(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetTransferImportRequest(c.Server, transferID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// StageTransferWithBody Stage a source's manifest, inactive
-//
-// Refuses an unknown owner or table version, a session that already lives here, or too little free space, before any byte arrives. A repeat with the same manifest and workspace answers the status; another workspace is a conflict.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /transfers/{transfer_id}/import (the `StageTransfer` operationId).
-func (c *Client) StageTransferWithBody(ctx context.Context, transferID string, params *StageTransferParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewStageTransferRequestWithBody(c.Server, transferID, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// StageTransfer Stage a source's manifest, inactive
-//
-// Refuses an unknown owner or table version, a session that already lives here, or too little free space, before any byte arrives. A repeat with the same manifest and workspace answers the status; another workspace is a conflict.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /transfers/{transfer_id}/import (the `StageTransfer` operationId).
-func (c *Client) StageTransfer(ctx context.Context, transferID string, params *StageTransferParams, body StageTransferJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewStageTransferRequest(c.Server, transferID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ActivateTransferWithBody Make a ready import live, in bounded batches
-//
-// Answers at once and goes on in the background; poll the import until its state is active. The sessions stay invisible and inert (stage importing) until one commit makes them live. A repeat answers the status and never applies a row twice. A row whose key this daemon already holds sends the import back to ready with error transfer_collision, nothing applied. A body names what each session runs on here; a ready import with a session that can't is refused with 422 profile_unavailable before anything applies, and the profiles it names are switched in the commit that makes the sessions live.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/import/activate (the `ActivateTransfer` operationId).
-func (c *Client) ActivateTransferWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewActivateTransferRequestWithBody(c.Server, transferID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ActivateTransfer Make a ready import live, in bounded batches
-//
-// Answers at once and goes on in the background; poll the import until its state is active. The sessions stay invisible and inert (stage importing) until one commit makes them live. A repeat answers the status and never applies a row twice. A row whose key this daemon already holds sends the import back to ready with error transfer_collision, nothing applied. A body names what each session runs on here; a ready import with a session that can't is refused with 422 profile_unavailable before anything applies, and the profiles it names are switched in the commit that makes the sessions live.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/import/activate (the `ActivateTransfer` operationId).
-func (c *Client) ActivateTransfer(ctx context.Context, transferID string, body ActivateTransferJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewActivateTransferRequest(c.Server, transferID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RecordTransferFamilyWithBody Record the relatives the moved sessions left on the source
-//
-// Called by the source as the import goes live. Each stub names a moved session, a relative of it on the source (its parent, a child, or a sibling) and the name it addresses it by, so "parent" and those names keep resolving here to the same session ids. A repeat updates them.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/import/family (the `RecordTransferFamily` operationId).
-func (c *Client) RecordTransferFamilyWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRecordTransferFamilyRequestWithBody(c.Server, transferID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RecordTransferFamily Record the relatives the moved sessions left on the source
-//
-// Called by the source as the import goes live. Each stub names a moved session, a relative of it on the source (its parent, a child, or a sibling) and the name it addresses it by, so "parent" and those names keep resolving here to the same session ids. A repeat updates them.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/import/family (the `RecordTransferFamily` operationId).
-func (c *Client) RecordTransferFamily(ctx context.Context, transferID string, body RecordTransferFamilyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRecordTransferFamilyRequest(c.Server, transferID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RecordTransferOccurrencesWithBody Record what the source delivered after its export, so this daemon skips it
-//
-// Called by the source when it finishes a move. Each occurrence is a schedule (its source id and due time, in seconds), a webhook event (hook id and event id) or a letter (its id); a repeat records nothing twice. The schedule due scan, webhook intake and discord delivery skip a recorded occurrence.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/import/occurrences (the `RecordTransferOccurrences` operationId).
-func (c *Client) RecordTransferOccurrencesWithBody(ctx context.Context, transferID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRecordTransferOccurrencesRequestWithBody(c.Server, transferID, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// RecordTransferOccurrences Record what the source delivered after its export, so this daemon skips it
-//
-// Called by the source when it finishes a move. Each occurrence is a schedule (its source id and due time, in seconds), a webhook event (hook id and event id) or a letter (its id); a repeat records nothing twice. The schedule due scan, webhook intake and discord delivery skip a recorded occurrence.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /transfers/{transfer_id}/import/occurrences (the `RecordTransferOccurrences` operationId).
-func (c *Client) RecordTransferOccurrences(ctx context.Context, transferID string, body RecordTransferOccurrencesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRecordTransferOccurrencesRequest(c.Server, transferID, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// ReadyTransfer Verify every staged segment; the import stays inactive
-//
-// A segment that fails its digest or framing is dropped and named, to be sent again.
-//
-// Corresponds with POST /transfers/{transfer_id}/import/ready (the `ReadyTransfer` operationId).
-func (c *Client) ReadyTransfer(ctx context.Context, transferID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReadyTransferRequest(c.Server, transferID)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// PutTransferSegmentWithBody Write one chunk of a staged segment
-//
-// Offsets resume where the segment's bytes end; a repeat of bytes already there is accepted, different bytes are not.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /transfers/{transfer_id}/import/segments/{index} (the `PutTransferSegment` operationId).
-func (c *Client) PutTransferSegmentWithBody(ctx context.Context, transferID string, index int64, params *PutTransferSegmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewPutTransferSegmentRequestWithBody(c.Server, transferID, index, params, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetUsage Read what the provider calls used
-//
-// Totals come from hourly counts kept beside the request records, so they cost the same however long the history is and keep the use of sessions since deleted. Hours are UTC; in a zone that is not a whole number of hours from UTC the hour that straddles midnight counts in the earlier day. Counts are as the providers reported them, and providers differ on whether `input_tokens` includes `cached_input_tokens`. `provider` and `account` narrow the days and lines to one scope, while `scopes` always lists every scope the window saw. Requires capability `usage_summary: 1`.
-//
-// Corresponds with GET /usage (the `GetUsage` operationId).
-func (c *Client) GetUsage(ctx context.Context, params *GetUsageParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetUsageRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// GetWorkspaces Browse recent locations or a directory
-//
-// Without location return recent workspaces. include requires location. Paths resolve on the daemon host; cached host state does not perform SSH sign-in. Requires capability `workspace_browsing: 1`.
-//
-// Corresponds with GET /workspaces (the `GetWorkspaces` operationId).
-func (c *Client) GetWorkspaces(ctx context.Context, params *GetWorkspacesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetWorkspacesRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
+// Request execution and response decoding are owned by the daemon adapter.
+// This template emits only the typed http.Request builders.
 
 // NewGetAuthRequest constructs an http.Request for the GetAuth method
 func NewGetAuthRequest(server string) (*http.Request, error) {
@@ -16094,6 +9081,332 @@ func NewCreateProxyCompletionRequestWithBody(server string, contentType string, 
 	return req, nil
 }
 
+// NewListProxyFilesRequest constructs an http.Request for the ListProxyFiles method
+func NewListProxyFilesRequest(server string, params *ListProxyFilesParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/extensions/proxy/v1/files"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Beta != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "beta", *params.Beta, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUploadProxyFileRequestWithBody constructs an http.Request for the UploadProxyFile method, with any body, and a specified content type
+func NewUploadProxyFileRequestWithBody(server string, params *UploadProxyFileParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/extensions/proxy/v1/files"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Beta != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "beta", *params.Beta, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.XAlbedoProfile != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "x-albedo-profile", *params.XAlbedoProfile, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("x-albedo-profile", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteProxyFileRequest constructs an http.Request for the DeleteProxyFile method
+func NewDeleteProxyFileRequest(server string, id string, params *DeleteProxyFileParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/extensions/proxy/v1/files/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Beta != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "beta", *params.Beta, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetProxyFileRequest constructs an http.Request for the GetProxyFile method
+func NewGetProxyFileRequest(server string, id string, params *GetProxyFileParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/extensions/proxy/v1/files/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Beta != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "beta", *params.Beta, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateProxyMessageRequest calls the generic CreateProxyMessage builder with application/json body
+func NewCreateProxyMessageRequest(server string, params *CreateProxyMessageParams, body CreateProxyMessageJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateProxyMessageRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateProxyMessageRequestWithBody constructs an http.Request for the CreateProxyMessage method, with any body, and a specified content type
+func NewCreateProxyMessageRequestWithBody(server string, params *CreateProxyMessageParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/extensions/proxy/v1/messages"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Beta != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "beta", *params.Beta, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListProxyModelsRequest constructs an http.Request for the ListProxyModels method
 func NewListProxyModelsRequest(server string) (*http.Request, error) {
 	var err error
@@ -18320,7 +11633,7 @@ func NewListModelsRequest(server string, params *ListModelsParams) (*http.Reques
 }
 
 // NewGetServerRequest constructs an http.Request for the GetServer method
-func NewGetServerRequest(server string, params *GetServerParams) (*http.Request, error) {
+func NewGetServerRequest(server string) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -18336,105 +11649,6 @@ func NewGetServerRequest(server string, params *GetServerParams) (*http.Request,
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
-	}
-
-	if params != nil {
-		// queryValues collects non-styled parameters (passthrough, JSON)
-		// that are safe to round-trip through url.Values.Encode().
-		queryValues := queryURL.Query()
-		// rawQueryFragments collects pre-encoded query fragments from
-		// styled parameters, preserving literal commas as delimiters
-		// per the OpenAPI spec (e.g. "color=blue,black,brown").
-		var rawQueryFragments []string
-
-		if params.Include != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include", *params.Include, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.Limit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.Next != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "next", *params.Next, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.QuotaProvider != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_provider", *params.QuotaProvider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.QuotaAccount != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_account", *params.QuotaAccount, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.QuotaLimit != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_limit", *params.QuotaLimit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.QuotaSince != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_since", *params.QuotaSince, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if encoded := queryValues.Encode(); encoded != "" {
-			rawQueryFragments = append(rawQueryFragments, encoded)
-		}
-		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -19855,40 +13069,6 @@ func NewGetContextRequest(server string, sessionID ID) (*http.Request, error) {
 	return req, nil
 }
 
-// NewGetContextWindowRequest constructs an http.Request for the GetContextWindow method
-func NewGetContextWindowRequest(server string, sessionID ID) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/sessions/" + pathParam0 + "/context-window"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewGetContextSectionRequest constructs an http.Request for the GetContextSection method
 func NewGetContextSectionRequest(server string, sessionID ID, snapshotID ID, sectionID ID, params *GetContextSectionParams) (*http.Request, error) {
 	var err error
@@ -19950,125 +13130,6 @@ func NewGetContextSectionRequest(server string, sessionID ID, snapshotID ID, sec
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
 		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewWatchSessionRequest constructs an http.Request for the WatchSession method
-func NewWatchSessionRequest(server string, sessionID ID, params *WatchSessionParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/sessions/" + pathParam0 + "/events"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		// queryValues collects non-styled parameters (passthrough, JSON)
-		// that are safe to round-trip through url.Values.Encode().
-		queryValues := queryURL.Query()
-		// rawQueryFragments collects pre-encoded query fragments from
-		// styled parameters, preserving literal commas as delimiters
-		// per the OpenAPI spec (e.g. "color=blue,black,brown").
-		var rawQueryFragments []string
-
-		if params.Tail != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tail", *params.Tail, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.AfterGeneration != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "after_generation", *params.AfterGeneration, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.AfterSeq != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "after_seq", *params.AfterSeq, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if encoded := queryValues.Encode(); encoded != "" {
-			rawQueryFragments = append(rawQueryFragments, encoded)
-		}
-		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewGetFastModeRequest constructs an http.Request for the GetFastMode method
-func NewGetFastModeRequest(server string, sessionID ID) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/sessions/" + pathParam0 + "/fast-mode"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -20374,74 +13435,6 @@ func NewGetHistoryContentBatchRequest(server string, sessionID ID, params *GetHi
 	return req, nil
 }
 
-// NewGetHistoryContentRequest constructs an http.Request for the GetHistoryContent method
-func NewGetHistoryContentRequest(server string, sessionID ID, entryID ID, params *GetHistoryContentParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "entry_id", entryID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/sessions/" + pathParam0 + "/history/" + pathParam1
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		// queryValues collects non-styled parameters (passthrough, JSON)
-		// that are safe to round-trip through url.Values.Encode().
-		queryValues := queryURL.Query()
-		// rawQueryFragments collects pre-encoded query fragments from
-		// styled parameters, preserving literal commas as delimiters
-		// per the OpenAPI spec (e.g. "color=blue,black,brown").
-		var rawQueryFragments []string
-
-		if params.Next != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "next", *params.Next, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if encoded := queryValues.Encode(); encoded != "" {
-			rawQueryFragments = append(rawQueryFragments, encoded)
-		}
-		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewGetHistoryImageRequest constructs an http.Request for the GetHistoryImage method
 func NewGetHistoryImageRequest(server string, sessionID ID, entryID ID, field string, params *GetHistoryImageParams) (*http.Request, error) {
 	var err error
@@ -20503,6 +13496,18 @@ func NewGetHistoryImageRequest(server string, sessionID ID, entryID ID, field st
 
 		}
 
+		if params.V != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "v", *params.V, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -20516,26 +13521,37 @@ func NewGetHistoryImageRequest(server string, sessionID ID, entryID ID, field st
 
 	if params != nil {
 
-		if params.Range != nil {
+		if params.IfNoneMatch != nil {
 			var headerParam0 string
 
-			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Range", *params.Range, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-None-Match", *params.IfNoneMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
 			if err != nil {
 				return nil, err
 			}
 
-			req.Header.Set("Range", headerParam0)
+			req.Header.Set("If-None-Match", headerParam0)
+		}
+
+		if params.Range != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Range", *params.Range, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Range", headerParam1)
 		}
 
 		if params.IfRange != nil {
-			var headerParam1 string
+			var headerParam2 string
 
-			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "If-Range", *params.IfRange, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "If-Range", *params.IfRange, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
 			if err != nil {
 				return nil, err
 			}
 
-			req.Header.Set("If-Range", headerParam1)
+			req.Header.Set("If-Range", headerParam2)
 		}
 
 	}
@@ -21887,77 +14903,6 @@ func NewRecordVisitRequestWithBody(server string, sessionID ID, visitID UUIDv7, 
 	return req, nil
 }
 
-// NewMoveSessionWorkspaceRequest calls the generic MoveSessionWorkspace builder with application/json body
-func NewMoveSessionWorkspaceRequest(server string, sessionID ID, params *MoveSessionWorkspaceParams, body MoveSessionWorkspaceJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewMoveSessionWorkspaceRequestWithBody(server, sessionID, params, "application/json", bodyReader)
-}
-
-// NewMoveSessionWorkspaceRequestWithBody constructs an http.Request for the MoveSessionWorkspace method, with any body, and a specified content type
-func NewMoveSessionWorkspaceRequestWithBody(server string, sessionID ID, params *MoveSessionWorkspaceParams, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/sessions/" + pathParam0 + "/workspace"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	if params != nil {
-
-		var headerParam0 string
-
-		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-		if err != nil {
-			return nil, err
-		}
-
-		req.Header.Set("If-Match", headerParam0)
-
-		if params.AlbedoAttachmentToken != nil {
-			var headerParam1 string
-
-			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Albedo-Attachment-Token", *params.AlbedoAttachmentToken, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-			if err != nil {
-				return nil, err
-			}
-
-			req.Header.Set("Albedo-Attachment-Token", headerParam1)
-		}
-
-	}
-
-	return req, nil
-}
-
 // NewGetSettingsRequest constructs an http.Request for the GetSettings method
 func NewGetSettingsRequest(server string) (*http.Request, error) {
 	var err error
@@ -22903,46 +15848,6 @@ func NewGetTransferProtocolRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
-// NewCheckTransferProfilesRequest calls the generic CheckTransferProfiles builder with application/json body
-func NewCheckTransferProfilesRequest(server string, body CheckTransferProfilesJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewCheckTransferProfilesRequestWithBody(server, "application/json", bodyReader)
-}
-
-// NewCheckTransferProfilesRequestWithBody constructs an http.Request for the CheckTransferProfiles method, with any body, and a specified content type
-func NewCheckTransferProfilesRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/transfers/runs-there"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 // NewGetTransferRequest constructs an http.Request for the GetTransfer method
 func NewGetTransferRequest(server string, transferID string) (*http.Request, error) {
 	var err error
@@ -22967,155 +15872,6 @@ func NewGetTransferRequest(server string, transferID string) (*http.Request, err
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewGetTransferExportRequest constructs an http.Request for the GetTransferExport method
-func NewGetTransferExportRequest(server string, transferID string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "transfer_id", transferID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/transfers/" + pathParam0 + "/export"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewExportTransferRequest calls the generic ExportTransfer builder with application/json body
-func NewExportTransferRequest(server string, transferID string, body ExportTransferJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewExportTransferRequestWithBody(server, transferID, "application/json", bodyReader)
-}
-
-// NewExportTransferRequestWithBody constructs an http.Request for the ExportTransfer method, with any body, and a specified content type
-func NewExportTransferRequestWithBody(server string, transferID string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "transfer_id", transferID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/transfers/" + pathParam0 + "/export"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
-// NewGetTransferSegmentRequest constructs an http.Request for the GetTransferSegment method
-func NewGetTransferSegmentRequest(server string, transferID string, index int64, params *GetTransferSegmentParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "transfer_id", transferID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "index", index, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "integer", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/transfers/" + pathParam0 + "/export/segments/" + pathParam1
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		// queryValues collects non-styled parameters (passthrough, JSON)
-		// that are safe to round-trip through url.Values.Encode().
-		queryValues := queryURL.Query()
-		// rawQueryFragments collects pre-encoded query fragments from
-		// styled parameters, preserving literal commas as delimiters
-		// per the OpenAPI spec (e.g. "color=blue,black,brown").
-		var rawQueryFragments []string
-
-		if params.Offset != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "offset", *params.Offset, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if encoded := queryValues.Encode(); encoded != "" {
-			rawQueryFragments = append(rawQueryFragments, encoded)
-		}
-		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -23153,40 +15909,6 @@ func NewFinishTransferRequest(server string, transferID string) (*http.Request, 
 	}
 
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewCancelTransferImportRequest constructs an http.Request for the CancelTransferImport method
-func NewCancelTransferImportRequest(server string, transferID string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "transfer_id", transferID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/transfers/" + pathParam0 + "/import"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -23345,53 +16067,6 @@ func NewActivateTransferRequestWithBody(server string, transferID string, conten
 	return req, nil
 }
 
-// NewRecordTransferFamilyRequest calls the generic RecordTransferFamily builder with application/json body
-func NewRecordTransferFamilyRequest(server string, transferID string, body RecordTransferFamilyJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewRecordTransferFamilyRequestWithBody(server, transferID, "application/json", bodyReader)
-}
-
-// NewRecordTransferFamilyRequestWithBody constructs an http.Request for the RecordTransferFamily method, with any body, and a specified content type
-func NewRecordTransferFamilyRequestWithBody(server string, transferID string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "transfer_id", transferID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/transfers/" + pathParam0 + "/import/family"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 // NewRecordTransferOccurrencesRequest calls the generic RecordTransferOccurrences builder with application/json body
 func NewRecordTransferOccurrencesRequest(server string, transferID string, body RecordTransferOccurrencesJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -23435,40 +16110,6 @@ func NewRecordTransferOccurrencesRequestWithBody(server string, transferID strin
 	}
 
 	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
-// NewReadyTransferRequest constructs an http.Request for the ReadyTransfer method
-func NewReadyTransferRequest(server string, transferID string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "transfer_id", transferID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := "/transfers/" + pathParam0 + "/import/ready"
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
 
 	return req, nil
 }
@@ -23633,6 +16274,147 @@ func NewGetUsageRequest(server string, params *GetUsageParams) (*http.Request, e
 	return req, nil
 }
 
+// NewGetQuotaRequest constructs an http.Request for the GetQuota method
+func NewGetQuotaRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/usage/quota"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetQuotaHistoryRequest constructs an http.Request for the GetQuotaHistory method
+func NewGetQuotaHistoryRequest(server string, params *GetQuotaHistoryParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/usage/quota/history"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Next != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "next", *params.Next, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.QuotaProvider != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_provider", *params.QuotaProvider, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.QuotaAccount != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_account", *params.QuotaAccount, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.QuotaLimit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_limit", *params.QuotaLimit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.QuotaSince != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quota_since", *params.QuotaSince, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetWorkspacesRequest constructs an http.Request for the GetWorkspaces method
 func NewGetWorkspacesRequest(server string, params *GetWorkspacesParams) (*http.Request, error) {
 	var err error
@@ -23733,20 +16515,6 @@ func NewGetWorkspacesRequest(server string, params *GetWorkspacesParams) (*http.
 	}
 
 	return req, nil
-}
-
-func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
-	for _, r := range c.RequestEditors {
-		if err := r(ctx, req); err != nil {
-			return err
-		}
-	}
-	for _, r := range additionalEditors {
-		if err := r(ctx, req); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 type

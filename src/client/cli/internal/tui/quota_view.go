@@ -220,6 +220,15 @@ func (m *QuotaModel) details(r daemon.QuotaObservation, width int) []string {
 		subtitle += " · " + *r.Plan
 	}
 	lines := paneTitle(quotaName(r), subtitle, width)
+	facts := m.detailsFacts(r, width)
+	if standing := standingOf(r, m.at); standing == quotaFailed || standing == quotaUnknown {
+		return append(lines, facts...)
+	}
+	lines = append(lines, m.detailsTrail(r, width)...)
+	return append(append(lines, ""), facts...)
+}
+
+func (m *QuotaModel) detailsFacts(r daemon.QuotaObservation, width int) []string {
 	seen, _ := parseStamp(r.ObservedAt)
 	var facts []string
 	if r.UsedPercent != nil {
@@ -247,29 +256,30 @@ func (m *QuotaModel) details(r daemon.QuotaObservation, width int) []string {
 	if r.Error != nil {
 		facts = append(facts, factRows("error", r.Error.Detail, width)...)
 	}
-	if standing := standingOf(r, m.at); standing == quotaFailed || standing == quotaUnknown {
-		return append(lines, facts...)
-	}
+	return facts
+}
 
+func (m *QuotaModel) detailsTrail(r daemon.QuotaObservation, width int) []string {
 	trail, asked := m.trails[quotaKey(r)]
 	switch {
 	case !asked || trail.pending:
-		lines = append(lines, chrome.DefaultStyles.Faint.Render("reading history…"))
+		return []string{chrome.DefaultStyles.Faint.Render("reading history…")}
 	case trail.failed:
-		lines = append(lines, chrome.DefaultStyles.Faint.Render("history unavailable"))
+		return []string{chrome.DefaultStyles.Faint.Render("history unavailable")}
 	case len(trail.points) < 2:
-		lines = append(lines, chrome.DefaultStyles.Faint.Render("not enough readings yet"))
+		return []string{chrome.DefaultStyles.Faint.Render("not enough readings yet")}
 	default:
 		from := quotaTrailFrom(trail.points, m.trailSince(r))
 		reach := quotaReach(m.at.Sub(from))
+		var lines []string
 		if pace := quotaPace(trail.points, r, m.at); pace != "" {
 			lines = append(lines, factRows("pace", pace, width)...)
 		}
 		lines = append(lines, chrome.DefaultStyles.Muted.Render("last "+reach))
 		lines = append(lines, quotaSpark(trail.points, from, m.at, width)...)
 		lines = append(lines, quotaAxis(reach+" ago", "now", width))
+		return lines
 	}
-	return append(append(lines, ""), facts...)
 }
 
 // quotaTrailSpan is how far back a limit's trail reaches: its window, but

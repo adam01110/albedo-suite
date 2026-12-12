@@ -11,6 +11,7 @@ import albedo/session/registry
 import albedo/session/session_configuration
 import albedo/session/session_workspace
 import albedo/storage/core_store
+import albedo/transfer/moves
 import albedo/usage/session_cost
 import albedo_model as types
 import albedo_sdk/oauth_flows
@@ -19,6 +20,7 @@ import albedo_sdk/store
 import albedo_sqlite
 import gleam/bit_array
 import gleam/bytes_tree
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/float
@@ -41,10 +43,6 @@ import sqlight
 /// The registry host, built as the tuple the handlers read the ledger from.
 @external(erlang, "session_totals_ffi", "runtime")
 fn fake_runtime(ledger: store.Store) -> runtime.Runtime
-
-/// A request body the non-watch path never opens.
-@external(erlang, "session_totals_ffi", "connection")
-fn fake_connection() -> mist.Connection
 
 const ids = ["a", "b", "c", "d"]
 
@@ -204,6 +202,7 @@ fn catalog_json(catalog: List(#(#(String, String), Cost))) -> String {
 /// The tables a session's configuration, workspace and selection reads need;
 /// the daemon's own startup makes them through its extension install.
 fn prepare(ledger: store.Store) -> Nil {
+  let assert Ok(_) = moves.initialise(ledger)
   let assert Ok(_) =
     store.query(ledger, fn(db) { session_configuration.initialise_in(db) })
   let assert Ok(_) =
@@ -253,6 +252,10 @@ fn fake_registry(host: runtime.Runtime) -> Subject(registry.Message) {
         }
         registry.Existing(_, reply) -> {
           let _ = process.send(reply, Ok(None))
+          actor.continue(host)
+        }
+        registry.ExistingMany(_, reply) -> {
+          let _ = process.send(reply, Ok(dict.new()))
           actor.continue(host)
         }
         _ -> actor.continue(host)
@@ -329,8 +332,7 @@ fn listing(
     |> request.set_path("/sessions")
     |> request.set_query(parameters)
     |> request.set_body(<<>>)
-  let live = request.new() |> request.set_body(fake_connection())
-  let response = http_session_collection.read(cfg, reg, req, live)
+  let response = http_session_collection.read(cfg, reg, req)
   let text = body_text(response.body)
   case json.parse(text, listing_decoder()) {
     Ok(listing) -> listing
@@ -609,7 +611,7 @@ pub fn main() -> Nil {
         == list.filter(expected_ids, fn(id) { list.contains(c.archived, id) })
       expect_total("archived=true", archived_only.total, wanted)
 
-      store.close(ledger)
+      assert store.close(ledger) == Ok(Nil)
       proptest.remove_tree(home)
     },
   )
@@ -793,7 +795,8 @@ pub fn catalog_revision_observation() -> Nil {
   proptest.putenv("ALBEDO_HOME", home)
   let path = home <> "/models.json"
   let same_size =
-    string.code_unit_size(probe_catalog_a) == string.code_unit_size(probe_catalog_b)
+    string.code_unit_size(probe_catalog_a)
+    == string.code_unit_size(probe_catalog_b)
   proptest.write_file(path, <<probe_catalog_a:utf8>>, 1_700_000_000)
   let assert Ok(ledger) =
     store.start(home <> "/ledger.db", fn(_) { Ok(Nil) }, core_store.tables())
@@ -821,6 +824,6 @@ pub fn catalog_revision_observation() -> Nil {
     <> " cached_after_a_second="
     <> show(moved),
   )
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   proptest.remove_tree(home)
 }

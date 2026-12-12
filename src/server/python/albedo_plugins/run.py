@@ -22,30 +22,29 @@ import asyncio
 import base64
 import contextlib
 import contextvars
+import functools
 import json
 import os
 import re
 import secrets
 import shlex
-import shutil
 import sys
-import tempfile
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn, NotRequired, TypedDict, TypeIs, override
+lazy import shutil
+lazy import tempfile
 
 import albedo_capture
-import albedo_direnv
 import albedo_hook as hook
 import albedo_notices
 import albedo_proc
 import albedo_resources
 import albedo_rtk
 import albedo_shell
-import albedo_shims
 import albedo_trace
 from albedo_api import (
     OUTPUT_PREVIEW,
@@ -58,12 +57,15 @@ from albedo_api import (
     check_timeout,
 )
 from albedo_output import JobOutput, plain, read_window
+from albedo_plugins import run_shell, run_shims
 
 
 @dataclass
 class _State:
     announcer: asyncio.Task[None] | None = None
     current_cell: Callable[[], str | None] | None = None
+    environment_hooks: list[Callable[[], None]] = field(default_factory=list)
+    shims: list[run_shims.Shim] = field(default_factory=list)
 
 
 _STATE = _State()
@@ -88,10 +90,14 @@ COMPLETION_GRACE = 0.1  # seconds to keep reading after the command exits
 SHUTDOWN_TERM = 0.25  # shared by every live group at shutdown
 SHUTDOWN_KILL = 1.0
 NICENESS = 10
-# macOS runs utility-QoS work below the interface, so a busy swarm yields.
-TASKPOLICY = shutil.which("taskpolicy") if sys.platform == "darwin" else None
 NOTICE_RETRY = 2.0  # seconds before announcing again to a host not ready yet
 NOTICE_COMMAND_CAP = 200  # command characters a wake notice carries
+
+
+@functools.cache
+def _taskpolicy() -> str | None:
+    # macOS runs utility-QoS work below the interface, so a busy swarm yields.
+    return shutil.which("taskpolicy") if sys.platform == "darwin" else None
 
 
 class Outlet:
@@ -157,8 +163,7 @@ class Feed:
 
     def connect(self, pipe: asyncio.WriteTransport) -> None:
         self.pipe = pipe
-        pipe.write(bytes(self.pending))
-        self.pending.clear()
+        pipe.write(self.pending.take_bytes())
         if self.ended:
             pipe.close()
 
@@ -252,8 +257,8 @@ async def spawn(
     """Start argv at a lower priority than the person at the machine, with
     stdin fed from text, bytes, a file, or another job, and stdout and stderr
     joined."""
-    if TASKPOLICY is not None:
-        argv = [TASKPOLICY, "-c", "utility", *argv]
+    if (policy := _taskpolicy()) is not None:
+        argv = [policy, "-c", "utility", *argv]
     with contextlib.ExitStack() as stack:
         file = (
             stack.enter_context(await asyncio.to_thread(Path(stdin).open, "rb"))
@@ -620,6 +625,43 @@ class Job(JobOutput):
         self.claim()
         return process
 
+    async def _finalize_run(self, timeout: float) -> None:  # noqa: ASYNC109
+        self.outlet.close()
+        if self.feed is not None and self.feed.pipe is None:
+            self.feed.lost()  # never started, so never read
+        ending = await self._stop(exited=self.exit_code is not None)
+        if self.exit_code is None and self.process is not None:
+            self.exit_code = await self._status(self.process)
+        if self.process is not None and ending.gone:
+            self.process.transport.close()
+        self.duration = loop.time() - self.started
+        if self.timed_out:
+            self.capture.write(
+                f"\n[deadline exceeded after {timeout:g}s; {ending.report()}]\n"
+            )
+        elif not ending.gone:
+            self.capture.write(f"\n[cleanup failed: {ending.report()}]\n")
+        if self._done is not None:
+            self._done(ok=self.exit_code == 0 and not self.timed_out)
+        if self._hooked is not None:
+            self.capture.write(
+                await hook.job_ended(
+                    self._hooked, self.exit_code, timed_out=self.timed_out
+                )
+            )
+        send(
+            {
+                "type": "job",
+                "id": self.id,
+                "exit_code": self.exit_code,
+                "timed_out": self.timed_out,
+                "cleanup": ending.as_json(),
+            }
+        )
+        self.capture.finish()
+        release(self)
+        self._owe_unread()
+
     async def _run(self, timeout: float) -> Job:  # noqa: ASYNC109
         try:
             process = self.process = await self._spawn()
@@ -632,41 +674,7 @@ class Job(JobOutput):
         except Exception as error:  # noqa: BLE001  # record spawn/runtime failure in capture
             self.capture.write(f"{type(error).__name__}: {error}\n")
         finally:
-            self.outlet.close()
-            if self.feed is not None and self.feed.pipe is None:
-                self.feed.lost()  # never started, so never read
-            ending = await self._stop(exited=self.exit_code is not None)
-            if self.exit_code is None and self.process is not None:
-                self.exit_code = await self._status(self.process)
-            if self.process is not None and ending.gone:
-                self.process.transport.close()
-            self.duration = loop.time() - self.started
-            if self.timed_out:
-                self.capture.write(
-                    f"\n[deadline exceeded after {timeout:g}s; {ending.report()}]\n"
-                )
-            elif not ending.gone:
-                self.capture.write(f"\n[cleanup failed: {ending.report()}]\n")
-            if self._done is not None:
-                self._done(ok=self.exit_code == 0 and not self.timed_out)
-            if self._hooked is not None:
-                self.capture.write(
-                    await hook.job_ended(
-                        self._hooked, self.exit_code, timed_out=self.timed_out
-                    )
-                )
-            send(
-                {
-                    "type": "job",
-                    "id": self.id,
-                    "exit_code": self.exit_code,
-                    "timed_out": self.timed_out,
-                    "cleanup": ending.as_json(),
-                }
-            )
-            self.capture.finish()
-            release(self)
-            self._owe_unread()
+            await self._finalize_run(timeout)
         return self
 
     async def _drain(self, process: Command) -> int:
@@ -735,6 +743,23 @@ class Job(JobOutput):
             raise JobFailed(self, output)
         return Text(output)
 
+    @staticmethod
+    def _matches_wait_pattern(line: str, pattern: str | re.Pattern[str]) -> bool:
+        if isinstance(pattern, re.Pattern):
+            return pattern.search(line) is not None
+        return str(pattern) in line
+
+    @classmethod
+    def _find_matching_line(
+        cls, lines: list[str], carry: str, pattern: str | re.Pattern[str]
+    ) -> Text | None:
+        # The line still being written counts too: a prompt has no newline.
+        for line in (*lines, carry):
+            shown = plain(line)
+            if cls._matches_wait_pattern(shown, pattern):
+                return Text(shown)
+        return None
+
     async def wait_for(
         self,
         pattern: str | re.Pattern[str],
@@ -745,12 +770,6 @@ class Job(JobOutput):
         TimeoutError after `timeout` seconds, and JobFailed when the job ends
         without it. Neither stops the job."""
         check_timeout(timeout)
-
-        def matches(line: str) -> bool:
-            if isinstance(pattern, re.Pattern):
-                return pattern.search(line) is not None
-            return str(pattern) in line
-
         deadline = loop.time() + timeout
         scanned, carry = 0, ""
         while True:
@@ -765,11 +784,9 @@ class Job(JobOutput):
                 scanned, carry = self.capture.seen - len(self.capture.tail()), ""
                 continue
             *lines, carry = (carry + chunk).split("\n")
-            # The line still being written counts too: a prompt has no newline.
-            for line in (*lines, carry):
-                shown = plain(line)
-                if matches(shown):
-                    return Text(shown)
+            matched = self._find_matching_line(lines, carry, pattern)
+            if matched is not None:
+                return matched
             if scanned < self.capture.seen and scanned > previous:
                 continue
             if finished:
@@ -1200,6 +1217,48 @@ def owe(job: Job) -> None:
         _STATE.announcer = loop.create_task(_announce())
 
 
+def _prune_reported_owed() -> None:
+    reported = [
+        job
+        for job in owed.values()
+        if not job._unreported  # noqa: SLF001  # internal Job notice state
+    ]
+    for job in reported:
+        del owed[job.id]
+
+
+async def _deliver_notice_batch(
+    batch: list[Job], key: str
+) -> tuple[Host | None, str | None]:
+    while True:
+        notify = host
+        if notify is None:
+            return None, None
+        try:
+            await notify(
+                "jobs.completed",
+                {
+                    "key": key,
+                    **notice(
+                        [
+                            job._facts()  # noqa: SLF001  # internal Job notice
+                            for job in batch
+                        ]
+                    ),
+                },
+            )
+        except Exception as error:  # noqa: BLE001  # notice delivery boundary
+            # The daemon may have stored it before the call broke off; the
+            # same key stores it once.
+            if getattr(error, "code", "") in ("not_found", "unknown"):
+                await asyncio.sleep(NOTICE_RETRY)
+                continue
+            for job in batch:
+                job.capture.write(f"\n[completion notice not delivered: {error}]\n")
+            return notify, None
+        return notify, key
+
+
 async def _announce() -> None:
     """Post a notice for every owed result to the session's inbox.
 
@@ -1210,44 +1269,13 @@ async def _announce() -> None:
     wake before any turn can start.
     """
     while True:
-        for job in [
-            job
-            for job in owed.values()
-            if not job._unreported  # noqa: SLF001  # internal Job notice state
-        ]:
-            del owed[job.id]
+        _prune_reported_owed()
         if not owed or host is None:
             return
         batch = list(owed.values())
-        posted: str | None = albedo_notices.key()
-        while True:
-            notify = host
-            if notify is None:
-                return
-            try:
-                await notify(
-                    "jobs.completed",
-                    {
-                        "key": posted,
-                        **notice(
-                            [
-                                job._facts()  # noqa: SLF001  # internal Job notice
-                                for job in batch
-                            ]
-                        ),
-                    },
-                )
-                break
-            except Exception as error:  # noqa: BLE001  # notice delivery boundary
-                # The daemon may have stored it before the call broke off; the
-                # same key stores it once.
-                if getattr(error, "code", "") in ("not_found", "unknown"):
-                    await asyncio.sleep(NOTICE_RETRY)
-                    continue
-                for job in batch:
-                    job.capture.write(f"\n[completion notice not delivered: {error}]\n")
-                posted = None
-                break
+        notify, posted = await _deliver_notice_batch(batch, albedo_notices.key())
+        if notify is None:
+            return
         for job in batch:
             owed.pop(job.id, None)
         notices.watch(
@@ -1311,6 +1339,16 @@ def notice(facts: list[dict[str, object]]) -> dict[str, object]:
     return {"display": display, "text": text, "jobs": facts}
 
 
+def on_prepare_environment(refresh: Callable[[], None]) -> None:
+    """Register during plugin setup, before run() merges env or looks up PATH."""
+    _STATE.environment_hooks.append(refresh)
+
+
+def register_shim(shim: run_shims.Shim) -> None:
+    """Register a wrapper during plugin setup. Jobs resolve it after merging env."""
+    _STATE.shims.append(shim)
+
+
 def run(
     program: object,
     *args: object,
@@ -1343,11 +1381,6 @@ def run(
     cell, and the wake names the job when it lands. Awaiting the job, reading
     its result, or stopping it first means no wake.
 
-    `nix` never copies a jj workspace into the store (a flake there is read
-    from its commit), and `nix develop -c program ...` reuses a cached dev
-    shell. `cargo` runs through mbx when it is installed, so every checkout
-    shares compiled work; env={"ALBEDO_NO_MBX": "1"} runs plain cargo.
-
     Pass service=True for a program that is meant to keep running (a dev
     server, a file watcher): you are not waiting for it to finish, so it
     does not keep your prompt cache warm while you are idle.
@@ -1358,22 +1391,24 @@ def run(
             "stdin is text, bytes, a path, or a job on this kernel, "
             f"not {type(stdin).__name__}"
         )
-    argv = albedo_shell.words((program, *args))
+    argv = run_shell.words((program, *args))
     script = albedo_shell.shell_script(argv)
     if script is not None:
-        raise albedo_shell.refusal(f"`{Path(argv[0]).name} -c`", script=script)
-    albedo_direnv.refresh()
-    environment = albedo_shims.prepend(
+        raise run_shell.refusal(f"`{Path(argv[0]).name} -c`", script=script)
+    for refresh in _STATE.environment_hooks:
+        refresh()
+    environment = run_shims.prepend(
         None
         if env is None
-        else {**os.environ, **{str(k): str(v) for k, v in env.items()}}
+        else {**os.environ, **{str(k): str(v) for k, v in env.items()}},
+        _STATE.shims,
     )
     directory = None if cwd is None else os.fsdecode(cwd)
     if os.sep not in argv[0]:
         found = shutil.which(argv[0], path=(environment or os.environ).get("PATH"))
         if found is None:
             if any(char.isspace() for char in argv[0]):
-                raise albedo_shell.refusal(
+                raise run_shell.refusal(
                     "a whole command line as the program", script=argv[0]
                 )
             raise FileNotFoundError(f"{argv[0]}: no such program on PATH")
@@ -1382,13 +1417,35 @@ def run(
     command = hooked.arguments.get("command")
     if isinstance(command, str) and command != line:
         argv = shlex.split(command)
+    return _start_routed(
+        argv,
+        timeout,
+        cwd=directory,
+        env=environment,
+        stdin=stdin,
+        service=service,
+        hooked=hooked,
+    )
+
+
+def _start_routed(
+    argv: list[str],
+    timeout: float,
+    *,
+    cwd: str | None,
+    env: dict[str, str] | None,
+    stdin: Data | Job | None,
+    service: bool,
+    hooked: hook.Call,
+) -> Job:
+    """run()'s job, with supported commands routed through RTK."""
     try:
-        executed = albedo_rtk.route(argv, environment, stdin=stdin is not None)
+        executed = albedo_rtk.route(argv, env, stdin=stdin is not None)
         return start(
             executed,
             timeout,
-            cwd=directory,
-            env=environment,
+            cwd=cwd,
+            env=env,
             stdin=stdin,
             service=service,
             requested_argv=argv,
@@ -1487,6 +1544,9 @@ def setup(api: PythonApi) -> dict[str, object]:
         api.send,
     )
     host, watch_output, forget_output = api.host, api.watch_output, api.forget_output
+    albedo_shell.on_spawn_refused(
+        run_shell.refusal, sleep_hint="run() for programs or "
+    )
     _STATE.current_cell = api.cell
 
     async def stop_local_job(job_id: str) -> dict[str, object] | None:

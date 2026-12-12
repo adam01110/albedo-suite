@@ -41,7 +41,7 @@ func TestProviderAvailabilitySettingsRetainEnabledState(t *testing.T) {
 				"extensions":         map[string]any{"defaults": map[string]bool{}},
 				"extension_settings": map[string]any{"sections": []any{}},
 				"capabilities":       map[string]any{"preferences": map[string]bool{}},
-				"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}, "cache_ttl_priors": []any{}},
+				"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}},
 				"ui":                 map[string]any{"thinking": false, "tools": false, "dismissed_notices": []string{}, "web_allow": []string{}},
 			})
 		})

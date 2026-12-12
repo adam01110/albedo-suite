@@ -25,6 +25,11 @@ const (
 	cardOutputRows = 5
 )
 
+func renderPanelRow(text string, inner int) string {
+	text = ansi.Truncate(text, inner, "…")
+	return chrome.DiffPanel() + " " + chrome.KeepBackground(text) + strings.Repeat(" ", max(0, inner-ansi.StringWidth(text))) + " " + chrome.AnsiReset
+}
+
 func (r TranscriptRenderer) shellCard(entry HistoryEntry, width int) []string {
 	command := entry.ShellCommand
 	if command == nil {
@@ -33,32 +38,54 @@ func (r TranscriptRenderer) shellCard(entry HistoryEntry, width int) []string {
 	key := entryKey(entry)
 	open := r.Open[key]
 	inner := max(1, width-2)
-	panel := func(text string) string {
-		text = ansi.Truncate(text, inner, "…")
-		return chrome.DiffPanel() + " " + chrome.KeepBackground(text) + strings.Repeat(" ", max(0, inner-ansi.StringWidth(text))) + " " + chrome.AnsiReset
-	}
+	panel := func(text string) string { return renderPanelRow(text, inner) }
+
 	head := chrome.DefaultStyles.Busy.Render("! " + oneLine(command.Command))
+	rows := []string{markChrome + panel(fit(head, shellCardStatus(command), inner))}
+	if command.Status == "running" {
+		rows = append(rows, markChrome+rowAction{"cancel", command.ID}.mark()+panel(chrome.DefaultStyles.Faint.Render("running · click to cancel · ctrl+shift+x cancels latest")))
+	}
+	body := shellCardBodyRows(entry, command, open, inner, panel)
+	rows = appendShellCardBody(rows, body, entry, command, key, open, panel)
+	if command.Truncated {
+		rows = append(rows, panel(chrome.DefaultStyles.Error.Render("capture capped at 16 MiB; later output is unavailable")))
+	}
+	if message := daemon.ShellCommandErrorText(*command); message != "" {
+		rows = append(rows, panel(chrome.DefaultStyles.Error.Render(oneLine(message))))
+	}
+	if open && entry.ShellOutputLoaded {
+		rows = append(rows, markChrome+rowAction{verbMore, key}.mark()+panel(chrome.DefaultStyles.Faint.Render(toggleOpen+"show less")))
+	}
+	return rows
+}
+
+func shellCardStatus(command *daemon.ShellCommand) string {
 	state := command.Status
 	if command.ExitCode != nil {
 		state += fmt.Sprintf(" · exit %d", *command.ExitCode)
 	}
-	delivery := ""
-	if command.Status != "running" {
-		switch command.Delivery {
-		case "pending":
-			delivery = "queued for agent"
-		case "delivered":
-			delivery = "sent to agent"
-		}
-	}
 	status := chrome.DefaultStyles.Faint.Render(" " + state)
-	if delivery != "" {
+	if delivery := shellCardDelivery(command); delivery != "" {
 		status += chrome.DefaultStyles.Faint.Render(" · " + delivery)
 	}
-	rows := []string{markChrome + panel(fit(head, status, inner))}
+	return status
+}
+
+func shellCardDelivery(command *daemon.ShellCommand) string {
 	if command.Status == "running" {
-		rows = append(rows, markChrome+rowAction{"cancel", command.ID}.mark()+panel(chrome.DefaultStyles.Faint.Render("running · click to cancel · ctrl+shift+x cancels latest")))
+		return ""
 	}
+	switch command.Delivery {
+	case "pending":
+		return "queued for agent"
+	case "delivered":
+		return "sent to agent"
+	default:
+		return ""
+	}
+}
+
+func shellCardBodyRows(entry HistoryEntry, command *daemon.ShellCommand, open bool, inner int, panel func(string) string) []string {
 	output := command.Output
 	if open && entry.ShellOutputLoaded {
 		output = entry.ShellExpandedOutput
@@ -75,28 +102,57 @@ func (r TranscriptRenderer) shellCard(entry HistoryEntry, width int) []string {
 	for _, line := range wrapped(lines, inner) {
 		body = append(body, panel(chrome.DefaultStyles.Faint.Render(line)))
 	}
+	return body
+}
+
+func appendShellCardBody(rows, body []string, entry HistoryEntry, command *daemon.ShellCommand, key string, open bool, panel func(string) string) []string {
 	if open && entry.ShellOutputLoaded {
-		rows = append(rows, body...)
-	} else {
-		shown := min(cardOutputRows, len(body))
-		rows = append(rows, body[:shown]...)
-		if open && !entry.ShellOutputLoaded && command.OutputBytes > int64(len(command.Output)) {
-			rows = append(rows, panel(chrome.DefaultStyles.Faint.Render("loading full retained output…")))
-		} else if len(body) > shown || command.OutputBytes > int64(len(command.Output)) || command.Truncated {
-			label := fmt.Sprintf("%s%d more lines · click to expand", toggleClosed, max(0, len(body)-shown))
-			rows = append(rows, markChrome+rowAction{verbMore, key}.mark()+panel(chrome.DefaultStyles.Faint.Render(label)))
-		}
+		return append(rows, body...)
 	}
-	if command.Truncated {
-		rows = append(rows, panel(chrome.DefaultStyles.Error.Render("capture capped at 16 MiB; later output is unavailable")))
+	shown := min(cardOutputRows, len(body))
+	rows = append(rows, body[:shown]...)
+	hasMoreRetained := command.OutputBytes > int64(len(command.Output))
+	if open && !entry.ShellOutputLoaded && hasMoreRetained {
+		return append(rows, panel(chrome.DefaultStyles.Faint.Render("loading full retained output…")))
 	}
-	if message := daemon.ShellCommandErrorText(*command); message != "" {
-		rows = append(rows, panel(chrome.DefaultStyles.Error.Render(oneLine(message))))
-	}
-	if open && entry.ShellOutputLoaded {
-		rows = append(rows, markChrome+rowAction{verbMore, key}.mark()+panel(chrome.DefaultStyles.Faint.Render(toggleOpen+"show less")))
+	if len(body) > shown || hasMoreRetained || command.Truncated {
+		label := fmt.Sprintf("%s%d more lines · click to expand", toggleClosed, max(0, len(body)-shown))
+		rows = append(rows, markChrome+rowAction{verbMore, key}.mark()+panel(chrome.DefaultStyles.Faint.Render(label)))
 	}
 	return rows
+}
+
+type cardSectionBuilder struct {
+	key    string
+	open   bool
+	folded bool
+	rows   []string
+	panel  func(string) string
+}
+
+// add adds a block of panel rows, after a blank one unless it follows the
+// name, keeping its first limit rows (its last, when newest) while the card is
+// closed.
+func (b *cardSectionBuilder) add(body []string, limit int, newest bool, noun string) {
+	if len(body) == 0 {
+		return
+	}
+	if len(b.rows) > 1 {
+		b.rows = append(b.rows, markChrome+b.panel(""))
+	}
+	long := len(body) > limit+foldSlack
+	b.folded = b.folded || long
+	if b.open || !long {
+		b.rows = append(b.rows, body...)
+		return
+	}
+	hidden := len(body) - limit
+	foldRow := markChrome + rowAction{verbMore, b.key}.mark() + b.panel(chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%s%d more %s · click to expand", toggleClosed, hidden, noun)))
+	if newest {
+		b.rows = append(append(b.rows, foldRow), body[hidden:]...)
+		return
+	}
+	b.rows = append(append(b.rows, body[:limit]...), foldRow)
 }
 
 func (r TranscriptRenderer) toolCard(entry HistoryEntry, flags DisplayFlags, width int) []string {
@@ -104,39 +160,24 @@ func (r TranscriptRenderer) toolCard(entry HistoryEntry, flags DisplayFlags, wid
 	open := r.Open[key]
 	failed := toolFailed(entry)
 	inner := max(1, width-2)
-	panel := func(row string) string {
-		row = ansi.Truncate(row, inner, "…")
-		return chrome.DiffPanel() + " " + chrome.KeepBackground(row) + strings.Repeat(" ", max(0, inner-ansi.StringWidth(row))) + " " + chrome.AnsiReset
-	}
-	fold := func(hidden int, noun string) string {
-		return markChrome + rowAction{verbMore, key}.mark() + panel(chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%s%d more %s · click to expand", toggleClosed, hidden, noun)))
-	}
-	folded := false
-	var rows []string
-	// section adds a block of panel rows, after a blank one unless it
-	// follows the name, keeping its first limit rows (its last, when newest)
-	// while the card is closed.
-	section := func(body []string, limit int, newest bool, noun string) {
-		if len(body) == 0 {
-			return
-		}
-		if len(rows) > 1 {
-			rows = append(rows, markChrome+panel(""))
-		}
-		long := len(body) > limit+foldSlack
-		folded = folded || long
-		if open || !long {
-			rows = append(rows, body...)
-			return
-		}
-		hidden := len(body) - limit
-		if newest {
-			rows = append(append(rows, fold(hidden, noun)), body[hidden:]...)
-			return
-		}
-		rows = append(append(rows, body[:limit]...), fold(hidden, noun))
-	}
+	panel := func(row string) string { return renderPanelRow(row, inner) }
 
+	builder := cardSectionBuilder{
+		key:   key,
+		open:  open,
+		rows:  []string{markChrome + panel(toolCardHeader(entry, failed, inner))},
+		panel: panel,
+	}
+	builder.add(r.toolCardInputRows(entry, inner, panel), cardCodeRows, false, "lines")
+	builder.add(r.cardCalls(entry.ToolTrace, flags, inner, panel), cardCallRows, true, "calls")
+	builder.add(toolCardOutputRows(entry, inner, panel), cardOutputRows, false, "lines")
+	if open && builder.folded {
+		builder.rows = append(builder.rows, markChrome+rowAction{verbMore, key}.mark()+panel(chrome.DefaultStyles.Faint.Render(toggleOpen+"show less")))
+	}
+	return builder.rows
+}
+
+func toolCardHeader(entry HistoryEntry, failed bool, inner int) string {
 	name, glyph := cardName(entry), chrome.DefaultStyles.Busy
 	if failed {
 		name, glyph = chrome.Icon.CallFailed+" "+name, chrome.DefaultStyles.Error
@@ -149,16 +190,22 @@ func (r TranscriptRenderer) toolCard(entry HistoryEntry, flags DisplayFlags, wid
 		facts = append(facts, "failed")
 	}
 	facts = append(facts, formatClock(entry.Timestamp))
-	rows = append(rows, markChrome+panel(fit(glyph.Bold(true).Render(name), chrome.DefaultStyles.Faint.Render(" "+strings.Join(facts, " · ")), inner)))
+	return fit(glyph.Bold(true).Render(name), chrome.DefaultStyles.Faint.Render(" "+strings.Join(facts, " · ")), inner)
+}
 
-	if code, lang := cardInput(entry); strings.TrimSpace(code) != "" {
-		var body []string
-		for _, line := range wrapped(HighlightLines(plainLines(strings.TrimRight(code, "\n")), lexerFor(lang), r.highlights), inner) {
-			body = append(body, panel(line))
-		}
-		section(body, cardCodeRows, false, "lines")
+func (r TranscriptRenderer) toolCardInputRows(entry HistoryEntry, inner int, panel func(string) string) []string {
+	code, lang := cardInput(entry)
+	if strings.TrimSpace(code) == "" {
+		return nil
 	}
-	section(r.cardCalls(entry.ToolTrace, flags, inner, panel), cardCallRows, true, "calls")
+	var body []string
+	for _, line := range wrapped(HighlightLines(plainLines(strings.TrimRight(code, "\n")), lexerFor(lang), r.highlights), inner) {
+		body = append(body, panel(line))
+	}
+	return body
+}
+
+func toolCardOutputRows(entry HistoryEntry, inner int, panel func(string) string) []string {
 	var body []string
 	for _, part := range cardOutput(entry) {
 		ink := chrome.DefaultStyles.Faint
@@ -169,11 +216,7 @@ func (r TranscriptRenderer) toolCard(entry HistoryEntry, flags DisplayFlags, wid
 			body = append(body, panel(ink.Render(line)))
 		}
 	}
-	section(body, cardOutputRows, false, "lines")
-	if open && folded {
-		rows = append(rows, markChrome+rowAction{verbMore, key}.mark()+panel(chrome.DefaultStyles.Faint.Render(toggleOpen+"show less")))
-	}
-	return rows
+	return body
 }
 
 // wrapped is lines wrapped to width, the rows a line wraps onto marked as
@@ -195,49 +238,58 @@ func (r TranscriptRenderer) cardCalls(trace *daemon.ToolTrace, flags DisplayFlag
 	}
 	var rows []string
 	for _, act := range trace.Activities {
-		if act.Kind == "artifact" {
-			rows = append(rows, markChrome+panel(artifactRow(act, width)))
-			continue
-		}
-		head := callGlyph(act) + " " + chrome.DefaultStyles.Busy.Render(act.Kind) + " "
-		took := ""
-		if act.MS != nil {
-			took = " " + chrome.DefaultStyles.Decor.Render(formatMillis(*act.MS))
-		}
-		target := chrome.DefaultStyles.Faint.Render(r.shortTarget(act.Target, isPath(act), width-ansi.StringWidth(head)-ansi.StringWidth(took)))
-		if act.Kind == "run" {
-			command := HighlightLines(plainLines(r.named(act.Target)), lexerFor("command.sh"), r.highlights)
-			target = ansi.Truncate(strings.Join(command, " "), max(1, width-ansi.StringWidth(head)-ansi.StringWidth(took)), "…")
-		}
-		rows = append(rows, markChrome+panel(head+target+took))
-		if act.Kind == "display" && act.Detail != "" {
-			for _, row := range r.renderDisplayRows(act.Target, act.Title, act.Description, act.Detail, width) {
-				rows = append(rows, panel(row))
-			}
-		}
+		rows = append(rows, r.cardActivityRows(act, width, panel)...)
 	}
 	for _, change := range trace.Changes {
-		counts := ""
-		if change.Kind == "diff" {
-			counts = "  " + r.diffCounts(change)
-		}
-		line := r.traceLine(chrome.DefaultStyles.Success.Render("✓")+" "+chrome.DefaultStyles.Busy.Render("edited"), change.Path, true, width-ansi.StringWidth(counts))
-		rows = append(rows, markChrome+panel(fit(line, counts, width)))
-		if !flags.Diffs {
-			continue
-		}
-		if change.Kind != "diff" {
-			rows = append(rows, markChrome+panel(chrome.DefaultStyles.Faint.Render(change.Reason)))
-			continue
-		}
-		// the edited row above already names the file
-		diff := strings.Split(r.renderDiffPath(change.Diff, change.Path, width), "\n")
-		for _, row := range diff[1:] {
-			rows = append(rows, panel(row))
-		}
+		rows = append(rows, r.cardChangeRows(change, flags.Diffs, width, panel)...)
 	}
 	if trace.Truncated {
 		rows = append(rows, markChrome+panel(chrome.DefaultStyles.Faint.Render("some activity was not captured; this list is incomplete")))
+	}
+	return rows
+}
+
+func (r TranscriptRenderer) cardActivityRows(act daemon.ToolActivity, width int, panel func(string) string) []string {
+	if act.Kind == "artifact" {
+		return []string{markChrome + panel(artifactRow(act, width))}
+	}
+	head := callGlyph(act) + " " + chrome.DefaultStyles.Busy.Render(act.Kind) + " "
+	took := ""
+	if act.MS != nil {
+		took = " " + chrome.DefaultStyles.Decor.Render(formatMillis(*act.MS))
+	}
+	availWidth := width - ansi.StringWidth(head) - ansi.StringWidth(took)
+	target := chrome.DefaultStyles.Faint.Render(r.shortTarget(act.Target, isPath(act), availWidth))
+	if act.Kind == "run" {
+		command := HighlightLines(plainLines(r.named(act.Target)), lexerFor("command.sh"), r.highlights)
+		target = ansi.Truncate(strings.Join(command, " "), max(1, availWidth), "…")
+	}
+	rows := []string{markChrome + panel(head+target+took)}
+	if act.Kind == "display" && act.Detail != "" {
+		for _, row := range r.renderDisplayRows(act.Target, act.Title, act.Description, act.Detail, width) {
+			rows = append(rows, panel(row))
+		}
+	}
+	return rows
+}
+
+func (r TranscriptRenderer) cardChangeRows(change daemon.FileChange, showDiffs bool, width int, panel func(string) string) []string {
+	counts := ""
+	if change.Kind == "diff" {
+		counts = "  " + r.diffCounts(change)
+	}
+	line := r.traceLine(chrome.DefaultStyles.Success.Render("✓")+" "+chrome.DefaultStyles.Busy.Render("edited"), change.Path, true, width-ansi.StringWidth(counts))
+	rows := []string{markChrome + panel(fit(line, counts, width))}
+	if !showDiffs {
+		return rows
+	}
+	if change.Kind != "diff" {
+		return append(rows, markChrome+panel(chrome.DefaultStyles.Faint.Render(change.Reason)))
+	}
+	// the edited row above already names the file
+	diff := strings.Split(r.renderDiffPath(change.Diff, change.Path, width), "\n")
+	for _, row := range diff[1:] {
+		rows = append(rows, panel(row))
 	}
 	return rows
 }

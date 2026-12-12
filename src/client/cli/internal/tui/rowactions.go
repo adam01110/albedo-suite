@@ -75,19 +75,25 @@ func (m *ChatModel) actAtCol(row, col int) tea.Cmd {
 	case "cancel":
 		return m.cancelShellCommand(act.key)
 	case verbMore:
-		if !m.toggleFold(act.key, row) {
-			m.toggleLookup(act.key, row)
-		} else {
-			for _, entry := range m.History.Entries() {
-				if entry.Kind == EntryShell && entryKey(entry) == act.key {
-					if m.Renderer.Open[act.key] {
-						return m.expandShellEntry(entry)
-					}
-					m.collapseShellEntry(entry)
-					break
-				}
-			}
+		return m.toggleMoreAction(act.key, row)
+	}
+	return nil
+}
+
+func (m *ChatModel) toggleMoreAction(key string, row int) tea.Cmd {
+	if !m.toggleFold(key, row) {
+		m.toggleLookup(key, row)
+		return nil
+	}
+	for _, entry := range m.History.Entries() {
+		if entry.Kind != EntryShell || entryKey(entry) != key {
+			continue
 		}
+		if m.Renderer.Open[key] {
+			return m.expandShellEntry(entry)
+		}
+		m.collapseShellEntry(entry)
+		break
 	}
 	return nil
 }

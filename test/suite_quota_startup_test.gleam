@@ -24,7 +24,7 @@ fn startup_and_crash() -> Nil {
   // Discovery must shorten the ten-minute timer to poll immediately.
   let assert Ok(Nil) = process.receive(polls, 1500)
   fixtures.stop(started.pid)
-  store.close(db)
+  assert store.close(db) == Ok(Nil)
 
   let db = fixtures.database()
   let calls = process.new_subject()

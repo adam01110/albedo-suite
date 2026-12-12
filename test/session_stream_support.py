@@ -1,36 +1,29 @@
-"""One session event subscription, read in the background so a test can wait
-(from upstream's former e2e/session_status_test.py)."""
+"""One session follow on the daemon's ``GET /events`` socket, read in the
+background so a test can wait (from upstream's former
+e2e/session_status_test.py, moved onto protocol 5's WebSocket stream)."""
 
-import http.client
-import json
 import queue
 import threading
 import time
 from collections.abc import Callable
 from typing import Any
 
+from _ws_support import EventSocket
 from harness import Albedo
 
 # Long enough for the daemon's sidebar pace plus a loaded test host.
 PUSH_SECONDS = 25
+KEY = "session"
 
 
 class Stream:
-    """One session subscription, read in the background so a test can wait."""
+    """One session follow, read in the background so a test can wait."""
 
     def __init__(self, app: Albedo, session: str) -> None:
-        self.connection = http.client.HTTPConnection(
-            "127.0.0.1", app.connection["port"]
-        )
-        self.connection.request(
-            "GET",
-            f"/sessions/{session}/events?tail=0",
-            headers={
-                "Authorization": "Bearer " + app.connection["token"],
-                "Accept": "text/event-stream",
-            },
-        )
-        self.response = self.connection.getresponse()
+        self.socket = EventSocket(app)
+        self.socket.follow_session(KEY, session, tail=0)
+        # Keepalives arrive every 15 seconds; the reader blocks between them.
+        self.socket.socket.settimeout(None)
         self.batches: queue.Queue[dict[str, Any]] = queue.Queue()
         self._pending_events: Any = iter(())
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -38,12 +31,10 @@ class Stream:
 
     def _read(self) -> None:
         try:
-            for line in self.response:
-                if line.startswith(b"data: "):
-                    self.batches.put(json.loads(line[6:]))
+            while (batch := self.socket.next_batch(KEY)) is not None:
+                self.batches.put(batch)
         except OSError, ValueError, AttributeError:
-            # The stream was closed under the reader at cleanup; http.client
-            # reports that as a missing buffer rather than a socket error.
+            # The socket was closed under the reader at cleanup.
             return
 
     def batch(self, seconds: float = PUSH_SECONDS) -> dict[str, Any]:
@@ -67,4 +58,4 @@ class Stream:
         raise AssertionError(f"no pushed event within {seconds}s")
 
     def close(self) -> None:
-        self.connection.close()
+        self.socket.close()

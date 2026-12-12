@@ -21,7 +21,7 @@ import (
 )
 
 // usageServer is a daemon that serves the usage capability the screen needs.
-const usageServer = `{"instance_id":"instance-a","protocol":4,"state":"ready","capabilities":{"durable_inputs":1,"session_replay":2,"collection_invalidation":1,"tool_progress":1,"context":1,"catalog":1,"workspace_browsing":1,"host_probes":1,"provider_auth":1,"history_rewind":1,"storage_report":1,"usage_summary":1},"build":null,"digest":null,"extensions":[],"quota":null,"notices":[]}`
+const usageServer = `{"instance_id":"instance-a","protocol":5,"state":"ready","capabilities":{"durable_inputs":1,"session_replay":2,"collection_invalidation":1,"tool_progress":1,"context":1,"catalog":1,"workspace_browsing":1,"host_probes":1,"provider_auth":1,"history_rewind":1,"storage_report":1,"usage_summary":1},"build":null,"digest":null,"extensions":[],"notices":[]}`
 
 // usageAnswer is a summary of one day at UTC-6, one line with no account and
 // two scopes, cut in both lists.

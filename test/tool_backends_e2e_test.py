@@ -53,7 +53,7 @@ class ToolBackendsTests(unittest.TestCase):
         results = [
             json.loads(part["value"])
             for item in history["items"]
-            if item["kind"] == "tool_result"
+            if item["kind"] == "tool"
             for part in item["content"]
             if part["kind"] == "json" and part["field"] == "result"
         ]

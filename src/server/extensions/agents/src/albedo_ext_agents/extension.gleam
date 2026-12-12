@@ -51,28 +51,35 @@ pub fn extension() -> extension.Extension {
     ["mail"],
     [
       extension.ServicePlugin(http_service.routes(65_536, service.routes)),
-      extension.ToolPlugin(instructions, [], ["agents", "prompts"], [], [
-        #("prompts", fn(context: host.Context, method, args) {
-          load_prompt_files(context, method, args)
-        }),
-        #("agents", fn(context: host.Context, method, args) {
-          handle(
-            context.storage,
-            context.inbox,
-            context.worktrees,
-            context.session,
-            context.progress,
-            context.ask_moved,
-            context.correspondents,
-            context.control,
-            context.kernel_resources,
-            method,
-            args,
-          )
-        }),
-      ]),
+      extension.ToolPlugin(
+        extension.ToolContribution(
+          ..extension.empty_tool_contribution,
+          instructions:,
+          python_modules: ["agents", "prompts"],
+          routes: [
+            #("prompts", fn(context: host.Context, method, args) {
+              load_prompt_files(context, method, args)
+            }),
+            #("agents", fn(context: host.Context, method, args) {
+              handle(
+                context.storage,
+                context.inbox,
+                context.worktrees,
+                context.session,
+                context.progress,
+                context.ask_moved,
+                context.correspondents,
+                context.control,
+                context.kernel_resources,
+                method,
+                args,
+              )
+            }),
+          ],
+        ),
+      ),
       // The hook is cheap for roots with no requests and keeps prompt context stable.
-      extension.OwnedManagedPlugin(prepare),
+      extension.ManagedPlugin(prepare),
       // The client lists it under background jobs (albedo-suite).
       extension.GlancePlugin(sidebar.sidebar, sidebar.resource_url),
     ],
@@ -89,7 +96,7 @@ type AskMoved =
 
 fn prepare(
   preparation: extension.Preparation,
-) -> Result(Option(extension.Owned), String) {
+) -> Result(extension.Managed, String) {
   let extension.Preparation(
     storage: db,
     letters:,
@@ -107,8 +114,7 @@ fn prepare(
         _ -> ""
       }
   }
-  // It holds no resources, so its lifecycle is the empty contribution's.
-  let managed =
+  Ok(
     extension.Managed(
       ..extension.empty(),
       context: context,
@@ -116,8 +122,8 @@ fn prepare(
       // with: a captured handle would be copied with every composition.
       hook: Some(fn(context, event) { answered(letters, context, event) }),
       inner_hook_calls: Some(["mail.submit"]),
-    )
-  Ok(Some(extension.owned(managed, managed.adopt, managed.close)))
+    ),
+  )
 }
 
 fn worktree_note(
@@ -392,26 +398,20 @@ fn handle(
   method: String,
   args: dynamic.Dynamic,
 ) -> Result(json.Json, #(String, String)) {
-  rpc.serve(
+  dispatch(
+    db,
+    inbox,
+    worktrees,
+    session,
+    progress,
+    ask_moved,
+    correspondents,
+    control,
+    kernels,
     method,
     args,
-    fn(method, args) {
-      dispatch(
-        db,
-        inbox,
-        worktrees,
-        session,
-        progress,
-        ask_moved,
-        correspondents,
-        control,
-        kernels,
-        method,
-        args,
-      )
-    },
-    fn(message) { #("invalid", message) },
   )
+  |> result.map_error(fn(message) { #("invalid", message) })
 }
 
 fn cyber_arg(args: dynamic.Dynamic) -> Result(Option(String), String) {
@@ -662,176 +662,12 @@ fn dispatch(
   args: dynamic.Dynamic,
 ) -> Result(json.Json, String) {
   case method {
-    "agents.self" -> {
-      use _ <- result.try(validate_args(args, []))
-      use me <- result.try(family.get(db, session))
-      let provider =
-        conversation.get(db, session)
-        |> result.map(fn(info) { info.provider })
-        |> result.unwrap("")
-      Ok(
-        json.object(
-          list.append(handle_fields(db, worktrees, session, me), [
-            #("provider", json.string(provider)),
-          ]),
-        ),
-      )
-    }
-    "agents.models" -> {
-      use _ <- result.try(validate_args(args, ["cyber_access"]))
-      use cyber_access <- result.try(cyber_arg(args))
-      agents.models(control, session, cyber_access)
-      |> result.map(fn(models) { json.array(models, json.string) })
-    }
-    "agents.start" -> {
-      use _ <- result.try(
-        validate_args(args, [
-          "task",
-          "name",
-          "model",
-          "prompts",
-          "assistant_name",
-          "effort",
-          "role",
-          "cwd",
-          "worktree",
-        ]),
-      )
-      use task <- result.try(service.text(args, "task"))
-      use name <- result.try(service.text(args, "name"))
-      use model <- result.try(service.text(args, "model"))
-      use effort <- result.try(requested_effort(args))
-      use prompt_value <- result.try(prompts_arg(args))
-      use assistant_name <- result.try(assistant_name_arg(args))
-      let base = base_workspace(db, args, session)
-      use _ <- result.try(
-        case string.trim(model) == "" && prompt_value == None {
-          True -> Error("provide a model or prompts")
-          False -> Ok(Nil)
-        },
-      )
-      let role =
-        decode.run(
-          args,
-          decode.optional_field("role", "", decode.string, decode.success),
-        )
-        |> result.unwrap("")
-      use started <- result.try(
-        with_worktree(db, worktrees, args, name, session, base, fn(dir) {
-          agents.start(
-            control,
-            agents.Peer(
-              session,
-              task,
-              name,
-              model,
-              dir,
-              role,
-              effort,
-              prompt_value,
-              assistant_name,
-            ),
-          )
-          |> result.map(fn(info) { #(info, info.id) })
-        }),
-      )
-      Ok(handle_json(db, worktrees, started.id, None))
-    }
-    "agents.spawn" -> {
-      use _ <- result.try(
-        validate_args(args, [
-          "task",
-          "name",
-          "model",
-          "prompts",
-          "assistant_name",
-          "effort",
-          "verifier",
-          "cyber_access",
-          "worktree",
-          "cwd",
-        ]),
-      )
-      use task <- result.try(service.text(args, "task"))
-      use name <- result.try(service.text(args, "name"))
-      use model <- result.try(service.text(args, "model"))
-      use effort <- result.try(requested_effort(args))
-      use prompt_value <- result.try(prompts_arg(args))
-      use assistant_name <- result.try(assistant_name_arg(args))
-      let base = base_workspace(db, args, session)
-      let verifier =
-        decode.run(
-          args,
-          decode.optional_field("verifier", "", decode.string, decode.success),
-        )
-        |> result.unwrap("")
-        |> string.trim
-      use _ <- result.try(
-        case
-          string.trim(task),
-          string.trim(model),
-          scalars.length(verifier) <= 4096
-        {
-          "", _, _ -> Error("task is empty; say what the child should do")
-          _, "", _ if prompt_value == None -> Error("provide a model or prompts")
-          _, _, False -> Error("verifier is at most 4096 characters")
-          _, _, True -> Ok(Nil)
-        },
-      )
-      use cyber_access <- result.try(cyber_arg(args))
-      use _ <- result.try(
-        family.valid_name(name) |> result.map_error(family.name_text),
-      )
-      use member <- result.try(
-        with_worktree(db, worktrees, args, name, session, base, fn(dir) {
-          agents.spawn(
-            control,
-            agents.Child(
-              session,
-              name,
-              task,
-              model,
-              effort,
-              dir,
-              verifier,
-              cyber_access,
-              prompt_value,
-              assistant_name,
-            ),
-          )
-          |> result.map(fn(member) { #(member, member.session) })
-        }),
-      )
-      Ok(handle_json(db, worktrees, member.session, Some(member)))
-    }
-    "agents.get" -> {
-      use _ <- result.try(validate_args(args, ["to"]))
-      use to <- result.try(service.text(args, "to"))
-      use destination <- result.try(family.locate(
-        db,
-        session,
-        to,
-        correspondents,
-      ))
-      case destination {
-        identity.Here(address) -> {
-          use member <- result.try(family.get(db, address.session))
-          Ok(status_json(db, worktrees, control, address.session, member))
-        }
-        // Its handle names it; every call on it is refused (`elsewhere`).
-        identity.There(address, _, _) ->
-          Ok(
-            json.object([
-              #("id", json.string(address.session)),
-              #("name", json.string(address.name)),
-              #("depth", json.int(0)),
-              #("parent", json.null()),
-              #("running", json.bool(False)),
-              #("closed", json.bool(False)),
-            ]),
-          )
-      }
-    }
+    "agents.self" -> rpc_self(db, worktrees, session, args)
+    "agents.models" -> rpc_models(session, control, args)
+    "agents.start" -> rpc_start(db, worktrees, session, control, args)
+    "agents.spawn" -> rpc_spawn(db, worktrees, session, control, args)
+    "agents.get" ->
+      rpc_get(db, worktrees, session, correspondents, control, args)
     "agents.children" -> {
       use _ <- result.try(validate_args(args, []))
       use members <- result.try(family.children(db, session))
@@ -859,17 +695,7 @@ fn dispatch(
       use <- moved_here(ask_moved, child, "cancel", args)
       service.act(db, control, session, child, "cancel", args)
     }
-    "agents.cancel_all" -> {
-      use _ <- result.try(validate_args(args, ["tree"]))
-      use tree <- result.try(service.tree_flag(args))
-      use children <- result.try(family.children(db, session))
-      service.stop_all(
-        db,
-        control,
-        list.map(children, fn(member) { member.session }),
-        tree,
-      )
-    }
+    "agents.cancel_all" -> rpc_cancel_all(db, session, control, args)
     "agents.messages" -> {
       use _ <- result.try(
         validate_args(args, ["id", "seq", "through", "offset", "limit"]),
@@ -893,162 +719,396 @@ fn dispatch(
       use <- moved_here(ask_moved, target, "search_messages", args)
       service.act(db, control, session, target, "search_messages", args)
     }
-    "agents.sessions" -> {
-      use #(query, cwd, limit, offset, open_only, top_level_only) <- result.try(
-        rpc.args(
-          args,
-          ["query", "cwd", "limit", "offset", "open_only", "top_level_only"],
-          {
-            use query <- decode.field("query", decode.string)
-            use cwd <- decode.field("cwd", decode.string)
-            use limit <- decode.field("limit", decode.int)
-            use offset <- decode.field("offset", decode.int)
-            use open_only <- decode.optional_field(
-              "open_only",
-              True,
-              decode.bool,
-            )
-            use top_level_only <- decode.optional_field(
-              "top_level_only",
-              False,
-              decode.bool,
-            )
-            decode.success(#(
-              query,
-              cwd,
-              limit,
-              offset,
-              open_only,
-              top_level_only,
-            ))
-          },
-          "query and cwd must be strings; limit and offset integers; open_only and top_level_only booleans",
-        ),
-      )
-      use found <- result.try(sessions.find(
-        db,
-        session,
-        query,
-        cwd,
-        open_only,
-        top_level_only,
-        int.max(offset, 0),
-        int.clamp(limit, 1, 100),
-      ))
-      let ids = list.map(found, fn(item) { item.info.id })
-      use #(snapshots, trees) <- result.try(batch_snapshots(db, worktrees, ids))
-      use counts <- result.try(mail.open_counts(db, ids))
-      json.array(found, found_json(
-        db,
-        worktrees,
-        control,
-        snapshots,
-        trees,
-        counts,
-        _,
-      ))
-      |> Ok
-    }
-    "agents.resources" -> {
-      use _ <- result.try(validate_args(args, ["to"]))
-      let to =
-        decode.run(
-          args,
-          decode.optional_field("to", "", decode.string, decode.success),
-        )
-        |> result.unwrap("")
-        |> string.trim
-      use owners <- result.try(resolve_resource_owners(db, kernels, session, to))
-      Ok(json.array(owners, resources.to_json))
-    }
+    "agents.sessions" -> rpc_sessions(db, worktrees, session, control, args)
+    "agents.resources" -> rpc_resources(db, session, kernels, args)
     "agents.delete" ->
       Error(
         "only the user deletes agents, because deleting loses the child's work. Ask them; they can delete it from the session browser. close() keeps everything and frees its kernel.",
       )
-    "agents.set_role" -> {
-      use _ <- result.try(validate_args(args, ["role", "id"]))
-      use role <- result.try(service.text(args, "role"))
-      let target =
-        decode.run(
-          args,
-          decode.optional_field(
-            "id",
-            None,
-            decode.optional(decode.string),
-            decode.success,
-          ),
-        )
-        |> result.unwrap(None)
-        |> option.unwrap(session)
-      use _ <- result.try(
-        case target == session || family.owns(db, session, target) {
-          True -> Ok(Nil)
-          False ->
-            Error("you can only set your own, a child, or a peer you started")
-        },
-      )
-      family.set_role(db, target, role)
-      |> result.map(fn(_) { json.bool(True) })
-    }
-    "agents.set_verifier" -> {
-      use child <- result.try(service.text(args, "id"))
-      use command <- result.try(rpc.args(
-        args,
-        ["id", "command"],
-        decode.optional_field(
-          "command",
-          None,
-          decode.optional(decode.string),
-          decode.success,
+    "agents.set_role" -> rpc_set_role(db, session, args)
+    "agents.set_verifier" ->
+      rpc_set_verifier(db, inbox, session, correspondents, args)
+    "agents.progress" -> rpc_progress(progress, args)
+    _ -> Error("unknown agents call " <> method)
+  }
+}
+
+fn rpc_self(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  session: String,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(validate_args(args, []))
+  use me <- result.try(family.get(db, session))
+  let provider =
+    conversation.get(db, session)
+    |> result.map(fn(info) { info.provider })
+    |> result.unwrap("")
+  Ok(
+    json.object(
+      list.append(handle_fields(db, worktrees, session, me), [
+        #("provider", json.string(provider)),
+      ]),
+    ),
+  )
+}
+
+fn rpc_models(
+  session: String,
+  control: agents.Control,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(validate_args(args, ["cyber_access"]))
+  use cyber_access <- result.try(cyber_arg(args))
+  agents.models(control, session, cyber_access)
+  |> result.map(fn(models) { json.array(models, json.string) })
+}
+
+fn rpc_start(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  session: String,
+  control: agents.Control,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(
+    validate_args(args, [
+      "task",
+      "name",
+      "model",
+      "prompts",
+      "assistant_name",
+      "effort",
+      "role",
+      "cwd",
+      "worktree",
+    ]),
+  )
+  use task <- result.try(service.text(args, "task"))
+  use name <- result.try(service.text(args, "name"))
+  use model <- result.try(service.text(args, "model"))
+  use effort <- result.try(requested_effort(args))
+  use prompt_value <- result.try(prompts_arg(args))
+  use assistant_name <- result.try(assistant_name_arg(args))
+  let base = base_workspace(db, args, session)
+  use _ <- result.try(case string.trim(model) == "" && prompt_value == None {
+    True -> Error("provide a model or prompts")
+    False -> Ok(Nil)
+  })
+  let role =
+    decode.run(
+      args,
+      decode.optional_field("role", "", decode.string, decode.success),
+    )
+    |> result.unwrap("")
+  use started <- result.try(
+    with_worktree(db, worktrees, args, name, session, base, fn(dir) {
+      agents.start(
+        control,
+        agents.Peer(
+          session,
+          task,
+          name,
+          model,
+          dir,
+          role,
+          effort,
+          prompt_value,
+          assistant_name,
         ),
-        "command must be a string or null",
+      )
+      |> result.map(fn(info) { #(info, info.id) })
+    }),
+  )
+  Ok(handle_json(db, worktrees, started.id, None))
+}
+
+fn rpc_spawn(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  session: String,
+  control: agents.Control,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(
+    validate_args(args, [
+      "task",
+      "name",
+      "model",
+      "prompts",
+      "assistant_name",
+      "effort",
+      "verifier",
+      "cyber_access",
+      "worktree",
+      "cwd",
+    ]),
+  )
+  use task <- result.try(service.text(args, "task"))
+  use name <- result.try(service.text(args, "name"))
+  use model <- result.try(service.text(args, "model"))
+  use effort <- result.try(requested_effort(args))
+  use prompt_value <- result.try(prompts_arg(args))
+  use assistant_name <- result.try(assistant_name_arg(args))
+  let base = base_workspace(db, args, session)
+  let verifier =
+    decode.run(
+      args,
+      decode.optional_field("verifier", "", decode.string, decode.success),
+    )
+    |> result.unwrap("")
+    |> string.trim
+  use _ <- result.try(
+    case
+      string.trim(task),
+      string.trim(model),
+      scalars.length(verifier) <= 4096
+    {
+      "", _, _ -> Error("task is empty; say what the child should do")
+      _, "", _ if prompt_value == None -> Error("provide a model or prompts")
+      _, _, False -> Error("verifier is at most 4096 characters")
+      _, _, True -> Ok(Nil)
+    },
+  )
+  use cyber_access <- result.try(cyber_arg(args))
+  use _ <- result.try(
+    family.valid_name(name) |> result.map_error(family.name_text),
+  )
+  use member <- result.try(
+    with_worktree(db, worktrees, args, name, session, base, fn(dir) {
+      agents.spawn(
+        control,
+        agents.Child(
+          session,
+          name,
+          task,
+          model,
+          effort,
+          dir,
+          verifier,
+          cyber_access,
+          prompt_value,
+          assistant_name,
+        ),
+      )
+      |> result.map(fn(member) { #(member, member.session) })
+    }),
+  )
+  Ok(handle_json(db, worktrees, member.session, Some(member)))
+}
+
+fn rpc_get(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  session: String,
+  correspondents: family.Correspondents,
+  control: agents.Control,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(validate_args(args, ["to"]))
+  use to <- result.try(service.text(args, "to"))
+  use destination <- result.try(family.locate(db, session, to, correspondents))
+  case destination {
+    identity.Here(address) -> {
+      use member <- result.try(family.get(db, address.session))
+      Ok(status_json(db, worktrees, control, address.session, member))
+    }
+    // Its handle names it; every call on it is refused (`elsewhere`).
+    identity.There(address, _, _) ->
+      Ok(
+        json.object([
+          #("id", json.string(address.session)),
+          #("name", json.string(address.name)),
+          #("depth", json.int(0)),
+          #("parent", json.null()),
+          #("running", json.bool(False)),
+          #("closed", json.bool(False)),
+        ]),
+      )
+  }
+}
+
+fn rpc_cancel_all(
+  db: storage.Storage,
+  session: String,
+  control: agents.Control,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(validate_args(args, ["tree"]))
+  use tree <- result.try(service.tree_flag(args))
+  use children <- result.try(family.children(db, session))
+  service.stop_all(
+    db,
+    control,
+    list.map(children, fn(member) { member.session }),
+    tree,
+  )
+}
+
+fn rpc_sessions(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  session: String,
+  control: agents.Control,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use #(query, cwd, limit, offset, open_only, top_level_only) <- result.try(
+    rpc.args(
+      args,
+      ["query", "cwd", "limit", "offset", "open_only", "top_level_only"],
+      {
+        use query <- decode.field("query", decode.string)
+        use cwd <- decode.field("cwd", decode.string)
+        use limit <- decode.field("limit", decode.int)
+        use offset <- decode.field("offset", decode.int)
+        use open_only <- decode.optional_field("open_only", True, decode.bool)
+        use top_level_only <- decode.optional_field(
+          "top_level_only",
+          False,
+          decode.bool,
+        )
+        decode.success(#(query, cwd, limit, offset, open_only, top_level_only))
+      },
+      "query and cwd must be strings; limit and offset integers; open_only and top_level_only booleans",
+    ),
+  )
+  use found <- result.try(sessions.find(
+    db,
+    session,
+    query,
+    cwd,
+    open_only,
+    top_level_only,
+    int.max(offset, 0),
+    int.clamp(limit, 1, 100),
+  ))
+  let ids = list.map(found, fn(item) { item.info.id })
+  use #(snapshots, trees) <- result.try(batch_snapshots(db, worktrees, ids))
+  use counts <- result.try(mail.open_counts(db, ids))
+  json.array(found, found_json(
+    db,
+    worktrees,
+    control,
+    snapshots,
+    trees,
+    counts,
+    _,
+  ))
+  |> Ok
+}
+
+fn rpc_resources(
+  db: storage.Storage,
+  session: String,
+  kernels: kernel.Resources,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(validate_args(args, ["to"]))
+  let to =
+    decode.run(
+      args,
+      decode.optional_field("to", "", decode.string, decode.success),
+    )
+    |> result.unwrap("")
+    |> string.trim
+  use owners <- result.try(resolve_resource_owners(db, kernels, session, to))
+  Ok(json.array(owners, resources.to_json))
+}
+
+fn rpc_set_role(
+  db: storage.Storage,
+  session: String,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(validate_args(args, ["role", "id"]))
+  use role <- result.try(service.text(args, "role"))
+  let target =
+    decode.run(
+      args,
+      decode.optional_field(
+        "id",
+        None,
+        decode.optional(decode.string),
+        decode.success,
+      ),
+    )
+    |> result.unwrap(None)
+    |> option.unwrap(session)
+  use _ <- result.try(
+    case target == session || family.owns(db, session, target) {
+      True -> Ok(Nil)
+      False ->
+        Error("you can only set your own, a child, or a peer you started")
+    },
+  )
+  family.set_role(db, target, role)
+  |> result.map(fn(_) { json.bool(True) })
+}
+
+fn rpc_set_verifier(
+  db: storage.Storage,
+  inbox: input.Inbox,
+  session: String,
+  correspondents: family.Correspondents,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use child <- result.try(service.text(args, "id"))
+  use command <- result.try(rpc.args(
+    args,
+    ["id", "command"],
+    decode.optional_field(
+      "command",
+      None,
+      decode.optional(decode.string),
+      decode.success,
+    ),
+    "command must be a string or null",
+  ))
+  use _ <- result.try(case family.remote(db, session, child, correspondents) {
+    Ok(Some(stub)) -> Error(elsewhere(stub.name, stub.host))
+    _ -> Ok(Nil)
+  })
+  use _ <- result.try(case family.get(db, child) {
+    Ok(Some(member)) if member.parent == session -> Ok(Nil)
+    _ -> Error("only a child's parent can change its verifier")
+  })
+  use change <- result.try(case option.map(command, string.trim) {
+    Some("") -> Error("verifier must be a non-empty str or None")
+    Some(command) ->
+      Ok(#(
+        command,
+        "Your parent set your verifier to `"
+          <> command
+          <> "`; it replaces any earlier one.",
       ))
-      use _ <- result.try(
-        case family.remote(db, session, child, correspondents) {
-          Ok(Some(stub)) -> Error(elsewhere(stub.name, stub.host))
-          _ -> Ok(Nil)
-        },
-      )
-      use _ <- result.try(case family.get(db, child) {
-        Ok(Some(member)) if member.parent == session -> Ok(Nil)
-        _ -> Error("only a child's parent can change its verifier")
-      })
-      use change <- result.try(case option.map(command, string.trim) {
-        Some("") -> Error("verifier must be a non-empty str or None")
-        Some(command) ->
-          Ok(#(
-            command,
-            "Your parent set your verifier to `"
-              <> command
-              <> "`; it replaces any earlier one.",
-          ))
-        None ->
-          Ok(#(
-            "",
-            "Your parent cleared your verifier; mail.submit to your parent and ending your turn are no longer checked.",
-          ))
-      })
-      use _ <- result.try(family.set_verifier(db, child, change.0))
-      use _ <- result.try(
-        inbox.post(db, input.note(child, "agents", change.1, change.1))
-        |> result.map_error(input.refused_text),
-      )
+    None ->
+      Ok(#(
+        "",
+        "Your parent cleared your verifier; mail.submit to your parent and ending your turn are no longer checked.",
+      ))
+  })
+  use _ <- result.try(family.set_verifier(db, child, change.0))
+  use _ <- result.try(
+    inbox.post(db, input.note(child, "agents", change.1, change.1))
+    |> result.map_error(input.refused_text),
+  )
+  Ok(json.bool(True))
+}
+
+fn rpc_progress(
+  progress: fn(String) -> Nil,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use _ <- result.try(validate_args(args, ["text"]))
+  use note <- result.try(service.text(args, "text"))
+  case string.trim(note), scalars.length(note) > 512 {
+    "", _ -> Error("progress text is empty")
+    _, True -> Error("progress is at most 512 characters; mail anything longer")
+    _, False -> {
+      progress(note)
       Ok(json.bool(True))
     }
-    "agents.progress" -> {
-      use _ <- result.try(validate_args(args, ["text"]))
-      use note <- result.try(service.text(args, "text"))
-      case string.trim(note), scalars.length(note) > 512 {
-        "", _ -> Error("progress text is empty")
-        _, True ->
-          Error("progress is at most 512 characters; mail anything longer")
-        _, False -> {
-          progress(note)
-          Ok(json.bool(True))
-        }
-      }
-    }
-    _ -> Error("unknown agents call " <> method)
   }
 }
 

@@ -1,6 +1,6 @@
 {
  "kernel_support.py": {
-  "sha256": "4c3f3bda3e76f748d5f88ee47f8a9f7a77ba975e5e4be1e6d3486f3e20e068f8",
+  "sha256": "f8ff1fae65d47560fe4313d574085d621e9c7048c5d1dd55317938f07ac5c0f5",
   "replacements": [
    [
     "f\"exec erl -pa {out}/*/ebin -eval 'albedo@@main:run(albedo)' -noshell -extra\\n\"",

@@ -8,7 +8,7 @@ import re
 import signal
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+lazy from urllib.parse import unquote, urlparse
 
 MAX_FILES = 1024
 MAX_OUTPUT = 4 * 1024 * 1024

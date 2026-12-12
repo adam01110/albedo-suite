@@ -199,6 +199,11 @@
       PATH = servicePath;
     }
     // lib.optionalAttrs (service.irohRelay != null) {ALBEDO_IROH_RELAY = service.irohRelay;};
+  daemonEnvironment =
+    environment
+    // lib.optionalAttrs (pkgs.stdenv.hostPlatform.isDarwin && service.daemonProgram != executable) {
+      ALBEDO_BIN = executable;
+    };
   # systemd and the CLI's unit renderer reject newlines and NUL in service values.
   homeHasControlCharacters = builtins.match ".*[[:cntrl:]].*" albedoHome != null;
   logPath = "${albedoHome}/daemon.log";
@@ -294,12 +299,23 @@ in {
       type = lib.types.nullOr lib.types.package;
       default =
         if pkgs.stdenv.hostPlatform.isDarwin
-        then pkgs.callPackage ../packages/albedo-app.nix {albedo = service.package;}
+        then pkgs.callPackage ../packages/albedo-app.nix {}
         else null;
       defaultText =
         lib.literalExpression ''
-          an Albedo.app built from services.albedo.package on macOS, null elsewhere'';
+          a static Albedo.app trampoline bundle on macOS, null elsewhere'';
       description = "Application bundle used by the macOS LaunchAgent. Set to null to run the package executable directly.";
+    };
+    darwinSigningIdentity = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "Albedo Local Signing";
+      description = ''
+        Optional macOS Keychain code-signing identity used to sign the installed
+        Albedo.app copy after copyApps. Binding TCC to a certificate identity
+        lets Full Disk Access and App Management grants survive even toolchain
+        rebuilds of Albedo.app.
+      '';
     };
     installAppBundle =
       (lib.mkEnableOption ''
@@ -407,6 +423,9 @@ in {
       # agent execs the copy, so the copy has to land before the reload.
       home.activation.albedoAppBundle = lib.hm.dag.entryBetween [nativeActivation] ["copyApps"] ''
         # Ordering only: the LaunchAgent runs the bundle copy made by copyApps.
+        ${lib.optionalString (service.darwinSigningIdentity != null) ''
+          run /usr/bin/codesign --force --sign ${lib.escapeShellArg service.darwinSigningIdentity} --identifier systems.albedo.daemon ${lib.escapeShellArg "${config.home.homeDirectory}/${appsDirectory}/Albedo.app"}
+        ''}
       '';
     })
     (lib.mkIf (client.enable || service.enable) {
@@ -419,6 +438,10 @@ in {
         {
           assertion = !manages || unsupportedDocuments == [];
           message = "Unsupported Albedo settings documents: ${lib.concatStringsSep ", " unsupportedDocuments}. Allowed: ${lib.concatStringsSep ", " allowedDocuments}.";
+        }
+        {
+          assertion = service.darwinSigningIdentity == null || bundleFromAppsDirectory;
+          message = "services.albedo.darwinSigningIdentity requires macOS with services.albedo.enable, services.albedo.appBundle, services.albedo.installAppBundle, and targets.darwin.copyApps.enable.";
         }
         {
           assertion = !homeHasControlCharacters;
@@ -544,12 +567,13 @@ in {
         enable = true;
         restartTriggers =
           lib.attrValues staticSettings
-          ++ lib.optional (bundleFromAppsDirectory && service.daemonProgram == bundleProgram) service.appBundle;
+          ++ lib.optional (bundleFromAppsDirectory && service.daemonProgram == bundleProgram) service.appBundle
+          ++ lib.optional (bundleFromAppsDirectory && service.darwinSigningIdentity != null) (pkgs.writeText "albedo-signing-identity" service.darwinSigningIdentity);
         config = {
           Label = "systems.albedo.daemon";
           AssociatedBundleIdentifiers = lib.mkIf (service.appBundle != null) "systems.albedo.daemon";
           ProgramArguments = [service.daemonProgram "daemon" "--serve"];
-          EnvironmentVariables = environment;
+          EnvironmentVariables = daemonEnvironment;
           RunAtLoad = true;
           KeepAlive.SuccessfulExit = false;
           AbandonProcessGroup = true;

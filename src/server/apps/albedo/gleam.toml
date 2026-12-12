@@ -26,7 +26,6 @@ gleam_http = ">= 4.4.0 and < 5.0.0"
 yamerl = ">= 0.10.0 and < 1.0.0"
 gleam_crypto = ">= 1.0.0 and < 2.0.0"
 # First-party workspace packages; see robot-docs/workspace-packages.md.
-albedo_anthropic = { path = "../../packages/albedo_anthropic" }
 albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_clock = { path = "../../packages/albedo_clock" }
 albedo_env = { path = "../../packages/albedo_env" }
@@ -46,6 +45,7 @@ albedo_ext_formatter = { path = "../../extensions/formatter" }
 albedo_ext_linter = { path = "../../extensions/linter" }
 albedo_ext_lsp = { path = "../../extensions/lsp" }
 albedo_ext_photon = { path = "../../extensions/photon" }
+albedo_ext_direnv = { path = "../../extensions/direnv" }
 albedo_ext_discord = { path = "../../extensions/discord" }
 albedo_ext_exa = { path = "../../extensions/exa" }
 albedo_ext_searxng = { path = "../../extensions/searxng" }
@@ -60,11 +60,14 @@ albedo_ext_instructions = { path = "../../extensions/instructions" }
 albedo_ext_jj = { path = "../../extensions/jj" }
 albedo_ext_lcm = { path = "../../extensions/lcm" }
 albedo_ext_links = { path = "../../extensions/links" }
+albedo_ext_macos_messages = { path = "../../extensions/macos_messages" }
 albedo_ext_mail = { path = "../../extensions/mail" }
+albedo_ext_mbx = { path = "../../extensions/mbx" }
 albedo_ext_mcp = { path = "../../extensions/mcp" }
 albedo_ext_memory = { path = "../../extensions/memory" }
 albedo_ext_mistral = { path = "../../extensions/mistral" }
 albedo_ext_models = { path = "../../extensions/models" }
+albedo_ext_nix = { path = "../../extensions/nix" }
 albedo_ext_notes = { path = "../../extensions/notes" }
 albedo_ext_openai = { path = "../../extensions/openai" }
 albedo_ext_opencode_go = { path = "../../extensions/opencode_go" }
@@ -90,34 +93,31 @@ albedo_ext_work = { path = "../../extensions/work" }
 albedo_ext_worktrees = { path = "../../extensions/worktrees" }
 albedo_ext_zed = { path = "../../extensions/zed" }
 albedo_file = { path = "../../packages/albedo_file" }
-albedo_gemini = { path = "../../packages/albedo_gemini" }
 albedo_http = { path = "../../packages/albedo_http" }
 albedo_image = { path = "../../packages/albedo_image" }
 albedo_json = { path = "../../packages/albedo_json" }
-albedo_jwt = { path = "../../packages/albedo_jwt" }
-albedo_lcm = { path = "../../packages/albedo_lcm" }
 albedo_model = { path = "../../packages/albedo_model" }
-albedo_model_stream = { path = "../../packages/albedo_model_stream" }
-albedo_models_dev = { path = "../../packages/albedo_models_dev" }
-albedo_oauth = { path = "../../packages/albedo_oauth" }
 albedo_openai = { path = "../../packages/albedo_openai" }
-albedo_opencode = { path = "../../packages/albedo_opencode" }
 albedo_ports = { path = "../../packages/albedo_ports" }
 albedo_process = { path = "../../packages/albedo_process" }
 albedo_protect = { path = "../../packages/albedo_protect" }
-albedo_questions = { path = "../../packages/albedo_questions" }
-albedo_rolling = { path = "../../packages/albedo_rolling" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
 albedo_sqlite = { path = "../../packages/albedo_sqlite" }
-albedo_sse = { path = "../../packages/albedo_sse" }
 albedo_web = { path = "../../packages/albedo_web" }
-aws_event_stream = { path = "../../packages/aws_event_stream" }
-aws_sigv4 = { path = "../../packages/aws_sigv4" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"
 qcheck = ">= 1.0.5 and < 2.0.0"
 albedo_property = { path = "../../packages/albedo_property" }
+albedo_anthropic = { path = "../../packages/albedo_anthropic" }
+albedo_gemini = { path = "../../packages/albedo_gemini" }
+albedo_lcm = { path = "../../packages/albedo_lcm" }
+albedo_model_stream = { path = "../../packages/albedo_model_stream" }
+albedo_opencode = { path = "../../packages/albedo_opencode" }
+albedo_rolling = { path = "../../packages/albedo_rolling" }
+albedo_sse = { path = "../../packages/albedo_sse" }
+aws_sigv4 = { path = "../../packages/aws_sigv4" }
 
 # Commit lint profile. See robot-docs/gleam-lint.md for review and audit modes.
 [tools.glinter]
@@ -132,7 +132,14 @@ include = [
   "tools/lint/test/",
   "tools/marmot/src/",
 ]
-exclude = ["packages/*/build/", "extensions/*/build/", "apps/albedo/build/"]
+# cli/tools/apigen writes the albedo_wire codecs;
+# packages/albedo_wire/README.md says why they are not linted.
+exclude = [
+  "packages/*/build/",
+  "extensions/*/build/",
+  "apps/albedo/build/",
+  "packages/albedo_wire/src/albedo_wire/",
+]
 stats = true
 warnings_as_errors = true
 
@@ -175,7 +182,9 @@ stringly_typed_error = "off"
 unwrap_used = "off"
 unnecessary_string_concatenation = "error"
 function_complexity = "off"
+albedo_function_complexity = "error"
 module_complexity = "off"
+albedo_module_complexity = "error"
 deep_nesting = "error"
 string_inspect = "error"
 ffi_usage = "off"

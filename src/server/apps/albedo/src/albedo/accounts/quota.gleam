@@ -28,6 +28,7 @@ import albedo_sdk/profiles as configuration
 import albedo_sdk/settings
 import albedo_sdk/store
 import albedo_sdk/usage_feed.{type Limit, type Report, type Target}
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -239,70 +240,105 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   let settings = state.settings()
   let now = albedo_clock.system_ms()
   case message {
-    Tick(generation) if generation != state.generation -> actor.continue(state)
-    Tick(_) -> {
-      let #(next, effects) = schedule.tick(state.schedule, settings, now)
-      let state = State(..state, schedule: next, timer: None)
-      let state = case settings.enabled {
-        False -> State(..state, watched: dict.new())
-        True -> state
-      }
-      list.fold(effects, state, fn(state, effect) {
-        run_effect(state, effect, now, settings)
-      })
-      |> retick(settings)
-    }
+    Tick(generation) -> on_tick(state, generation, settings, now)
     WorkerTimedOut(pid) ->
-      case owns_worker(state, pid) {
-        False -> actor.continue(state)
-        True -> {
-          process.kill(pid)
-          fell(state, pid, "quota worker timed out", now, settings)
-          |> retick(settings)
-        }
-      }
-    Enumerated(pid, _) if state.enumerating != Some(pid) -> actor.continue(state)
-    Enumerated(_, targets) -> {
-      let listed =
-        list.map(targets, fn(watched) { #(key_of(watched.target), watched) })
-      let next =
-        schedule.enumerated(
-          state.schedule,
-          list.map(listed, fn(entry) { entry.0 }),
-          now,
-        )
-      // A gone account still polling keeps what it polls until it finishes.
-      let fresh = dict.from_list(listed)
-      let kept =
-        dict.filter(state.watched, fn(key, _) {
-          dict.has_key(next.slots, key) && !dict.has_key(fresh, key)
-        })
-      let watched = dict.merge(kept, fresh)
-      State(..state, schedule: next, watched:, enumerating: None)
-      |> retick(settings)
-    }
+      on_worker_gone(state, pid, True, "quota worker timed out", now, settings)
+    Enumerated(pid, targets) ->
+      on_enumerated(state, pid, targets, settings, now)
     Polled(key, pid, failed, busy, attempted_at) ->
-      case dict.get(state.polls, pid) {
-        Ok(polling) if polling == key ->
-          finished(state, key, failed, busy, attempted_at, settings)
-          |> retick(settings)
-        _ -> actor.continue(state)
-      }
+      on_polled(state, key, pid, failed, busy, attempted_at, settings)
     Down(process.ProcessDown(_, pid, _)) ->
-      case owns_worker(state, pid) {
-        False -> actor.continue(state)
-        True ->
-          fell(
-            state,
-            pid,
-            "quota worker exited before reporting",
-            now,
-            settings,
-          )
-          |> retick(settings)
-      }
+      on_worker_gone(
+        state,
+        pid,
+        False,
+        "quota worker exited before reporting",
+        now,
+        settings,
+      )
     // The poller monitors processes only; a port is never one of them.
     Down(process.PortDown(_, _, _)) -> actor.continue(state)
+  }
+}
+
+fn on_tick(
+  state: State,
+  generation: Int,
+  settings: Settings,
+  now: Int,
+) -> actor.Next(State, Message) {
+  use <- bool.guard(generation != state.generation, actor.continue(state))
+  let #(next, effects) = schedule.tick(state.schedule, settings, now)
+  let state = State(..state, schedule: next, timer: None)
+  let state = case settings.enabled {
+    False -> State(..state, watched: dict.new())
+    True -> state
+  }
+  list.fold(effects, state, fn(state, effect) {
+    run_effect(state, effect, now, settings)
+  })
+  |> retick(settings)
+}
+
+/// A timed-out worker is killed first; an exited one is already gone.
+fn on_worker_gone(
+  state: State,
+  pid: process.Pid,
+  kill: Bool,
+  reason: String,
+  now: Int,
+  settings: Settings,
+) -> actor.Next(State, Message) {
+  use <- bool.guard(!owns_worker(state, pid), actor.continue(state))
+  case kill {
+    True -> process.kill(pid)
+    False -> Nil
+  }
+  fell(state, pid, reason, now, settings)
+  |> retick(settings)
+}
+
+fn on_enumerated(
+  state: State,
+  pid: process.Pid,
+  targets: List(Watched),
+  settings: Settings,
+  now: Int,
+) -> actor.Next(State, Message) {
+  use <- bool.guard(state.enumerating != Some(pid), actor.continue(state))
+  let listed =
+    list.map(targets, fn(watched) { #(key_of(watched.target), watched) })
+  let next =
+    schedule.enumerated(
+      state.schedule,
+      list.map(listed, fn(entry) { entry.0 }),
+      now,
+    )
+  // A gone account still polling keeps what it polls until it finishes.
+  let fresh = dict.from_list(listed)
+  let kept =
+    dict.filter(state.watched, fn(key, _) {
+      dict.has_key(next.slots, key) && !dict.has_key(fresh, key)
+    })
+  let watched = dict.merge(kept, fresh)
+  State(..state, schedule: next, watched:, enumerating: None)
+  |> retick(settings)
+}
+
+fn on_polled(
+  state: State,
+  key: String,
+  pid: process.Pid,
+  failed: Bool,
+  busy: Bool,
+  attempted_at: Int,
+  settings: Settings,
+) -> actor.Next(State, Message) {
+  case dict.get(state.polls, pid) {
+    Ok(polling) if polling == key ->
+      finished(state, key, failed, busy, attempted_at, settings)
+      |> retick(settings)
+    _ -> actor.continue(state)
   }
 }
 

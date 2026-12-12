@@ -7,7 +7,7 @@ uses albedo_plugins.run.start, not the model-facing run entry point.
 """
 
 import os
-import shutil
+lazy import shutil
 from pathlib import Path
 from typing import Protocol
 

@@ -1,23 +1,23 @@
 # yaml-language-server: $schema=https://spec.openapis.org/oas/3.2/schema/2026-08-30
-# Daemon protocol 4. See http-api-design.md for behavioral semantics.
+# Daemon protocol 5. See http-api-design.md for behavioral semantics.
 openapi: 3.2.1
 info:
   title: Albedo daemon API
-  version: 4.0.0
-  summary: 'Protocol 4: typed HTTP resources and SSE.'
+  version: 5.0.0
+  summary: 'Protocol 5: typed HTTP resources and a live event socket.'
   description:
     This file owns daemon request and response shapes. http-api-design.md owns
     ordering, atomicity, retry and recovery behavior. Server and clients switch
     together; there are no legacy route aliases. Unknown request fields and
     duplicate JSON keys are errors. Unknown response fields may be ignored by
-    clients. No operation starts or replaces a daemon. JSON and SSE frames are
-    at most 1 MiB unless an extension explicitly overrides that limit. Ordinary
-    request bodies are at most 64 KiB, input bodies 100,200,000 bytes and proxy
-    bodies 32,000,000 bytes. UTF-8 and encoded-byte limits are described with
-    x-max-utf8-bytes/x-max-encoded-bytes; standard schema validation alone does
-    not assert them. Examples use synthetic secrets only. JSON and text
-    responses of at least 1 KiB, and session event streams, use Content-Encoding
-    zstd when Accept-Encoding admits it; limits and ETags apply to the decoded
+    clients. No operation starts or replaces a daemon. JSON bodies and event
+    socket frames are at most 1 MiB unless an extension explicitly overrides
+    that limit. Ordinary request bodies are at most 64 KiB, input bodies
+    100,200,000 bytes and proxy bodies 32,000,000 bytes. UTF-8 and encoded-byte
+    limits are described with x-max-utf8-bytes/x-max-encoded-bytes; standard
+    schema validation alone does not assert them. Examples use synthetic secrets
+    only. JSON and text responses of at least 1 KiB use Content-Encoding zstd
+    when Accept-Encoding admits it; limits and ETags apply to the decoded
     representation. When capabilities include zstd_requests, a request body may
     use Content-Encoding zstd as one frame that declares its decoded size.
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
@@ -425,8 +425,9 @@ paths:
       tags:
         - transfers
       description:
-        A source's preflight reads it through the relay before it exports
-        anything.
+        A daemon forwarding mail to sessions that moved here reads it through
+        its relay before its first call. A move reads the protocol from every
+        answer of the transfer routes instead.
       responses:
         '200':
           description: This daemon's transfer protocol.
@@ -452,12 +453,13 @@ paths:
       tags:
         - transfers
       description:
-        Answers within about ten seconds. A target out of reach, a daemon there
-        that speaks another transfer protocol or can't take what the export
-        would send, a session mid-turn or one that already moved is available
-        false with the reason, not an error. The target is asked through its
-        read-only `POST /transfers/check`. A target from before that route is
-        not checked, and its staging refuses what it lacks once the move starts.
+        Answers within about twenty seconds. A target out of reach, a daemon
+        there that speaks another transfer protocol or can't take what the
+        export would send, a session mid-turn or one that already moved is
+        available false with the reason, not an error. The target is asked in
+        one call to its read-only `POST /transfers/check`, which also says
+        whether each session can run there. A target without that route is from
+        before this transfer protocol and refused as `transfer_protocol`.
       parameters:
         - name: session_id
           in: query
@@ -619,120 +621,6 @@ paths:
           $ref: '#/components/responses/Problem409'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
-  /transfers/{transfer_id}/export:
-    post:
-      operationId: exportTransfer
-      summary: Export a session and its same-workspace descendants for a move
-      tags:
-        - transfers
-      description:
-        One consistent snapshot per transfer id; a repeat answers the same
-        manifest. Every session in scope must be idle.
-      parameters:
-        - name: transfer_id
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: ^[0-9a-fA-F-]{8,64}$
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - session_id
-              properties:
-                session_id:
-                  type: string
-      responses:
-        '200':
-          description: The manifest the target is given.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TransferManifest'
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '404':
-          $ref: '#/components/responses/Problem404'
-        '409':
-          $ref: '#/components/responses/Problem409'
-        '503':
-          $ref: '#/components/responses/Problem503'
-      x-albedo-audience: internal-transfer
-      x-albedo-recovery: no-automatic-replay
-    get:
-      operationId: getTransferExport
-      summary: Read an export's manifest
-      tags:
-        - transfers
-      parameters:
-        - name: transfer_id
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: ^[0-9a-fA-F-]{8,64}$
-      responses:
-        '200':
-          description: The manifest the target is given.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TransferManifest'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '404':
-          $ref: '#/components/responses/Problem404'
-      x-albedo-audience: internal-transfer
-      x-albedo-recovery: safe-read
-  /transfers/{transfer_id}/export/segments/{index}:
-    get:
-      operationId: getTransferSegment
-      summary: Read one chunk of an exported segment
-      tags:
-        - transfers
-      description: At most 512 KiB from offset; an empty body past the end.
-      parameters:
-        - name: transfer_id
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: ^[0-9a-fA-F-]{8,64}$
-        - name: index
-          in: path
-          required: true
-          schema:
-            type: integer
-            minimum: 0
-        - name: offset
-          in: query
-          schema:
-            type: integer
-            minimum: 0
-            default: 0
-      responses:
-        '200':
-          description: Raw segment bytes.
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '404':
-          $ref: '#/components/responses/Problem404'
-      x-albedo-audience: internal-transfer
-      x-albedo-recovery: safe-read
   /transfers/{transfer_id}/import:
     put:
       operationId: stageTransfer
@@ -740,10 +628,12 @@ paths:
       tags:
         - transfers
       description:
-        Refuses an unknown owner or table version, a session that already lives
-        here, or too little free space, before any byte arrives. A repeat with
-        the same manifest and workspace answers the status; another workspace is
-        a conflict.
+        Refuses another transfer protocol, an unknown owner or table version, a
+        session that already lives here, or too little free space, before any
+        byte arrives. A repeat with the same manifest and workspace answers the
+        status; another workspace is a conflict. Like every transfer route a
+        source's move calls, each answer, a refusal too, names this daemon's
+        transfer protocol.
       parameters:
         - name: transfer_id
           in: path
@@ -772,17 +662,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/TransferStatus'
         '400':
-          $ref: '#/components/responses/Problem400'
+          $ref: '#/components/responses/TransferRefused'
         '401':
           $ref: '#/components/responses/Problem401'
         '409':
-          $ref: '#/components/responses/Problem409'
+          $ref: '#/components/responses/TransferRefused'
+        '413':
+          $ref: '#/components/responses/Problem413'
         '415':
-          $ref: '#/components/responses/Problem415'
+          $ref: '#/components/responses/TransferRefused'
         '422':
-          $ref: '#/components/responses/Problem422'
+          $ref: '#/components/responses/TransferRefused'
         '507':
-          $ref: '#/components/responses/Problem507'
+          $ref: '#/components/responses/TransferRefused'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
     get:
@@ -790,6 +682,9 @@ paths:
       summary: Read a staged transfer's progress
       tags:
         - transfers
+      description:
+        What has arrived, for a source to resume its copy from after a dropped
+        connection or a restart, and how far activation got.
       parameters:
         - name: transfer_id
           in: path
@@ -807,40 +702,9 @@ paths:
         '401':
           $ref: '#/components/responses/Problem401'
         '404':
-          $ref: '#/components/responses/Problem404'
+          $ref: '#/components/responses/TransferRefused'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: safe-read
-    delete:
-      operationId: cancelTransferImport
-      summary: Cancel an import that is not live yet
-      tags:
-        - transfers
-      description:
-        Removes the rows activation applied, last segment first, then the staged
-        files; poll until cancelled. Refused once the import is installing or
-        active.
-      parameters:
-        - name: transfer_id
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: ^[0-9a-fA-F-]{8,64}$
-      responses:
-        '202':
-          description: The import, cancelling.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TransferStatus'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '404':
-          $ref: '#/components/responses/Problem404'
-        '409':
-          $ref: '#/components/responses/Problem409'
-      x-albedo-audience: internal-transfer
-      x-albedo-recovery: no-automatic-replay
   /transfers/{transfer_id}/import/segments/{index}:
     put:
       operationId: putTransferSegment
@@ -884,48 +748,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/TransferStatus'
         '400':
-          $ref: '#/components/responses/Problem400'
+          $ref: '#/components/responses/TransferRefused'
         '401':
           $ref: '#/components/responses/Problem401'
         '404':
-          $ref: '#/components/responses/Problem404'
+          $ref: '#/components/responses/TransferRefused'
         '409':
-          $ref: '#/components/responses/Problem409'
+          $ref: '#/components/responses/TransferRefused'
         '413':
           $ref: '#/components/responses/Problem413'
-      x-albedo-audience: internal-transfer
-      x-albedo-recovery: no-automatic-replay
-  /transfers/{transfer_id}/import/ready:
-    post:
-      operationId: readyTransfer
-      summary: Verify every staged segment; the import stays inactive
-      tags:
-        - transfers
-      description:
-        A segment that fails its digest or framing is dropped and named, to be
-        sent again.
-      parameters:
-        - name: transfer_id
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: ^[0-9a-fA-F-]{8,64}$
-      responses:
-        '200':
-          description: The staged transfer.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TransferStatus'
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '404':
-          $ref: '#/components/responses/Problem404'
-        '409':
-          $ref: '#/components/responses/Problem409'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
   /transfers/{transfer_id}/import/occurrences:
@@ -979,89 +810,25 @@ paths:
           $ref: '#/components/responses/Problem409'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
-  /transfers/runs-there:
-    post:
-      operationId: checkTransferProfiles
-      summary: Whether sessions moving here can run on the profiles they name
-      tags:
-        - transfers
-      description:
-        Called by a source through the relay. For each session, ok when this
-        daemon has the profile and it offers the model; otherwise problem says
-        which is missing and alternatives lists the profiles here offering the
-        model.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TransferRunsThereRequest'
-      responses:
-        '200':
-          description: One answer per session, in order.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - sessions
-                properties:
-                  sessions:
-                    type: array
-                    items:
-                      type: object
-                      additionalProperties: false
-                      required:
-                        - session_id
-                        - ok
-                        - profile
-                        - model
-                        - problem
-                        - alternatives
-                      properties:
-                        session_id:
-                          $ref: '#/components/schemas/ID'
-                        ok:
-                          type: boolean
-                        profile:
-                          type: string
-                        model:
-                          type: string
-                        problem:
-                          type:
-                            - string
-                            - 'null'
-                          enum:
-                            - no_profile
-                            - no_model
-                            - null
-                        alternatives:
-                          type: array
-                          items:
-                            type: string
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-      x-albedo-audience: internal-transfer
-      x-albedo-recovery: no-automatic-replay
   /transfers/check:
     post:
       operationId: checkTransferShape
-      summary: Whether this daemon would stage rows of these shapes
+      summary:
+        Whether this daemon would stage rows of these shapes, and run these
+        sessions
       tags:
         - transfers
       description:
-        Called by a source's preflight through the relay. Runs the owner, table,
-        version and column checks of staging and nothing else. It reads table
-        columns only, and writes no receipt, staging directory or expiry, and
-        checks no free space. A daemon from before this route answers 404 or
-        405, and the source then leaves the decision to staging. The 422
-        problem's code is `transfer_unsupported` for an owner or table this
-        build lacks, `transfer_extension_unavailable` for an extension built in
-        here that failed to load, `transfer_version` for a version or column
-        this daemon lacks, or `transfer_protocol` for another transfer protocol.
+        Called by a source's preflight through the relay, its one call to the
+        target. Runs the protocol, owner, table, version and column checks of
+        staging and nothing else. It reads table columns only, and writes no
+        receipt, staging directory or expiry, and checks no free space. It then
+        answers, for each session named, whether its profile here offers its
+        model. The 422 problem's code is `transfer_unsupported` for an owner or
+        table this build lacks, `transfer_extension_unavailable` for an
+        extension built in here that failed to load, `transfer_version` for a
+        version or column this daemon lacks, or `transfer_protocol` for another
+        transfer protocol.
       requestBody:
         required: true
         content:
@@ -1070,24 +837,35 @@ paths:
               $ref: '#/components/schemas/TransferShape'
       responses:
         '200':
-          description: This daemon would stage rows of these shapes.
+          description:
+            This daemon would stage rows of these shapes; one fit per session,
+            in order.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: false
                 required:
-                  - accepted
+                  - protocol
+                  - sessions
                 properties:
-                  accepted:
-                    type: boolean
-                    const: true
+                  protocol:
+                    type: integer
+                    minimum: 3
+                  sessions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TransferFit'
         '400':
-          $ref: '#/components/responses/Problem400'
+          $ref: '#/components/responses/TransferRefused'
         '401':
           $ref: '#/components/responses/Problem401'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/TransferRefused'
         '422':
-          $ref: '#/components/responses/Problem422'
+          $ref: '#/components/responses/TransferRefused'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
   /mail/forwarded:
@@ -1204,85 +982,6 @@ paths:
           $ref: '#/components/responses/Problem503'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
-  /transfers/{transfer_id}/import/family:
-    post:
-      operationId: recordTransferFamily
-      summary: Record the relatives the moved sessions left on the source
-      tags:
-        - transfers
-      description:
-        Called by the source as the import goes live. Each stub names a moved
-        session, a relative of it on the source (its parent, a child, or a
-        sibling) and the name it addresses it by, so "parent" and those names
-        keep resolving here to the same session ids. A repeat updates them.
-      parameters:
-        - name: transfer_id
-          in: path
-          required: true
-          schema:
-            type: string
-            pattern: ^[0-9a-fA-F-]{8,64}$
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-                - origin
-                - host
-                - stubs
-              properties:
-                origin:
-                  type: string
-                host:
-                  type: string
-                stubs:
-                  type: array
-                  items:
-                    type: object
-                    additionalProperties: false
-                    required:
-                      - session_id
-                      - member
-                      - relation
-                      - name
-                    properties:
-                      session_id:
-                        $ref: '#/components/schemas/ID'
-                      member:
-                        $ref: '#/components/schemas/ID'
-                      relation:
-                        type: string
-                        enum:
-                          - parent
-                          - child
-                          - sibling
-                      name:
-                        type: string
-      responses:
-        '200':
-          description: How many stubs were recorded.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - recorded
-                properties:
-                  recorded:
-                    type: integer
-                    minimum: 0
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '503':
-          $ref: '#/components/responses/Problem503'
-      x-albedo-audience: internal-transfer
-      x-albedo-recovery: no-automatic-replay
   /extensions/agents/sessions/{session_id}/{op}:
     post:
       operationId: runMovedAgentCall
@@ -1335,19 +1034,24 @@ paths:
   /transfers/{transfer_id}/import/activate:
     post:
       operationId: activateTransfer
-      summary: Make a ready import live, in bounded batches
+      summary: Verify a staged import and make it live, in bounded batches
       tags:
         - transfers
       description:
-        Answers at once and goes on in the background; poll the import until its
-        state is active. The sessions stay invisible and inert (stage importing)
-        until one commit makes them live. A repeat answers the status and never
-        applies a row twice. A row whose key this daemon already holds sends the
-        import back to ready with error transfer_collision, nothing applied. A
-        body names what each session runs on here; a ready import with a session
-        that can't is refused with 422 profile_unavailable before anything
-        applies, and the profiles it names are switched in the commit that makes
-        the sessions live.
+        One call carries what activation needs. An import still staging is
+        verified first; a segment that fails its digest or framing is dropped
+        and named (409 `segment_invalid` or `segment_incomplete`), to be sent
+        again. An import not live yet whose sessions can't run on the profiles
+        the body names is refused with 422 `profile_unavailable`, carrying each
+        session's fit, before anything applies. The work goes on in the
+        background; the answer waits up to ten seconds for it, 200 once the
+        import is active and 202 to poll `GET` the import otherwise. The
+        sessions stay invisible and inert (stage importing) until one commit
+        makes them live, switches the profiles the body names and records their
+        relatives on the source. A repeat answers the status and never applies a
+        row twice; only the first activation records the profiles and relatives.
+        A row whose key this daemon already holds sends the import back to ready
+        with error transfer_collision, nothing applied.
       parameters:
         - name: transfer_id
           in: path
@@ -1356,12 +1060,18 @@ paths:
             type: string
             pattern: ^[0-9a-fA-F-]{8,64}$
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TransferRunsThereRequest'
+              $ref: '#/components/schemas/TransferActivation'
       responses:
+        '200':
+          description: The import, active.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferStatus'
         '202':
           description: The import, activating.
           content:
@@ -1369,15 +1079,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/TransferStatus'
         '400':
-          $ref: '#/components/responses/Problem400'
+          $ref: '#/components/responses/TransferRefused'
         '401':
           $ref: '#/components/responses/Problem401'
         '404':
-          $ref: '#/components/responses/Problem404'
+          $ref: '#/components/responses/TransferRefused'
         '409':
-          $ref: '#/components/responses/Problem409'
+          $ref: '#/components/responses/TransferRefused'
+        '415':
+          $ref: '#/components/responses/TransferRefused'
         '422':
-          $ref: '#/components/responses/Problem422'
+          $ref: '#/components/responses/TransferRefused'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
   /terminals/{terminal_id}:
@@ -1512,53 +1224,50 @@ paths:
       description: 'WebSocket upgrade endpoint, authenticated by the same bearer
         token and origin
 
-        policy as other daemon routes. A socket owns at most 64 keyed follows.
-
-        Client text frames are JSON objects:
-        {key,type:"session",session_id,tail:0,
-
-        after_generation?,after_seq?}, {key,type:"sessions",scope:"roots" or
-        "all"},
-
-        {key,type:"stop"}, or {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes.
-
-        Session replay and tail validation match GET /sessions/{session_id} SSE.
-
-        Subscribing an existing key releases that follow first, so a refused
-
-        replacement leaves the key without one. after_seq accepts an
-
-        integer or its decimal string; tail defaults to 100 and is at most 200.
-
-        Server text frames are {key,batch:<unchanged SSE batch>}: session
-        batches
-
-        carry generation,cursor,events and optional snapshot; collection batches
-
-        carry events. A successful send acknowledges its session cursor. A
+        policy as other daemon routes. It is the only live stream: clients
         follow
 
-        ending (including stop, deletion, failure or overflow) sends
-        {key,end:true}.
+        sessions and the session collection here. A socket owns at most 64 keyed
 
-        Invalid commands and admission refusals send
-        {key,failure:{code,detail}}, which ends
+        follows. Client text frames are JSON objects:
 
-        the key like an end frame;
+        {key,type:"session",session_id,tail?,after_generation?,after_seq?},
 
-        malformed commands without a usable key use an empty key. Session
-        failures
+        {key,type:"sessions",scope:"roots" or "all"}, {key,type:"stop"}, or
 
-        and collection overflow retain their SSE batch before the end frame.
+        {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes. tail and after_seq are
 
-        Ping replies and 15-second keepalives are {type:"pong"}. Commands are at
+        JSON integers; tail defaults to 100 and is at most 200. A session follow
 
-        most 4096 UTF-8 bytes; response frames are at most 1 MiB. Unsubscribe
-        and
+        sends after_generation and after_seq together, from the last fully
 
-        socket closure release watches. Clients reconnect a follow with its last
+        consumed batch, to resume; a malformed cursor is refused, and a future
 
-        fully consumed cursor. Existing SSE routes remain available.
+        or evicted one resets. Subscribing an existing key releases that follow
+
+        first, so a refused replacement leaves the key without one.
+
+        Server text frames are {key,batch}: a SessionBatch for a session follow
+
+        and a CollectionBatch for a sessions follow. A successful send
+
+        acknowledges its session cursor. A follow ending (including stop,
+
+        deletion, failure or overflow) sends {key,end:true}. Invalid commands
+
+        and admission refusals send {key,failure:{code,detail}}, which ends the
+
+        key like an end frame; malformed commands without a usable key use an
+
+        empty key. A session failure batch or a collection overflow batch
+
+        precedes its end frame. Ping replies and 15-second keepalives are
+
+        {type:"pong"}. Commands are at most 4096 UTF-8 bytes; response frames
+
+        are at most 1 MiB. Unsubscribe and socket closure release watches.
+
+        Clients reconnect a follow with its last fully consumed cursor.
 
         '
       responses:
@@ -1606,7 +1315,6 @@ paths:
                     extensions:
                       - name: work
                         version: 1
-                    quota: null
                     notices: []
         '400':
           $ref: '#/components/responses/Problem400'
@@ -1622,50 +1330,8 @@ paths:
           $ref: '#/components/responses/Problem503'
       description:
         No startup or replacement. Authentication and protocol failures remain
-        actionable errors. Pagination is valid only with include=quota_history.
-      parameters:
-        - name: include
-          in: query
-          required: false
-          schema:
-            type: string
-            enum:
-              - quota_history
-              - extensions
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Next'
-        - name: quota_provider
-          in: query
-          required: false
-          description:
-            Exact provider ID to filter quota history. Requires
-            include=quota_history, quota_account, and quota_limit.
-          schema:
-            type: string
-        - name: quota_account
-          in: query
-          required: false
-          description:
-            Exact account label to filter quota history. Requires
-            include=quota_history, quota_provider, and quota_limit.
-          schema:
-            type: string
-        - name: quota_limit
-          in: query
-          required: false
-          description:
-            Exact limit ID to filter quota history. Requires
-            include=quota_history, quota_provider, and quota_account.
-          schema:
-            type: string
-        - name: quota_since
-          in: query
-          required: false
-          description:
-            Filter quota history to observations at or after this RFC 3339 UTC
-            timestamp. Requires include=quota_history and the limit filter trio.
-          schema:
-            $ref: '#/components/schemas/Timestamp'
+        actionable errors.
+      parameters: []
       x-albedo-audience: client
       x-albedo-recovery: safe-read
   /server/shutdown:
@@ -2234,15 +1900,14 @@ paths:
   /settings:
     get:
       operationId: getSettings
-      summary: Read shared settings or one canonical group
+      summary: Read every shared settings group with each group's validator
       tags:
         - settings
       responses:
         '200':
-          description: Successful result.
-          headers:
-            ETag:
-              $ref: '#/components/headers/ETag'
+          description:
+            Every group, read together under the settings lock; group_resources
+            holds the validator each group's PATCH takes.
           content:
             application/json:
               schema:
@@ -2261,6 +1926,103 @@ paths:
           $ref: '#/components/responses/Problem503'
       description: Return aggregate settings with canonical group resources.
       parameters: []
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /usage/quota:
+    get:
+      operationId: getQuota
+      summary: Read the latest reading of every polled limit
+      tags:
+        - usage
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuotaLatest'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        The newest reading of each limit of each account the daemon polls. They
+        belong to the accounts themselves and are not narrowed by any usage
+        filter; a daemon polling none answers an empty list.
+      parameters: []
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /usage/quota/history:
+    get:
+      operationId: getQuotaHistory
+      summary: Read saved quota readings
+      tags:
+        - usage
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuotaPage'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Readings newest first. Name one limit of one account with
+        quota_provider, quota_account and quota_limit together.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Next'
+        - name: quota_provider
+          in: query
+          required: false
+          description:
+            Exact provider ID to filter by. Requires quota_account and
+            quota_limit.
+          schema:
+            type: string
+        - name: quota_account
+          in: query
+          required: false
+          description:
+            Exact account label to filter by. Requires quota_provider and
+            quota_limit.
+          schema:
+            type: string
+        - name: quota_limit
+          in: query
+          required: false
+          description:
+            Exact limit ID to filter by. Requires quota_provider and
+            quota_account.
+          schema:
+            type: string
+        - name: quota_since
+          in: query
+          required: false
+          description:
+            Filter quota history to observations at or after this RFC 3339 UTC
+            timestamp. Requires the limit filter trio.
+          schema:
+            $ref: '#/components/schemas/Timestamp'
       x-albedo-audience: client
       x-albedo-recovery: safe-read
   /usage:
@@ -2517,9 +2279,6 @@ paths:
                           generation: J6kYj6IGcXyP3eMIp-WL3A
                           sequence: 0
                     next: null
-            text/event-stream:
-              itemSchema:
-                $ref: '#/components/schemas/CollectionSSE'
           headers:
             Vary:
               $ref: '#/components/headers/Vary'
@@ -2541,9 +2300,9 @@ paths:
         JSON defaults to roots, or all with parent/family. Parent and family are
         exclusive. Explicit roots with either is invalid. `children` lists child
         sessions, which needs scope all. `search` matches a title, an id prefix,
-        or the last segment of the working directory. SSE accepts the same scope
-        filters, excluding sort/limit/next; no cursor or replay. Subscribe, wait
-        for ready, then read pages. Closure or overflow repeats this flow.
+        or the last segment of the working directory. A `sessions` follow on GET
+        /events watches the list. Subscribe, wait for ready, then read pages.
+        Closure or overflow repeats this flow.
       parameters:
         - name: scope
           in: query
@@ -2685,27 +2444,6 @@ paths:
         required: true
         schema:
           $ref: '#/components/schemas/ID'
-    get:
-      operationId: getFastMode
-      summary: Read fast-mode state and provider capability
-      tags:
-        - sessions
-      responses:
-        '200':
-          description: Current setting and capability observation.
-          headers:
-            ETag:
-              $ref: '#/components/headers/ETag'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/FastMode'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '404':
-          $ref: '#/components/responses/Problem404'
-      x-albedo-audience: client
-      x-albedo-recovery: safe-read
     patch:
       operationId: patchFastMode
       summary: Change session fast mode
@@ -2747,8 +2485,8 @@ paths:
                 state:
                   type: string
                   enum:
-                    - true
-                    - false
+                    - 'on'
+                    - 'off'
                     - toggle
       responses:
         '200':
@@ -2816,11 +2554,12 @@ paths:
         - name: tail
           in: query
           required: false
+          description: History entries to include, newest last.
           schema:
             type: integer
             minimum: 0
             maximum: 200
-            default: 100
+            default: 0
       x-albedo-audience: client
       x-albedo-recovery: safe-read
     put:
@@ -2964,8 +2703,6 @@ paths:
                       total_tokens: null
                       elapsed_ms: null
                       tokens_per_second: null
-                      context_window_tokens: null
-                      cache_ttl_seconds: null
                       cache_fade: []
                     history:
                       items: []
@@ -4427,11 +4164,11 @@ paths:
         '503':
           $ref: '#/components/responses/Problem503'
       description:
-        The same parts and byte offsets as the single-entry route, for up to 200
-        entries, in the order `entries` names them. Follow next until null,
-        repeating entries. One page stays inside the common encoded response
-        bound, so a page whose entries are mostly references costs one request
-        per byte budget instead of one request per entry.
+        Read full UTF-8 content in bounded pieces for up to 200 entries or
+        `entry_id:field` pairs, in the order `entries` names them. Follow next
+        until null, repeating entries. Pieces end at character boundaries, image
+        fields are excluded, and continuation pages resume from the next unread
+        entry without re-projecting earlier ones.
       parameters:
         - name: session_id
           in: path
@@ -4442,57 +4179,12 @@ paths:
           in: query
           required: true
           description:
-            Comma separated history entry ids, in display order, at most 200 of
-            them, each at most 128 characters.
+            Comma separated `entry_id` or `entry_id:field` selectors, in display
+            order, at most 200 of them, each part at most 128 characters.
           schema:
             type: string
             minLength: 1
-            maxLength: 26000
-        - $ref: '#/components/parameters/Next'
-      x-albedo-audience: client
-      x-albedo-recovery: safe-read
-  /sessions/{session_id}/history/{entry_id}:
-    get:
-      operationId: getHistoryContent
-      summary: Read full content in bounded pieces
-      tags:
-        - sessions
-      responses:
-        '200':
-          description: Successful result.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EntryContentPage'
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '403':
-          $ref: '#/components/responses/Problem403'
-        '405':
-          $ref: '#/components/responses/Problem405'
-        '406':
-          $ref: '#/components/responses/Problem406'
-        '503':
-          $ref: '#/components/responses/Problem503'
-        '404':
-          $ref: '#/components/responses/Problem404'
-      description:
-        Follow next until null. UTF-8 pieces end at character boundaries.
-        Reconstruct stored content, not shortened previews. Image fields are not
-        paged here; their references name the image resource.
-      parameters:
-        - name: entry_id
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/ID'
-        - name: session_id
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/ID'
+            maxLength: 52000
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: client
       x-albedo-recovery: safe-read
@@ -4505,6 +4197,13 @@ paths:
       responses:
         '200':
           description: The decoded image or clip, typed by its MIME type.
+          headers:
+            ETag:
+              description:
+                Strong validator derived from the stored content hash and edge.
+              required: true
+              schema:
+                $ref: '#/components/schemas/ETag'
           content:
             image/png:
               schema:
@@ -4554,9 +4253,15 @@ paths:
           description:
             The one byte range a `Range` header asked for. A header that asks
             for more than one range, names another unit, is not valid RFC 9110
-            syntax, or comes with an `If-Range`, gets the whole body with 200,
-            as does a fitted picture.
+            syntax, or comes with an `If-Range` that does not match the strong
+            `ETag`, gets the whole body with 200, as does a fitted picture.
           headers:
+            ETag:
+              description:
+                Strong validator derived from the stored content hash and edge.
+              required: true
+              schema:
+                $ref: '#/components/schemas/ETag'
             Content-Range:
               description: '`bytes <first>-<last>/<length>`, both inclusive.'
               required: true
@@ -4607,6 +4312,13 @@ paths:
               schema:
                 type: string
                 contentMediaType: video/webm
+        '304':
+          description: Stored media matches `If-None-Match`.
+          headers:
+            ETag:
+              required: true
+              schema:
+                $ref: '#/components/schemas/ETag'
         '416':
           description:
             The one range a `Range` header asked for starts at or past the end,
@@ -4636,8 +4348,10 @@ paths:
         edge equals `edge` and encoded as lossy WebP; smaller images are
         returned untouched. An audio or video clip is always returned untouched.
         Ranges follow RFC 9110 section 14 for one range at a time. The response
-        carries no validator, so any `If-Range` fails to match and the whole
-        body is returned.
+        carries a strong `ETag` derived from the content hash; matching
+        `If-None-Match` returns 304 and matching `If-Range` serves the range.
+        When `v` matches the stored content hash, `Cache-Control` allows private
+        immutable caching.
       parameters:
         - name: session_id
           in: path
@@ -4665,6 +4379,20 @@ paths:
           schema:
             type: integer
             enum: [256, 512, 1024]
+        - name: v
+          in: query
+          required: false
+          description:
+            Content hash carried by history references to enable private
+            immutable caching.
+          schema:
+            type: string
+            maxLength: 128
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
         - name: Range
           in: header
           required: false
@@ -4684,7 +4412,11 @@ paths:
   /sessions/{session_id}/context:
     get:
       operationId: getContext
-      summary: Read ContextSummary
+      summary: Read the prepared context and the window it compacts against
+      description:
+        "`window` is answered even while the prepared context is pending; the
+        session's own window outranks the model's. Reads do not prepare a
+        request."
       tags:
         - sessions
       responses:
@@ -4768,45 +4500,6 @@ paths:
               - commands
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Next'
-      x-albedo-audience: client
-      x-albedo-recovery: safe-read
-  /sessions/{session_id}/context-window:
-    get:
-      operationId: getContextWindow
-      summary: Read the window this session compacts against
-      tags:
-        - sessions
-      responses:
-        '200':
-          description: Successful result.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ContextWindow'
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '403':
-          $ref: '#/components/responses/Problem403'
-        '405':
-          $ref: '#/components/responses/Problem405'
-        '406':
-          $ref: '#/components/responses/Problem406'
-        '503':
-          $ref: '#/components/responses/Problem503'
-        '404':
-          $ref: '#/components/responses/Problem404'
-      description:
-        "The session's own window outranks the model's. Reads do not prepare a
-        request, so the answer is available while the prepared context is
-        pending. Requires capability `context: 1`."
-      parameters:
-        - name: session_id
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/ID'
       x-albedo-audience: client
       x-albedo-recovery: safe-read
   /sessions/{session_id}/files:
@@ -5165,9 +4858,7 @@ paths:
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: '#/components/schemas/ReloadResult'
-                  - $ref: '#/components/schemas/PersonaReloadResult'
+                $ref: '#/components/schemas/ReloadResult'
         '400':
           $ref: '#/components/responses/Problem400'
         '401':
@@ -7232,9 +6923,7 @@ paths:
           $ref: '#/components/responses/Problem412'
         '428':
           $ref: '#/components/responses/Problem428'
-      description:
-        Committed deletion remains successful if notification fails. Work items
-        with children cannot be deleted.
+      description: Committed deletion remains successful if notification fails.
       parameters:
         - name: item_id
           in: path
@@ -7568,9 +7257,7 @@ paths:
           $ref: '#/components/responses/Problem412'
         '428':
           $ref: '#/components/responses/Problem428'
-      description:
-        Committed deletion remains successful if notification fails. Work items
-        with children cannot be deleted.
+      description: Committed deletion remains successful if notification fails.
       parameters:
         - name: job_id
           in: path
@@ -7584,6 +7271,8 @@ paths:
     get:
       operationId: readHonchoSession
       summary: Read Honcho enrollment and delivery status
+      tags:
+        - honcho
       parameters:
         - name: session_id
           in: path
@@ -7618,6 +7307,8 @@ paths:
     post:
       operationId: changeHonchoSession
       summary: Change Honcho delivery for this session
+      tags:
+        - honcho
       parameters:
         - name: session_id
           in: path
@@ -9166,10 +8857,387 @@ paths:
         description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
+  /extensions/proxy/v1/messages:
+    post:
+      operationId: createProxyMessage
+      summary: Run a stateless Anthropic Messages request
+      tags:
+        - proxy
+      parameters:
+        - name: beta
+          in: query
+          required: false
+          description: Accepted and ignored, as Anthropic's SDKs send it.
+          schema:
+            type: string
+            maxLength: 16
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyAnthropicMessage'
+            text/event-stream:
+              itemSchema:
+                $ref: '#/components/schemas/ProxyMessagesSSE'
+        '400':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '401':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '403':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '405':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '406':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '413':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '415':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '502':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '503':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+      description:
+        Caller supplies full history, as for chat completions; the first
+        tool_use id carries opaque provider state and must be echoed exactly. An
+        image may name a file this proxy issued through the same profile; any
+        other file id is refused with 400 before the provider is called. Bearer
+        or x-api-key required unless anonymous loopback policy explicitly
+        enabled. No automatic replay after request admission.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProxyMessagesRequest'
+        description: UTF-8 JSON; unknown top-level fields are ignored.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+  /extensions/proxy/v1/files:
+    get:
+      operationId: listProxyFiles
+      summary: List the files this proxy issued, newest first
+      tags:
+        - proxy
+      parameters:
+        - name: beta
+          in: query
+          required: false
+          description: Accepted and ignored, as Anthropic's SDKs send it.
+          schema:
+            type: string
+            maxLength: 16
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyFiles'
+        '400':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '401':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '403':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '405':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '503':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+      description:
+        Anthropic Files API listing of the proxy's records; the bytes live only
+        with the provider.
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+    post:
+      operationId: uploadProxyFile
+      summary: Upload a file to the provider of the profile that keeps files
+      tags:
+        - proxy
+      parameters:
+        - name: beta
+          in: query
+          required: false
+          description: Accepted and ignored, as Anthropic's SDKs send it.
+          schema:
+            type: string
+            maxLength: 16
+        - name: x-albedo-profile
+          in: header
+          required: false
+          description:
+            The profile to upload through; required only when several saved
+            profiles keep files.
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyFile'
+        '400':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '401':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '403':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '405':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '413':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '500':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '502':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+      description:
+        Passes the multipart `file` part to the provider and records the id it
+        answers; the proxy keeps no copy. A file unused for 30 days is deleted
+        upstream.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  contentMediaType: application/octet-stream
+              required: [file]
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+  /extensions/proxy/v1/files/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[A-Za-z0-9_-]+$'
+    get:
+      operationId: getProxyFile
+      summary: Read one issued file's metadata
+      tags:
+        - proxy
+      parameters:
+        - name: beta
+          in: query
+          required: false
+          description: Accepted and ignored, as Anthropic's SDKs send it.
+          schema:
+            type: string
+            maxLength: 16
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyFile'
+        '400':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '401':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '403':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '404':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '405':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+      description: Anthropic file metadata from the proxy's record.
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+    delete:
+      operationId: deleteProxyFile
+      summary: Delete an issued file upstream, then forget it
+      tags:
+        - proxy
+      parameters:
+        - name: beta
+          in: query
+          required: false
+          description: Accepted and ignored, as Anthropic's SDKs send it.
+          schema:
+            type: string
+            maxLength: 16
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyFileDeleted'
+        '400':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '401':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '403':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '404':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '405':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '502':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+        '503':
+          description: Anthropic proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyMessagesError'
+      description:
+        A file the provider no longer has counts as deleted, so repeating the
+        request is safe.
+      x-albedo-audience: extension
+      x-albedo-recovery: repeat-identical-intent
   /extensions/run/sessions/{session_id}/jobs:
     get:
       operationId: listJobs
       summary: Read bounded live job observations and the jobs page
+      tags:
+        - run
       parameters:
         - name: session_id
           in: path
@@ -9201,6 +9269,8 @@ paths:
     get:
       operationId: listRecentJobs
       summary: Read the kernel's jobs, running and finished
+      tags:
+        - run
       description:
         What the session's kernel still knows of the jobs its run tool started,
         newest first, with up to 100 rows. Finished jobs stay for as long as the
@@ -9237,6 +9307,8 @@ paths:
     get:
       operationId: readJobOutput
       summary: Read a page of one job's output
+      tags:
+        - run
       description:
         Pages are byte ranges cut on character boundaries, so a reader that
         continues from `next_offset` loses none of what the job wrote; a running
@@ -9304,6 +9376,8 @@ paths:
     post:
       operationId: stopJob
       summary: Explicitly stop one observed process group
+      tags:
+        - run
       description:
         No automatic retry after response loss. Read the job collection before
         confirming another attempt. A successful response confirms the
@@ -9355,6 +9429,8 @@ paths:
     get:
       operationId: readQueue
       summary: Read what waits in the session's inbox and the queue page
+      tags:
+        - mail
       description:
         Every input the session has not read yet, in the order it will read
         them, the first 200 shown. Reading never loads the session's kernel.
@@ -9388,6 +9464,8 @@ paths:
     delete:
       operationId: clearQueue
       summary: Drop everything waiting in the session's inbox
+      tags:
+        - mail
       description:
         A person's waiting input is cancelled, as cancelling the input would.
         What the running turn already took stays with it.
@@ -9433,6 +9511,8 @@ paths:
     put:
       operationId: arrangeQueue
       summary: Put waiting inputs first, in the order given
+      tags:
+        - mail
       description:
         The listed inputs move to the front in this order; the rest keep their
         order after them. Ids that no longer wait are skipped.
@@ -9478,6 +9558,8 @@ paths:
     delete:
       operationId: dropQueued
       summary: Take one input out of the session's queue
+      tags:
+        - mail
       description:
         A person's input is cancelled, as cancelling the input would. Fails with
         404 `queue_item_not_found` when nothing with that id waits, including an
@@ -9529,6 +9611,8 @@ paths:
     post:
       operationId: moveQueuedFirst
       summary: Move one waiting input to the front of the queue
+      tags:
+        - mail
       parameters:
         - name: session_id
           in: path
@@ -9739,7 +9823,7 @@ paths:
   /settings/extensions:
     get:
       operationId: getExtensionSettings
-      summary: Read extensions settings
+      summary: Read extension defaults and the installed extensions
       tags:
         - settings
       responses:
@@ -9751,7 +9835,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ExtensionSettings'
+                $ref: '#/components/schemas/ExtensionSettingsRead'
         '400':
           $ref: '#/components/responses/Problem400'
         '401':
@@ -10297,132 +10381,6 @@ paths:
             $ref: '#/components/schemas/ID'
       x-albedo-audience: client
       x-albedo-recovery: safe-read
-  /sessions/{session_id}/events:
-    get:
-      operationId: watchSession
-      summary: Read session events
-      tags:
-        - sessions
-      responses:
-        '200':
-          description: Successful result.
-          headers:
-            ETag:
-              $ref: '#/components/headers/ETag'
-            Vary:
-              $ref: '#/components/headers/Vary'
-          content:
-            text/event-stream:
-              itemSchema:
-                $ref: '#/components/schemas/SessionSSE'
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '403':
-          $ref: '#/components/responses/Problem403'
-        '405':
-          $ref: '#/components/responses/Problem405'
-        '406':
-          $ref: '#/components/responses/Problem406'
-        '503':
-          $ref: '#/components/responses/Problem503'
-        '404':
-          $ref: '#/components/responses/Problem404'
-        '410':
-          $ref: '#/components/responses/Problem410'
-      parameters:
-        - name: session_id
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/ID'
-        - name: tail
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 0
-            maximum: 200
-            default: 100
-        - name: after_generation
-          in: query
-          required: false
-          schema:
-            $ref: '#/components/schemas/Generation'
-        - name: after_seq
-          in: query
-          required: false
-          schema:
-            $ref: '#/components/schemas/Counter'
-      x-albedo-audience: client
-      x-albedo-recovery: safe-read
-  /sessions/{session_id}/workspace:
-    post:
-      operationId: moveSessionWorkspace
-      summary: Move a session workspace
-      tags:
-        - sessions
-      responses:
-        '200':
-          description: Successful result.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SessionChange'
-        '400':
-          $ref: '#/components/responses/Problem400'
-        '401':
-          $ref: '#/components/responses/Problem401'
-        '403':
-          $ref: '#/components/responses/Problem403'
-        '405':
-          $ref: '#/components/responses/Problem405'
-        '406':
-          $ref: '#/components/responses/Problem406'
-        '503':
-          $ref: '#/components/responses/Problem503'
-        '413':
-          $ref: '#/components/responses/Problem413'
-        '415':
-          $ref: '#/components/responses/Problem415'
-        '404':
-          $ref: '#/components/responses/Problem404'
-        '409':
-          $ref: '#/components/responses/Problem409'
-        '412':
-          $ref: '#/components/responses/Problem412'
-        '428':
-          $ref: '#/components/responses/Problem428'
-      parameters:
-        - name: session_id
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/ID'
-        - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/AttachmentTokenOptional'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WorkspaceMoveRequest'
-        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
-      x-albedo-audience: client
-      x-albedo-recovery: no-automatic-replay
-      x-albedo-acp-other-clients: refused
-      x-albedo-problem-codes:
-        - invalid_request
-        - precondition_required
-        - precondition_failed
-        - configuration_changed
-        - family_changed
-        - workspace_invalid
-        - workspace_unavailable
-        - session_busy
-        - session_not_found
-        - request_unavailable
   /sessions/{session_id}/requests:
     get:
       operationId: getSessionRequests
@@ -10662,9 +10620,8 @@ components:
       type: http
       scheme: bearer
       description:
-        Daemon operator token, supplied out of band. Browser clients use fetch
-        for authenticated JSON and SSE. No query tokens or authentication
-        cookies.
+        Daemon operator token, supplied out of band. No query tokens or
+        authentication cookies.
     IrohCompanionBearer:
       type: http
       scheme: bearer
@@ -10832,12 +10789,13 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
-    Problem507:
-      description: Not enough free space or staging room
+    TransferRefused:
+      description:
+        A transfer route's refusal, naming this daemon's transfer protocol
       content:
         application/problem+json:
           schema:
-            $ref: '#/components/schemas/Problem'
+            $ref: '#/components/schemas/TransferProblem'
     Problem409:
       description: Conflicting intent, busy state or stale catalog
       content:
@@ -11463,7 +11421,7 @@ components:
     TransferPreflight:
       type: object
       additionalProperties: false
-      required: [available, reason, target_daemon, bytes, sessions, runs_there]
+      required: [available, reason, target_daemon, sessions, runs_there]
       properties:
         available: { type: boolean }
         reason:
@@ -11481,9 +11439,6 @@ components:
             `profile_unavailable`. Daemons before this field omit it.
         target_daemon:
           $ref: '#/components/schemas/TransferTargetDaemon'
-        bytes:
-          type: [integer, 'null']
-          description: The move's size, when known before export.
         sessions:
           type: array
           description:
@@ -11563,12 +11518,16 @@ components:
       additionalProperties: false
       required: [protocol, segments]
       description:
-        What a source's export would list, without the data. Each table is a
-        rows segment. An owner that carries files and no tables, but has files
-        to send, is one file segment, whose owner is checked as staging checks a
-        file's owner.
+        What a source's export would list, without the data, and what each
+        session it would move runs on. Each table is a rows segment. An owner
+        that carries files and no tables, but has files to send, is one file
+        segment, whose owner is checked as staging checks a file's owner.
       properties:
         protocol: { type: integer }
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransferSessionProfile'
         segments:
           type: array
           items:
@@ -11583,13 +11542,19 @@ components:
               columns:
                 type: array
                 items: { type: string }
-    TransferRunsThereRequest:
+    TransferActivation:
       type: object
       additionalProperties: false
-      required: [sessions]
+      required: [protocol, sessions]
       properties:
+        protocol:
+          type: integer
+          description:
+            The source's transfer protocol; another is refused with 422
+            `transfer_protocol`.
         sessions:
           type: array
+          description: What each session runs on here.
           items:
             $ref: '#/components/schemas/TransferSessionProfile'
         profiles:
@@ -11598,6 +11563,96 @@ components:
             Sessions to switch to another profile as they go live, session id to
             profile.
           additionalProperties: { type: string }
+        family:
+          $ref: '#/components/schemas/TransferFamily'
+    TransferFamily:
+      type: object
+      additionalProperties: false
+      required: [origin, host, stubs]
+      description:
+        The relatives each moved session left on the source, recorded as the
+        sessions go live, so "parent" and the names it addresses them by keep
+        resolving here to the same session ids.
+      properties:
+        origin:
+          type: string
+          description: The source daemon's identity.
+        host:
+          type: string
+          description: The source daemon's host name.
+        stubs:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [session_id, member, relation, name]
+            properties:
+              session_id:
+                $ref: '#/components/schemas/ID'
+              member:
+                $ref: '#/components/schemas/ID'
+              relation:
+                type: string
+                enum: [parent, child, sibling]
+              name: { type: string }
+    TransferFit:
+      type: object
+      additionalProperties: false
+      required: [session_id, ok, profile, model, problem, alternatives]
+      description:
+        Whether a session can run on this daemon on the profile it names; when
+        not, which is missing, and the profiles here offering its model.
+      properties:
+        session_id:
+          $ref: '#/components/schemas/ID'
+        ok:
+          type: boolean
+        profile:
+          type: string
+        model:
+          type: string
+        problem:
+          type: [string, 'null']
+          enum: [no_profile, no_model, null]
+        alternatives:
+          type: array
+          items:
+            type: string
+    TransferProblem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, detail, code, protocol]
+      description:
+        A refusal from a transfer route a source's move calls. It names this
+        daemon's transfer protocol, as every answer of those routes does, so a
+        source tells a daemon of another protocol, or one from before this rule,
+        which names none, from other refusals.
+      properties:
+        type:
+          const: about:blank
+        title:
+          type: string
+          maxLength: 256
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+          maxLength: 4096
+        code:
+          type: string
+          minLength: 1
+          maxLength: 100
+        protocol:
+          type: integer
+          minimum: 3
+        sessions:
+          type: array
+          description:
+            With `profile_unavailable` from activation, each session's fit here.
+          items:
+            $ref: '#/components/schemas/TransferFit'
     TransferSessionProfile:
       type: object
       additionalProperties: false
@@ -11661,7 +11716,7 @@ components:
           $ref: '#/components/schemas/MoveProgress'
         error:
           anyOf:
-            - $ref: '#/components/schemas/MoveError'
+            - $ref: '#/components/schemas/SafeReason'
             - type: 'null'
         target_session_id: { type: [string, 'null'] }
         target_home: { type: [string, 'null'] }
@@ -11696,8 +11751,8 @@ components:
         new_url:
           type: [string, 'null']
           description:
-            The webhook url on the target to point senders at; null when the
-            target has none.
+            The webhook url on the target to point senders at, its path joined
+            to the target's intake listener; null when the target has none.
         status:
           type: string
           enum: [pending, disarmed, failed]
@@ -11740,23 +11795,6 @@ components:
       properties:
         bytes_done: { type: integer, minimum: 0 }
         bytes_total: { type: integer, minimum: 0 }
-    MoveError:
-      type: object
-      additionalProperties: false
-      required: [code, detail]
-      properties:
-        code:
-          type: string
-          description:
-            Why the move failed. `transfer_target_older` is a target too old to
-            take a table version or column this daemon sends; moves go only from
-            an older daemon to a newer one. `transfer_unsupported` is a target
-            without an extension or table this daemon sends, because it is older
-            or the extension failed to load there.
-            `transfer_extension_unavailable` is a target whose extension failed
-            to load. The detail is the target's own refusal, naming the first
-            thing it lacks.
-        detail: { type: string }
     SessionMovePending:
       type: object
       additionalProperties: false
@@ -11810,37 +11848,26 @@ components:
               digest: { type: string, description: 'SHA-256, lowercase hex.' }
     TransferStatus:
       type: object
-      required: [state, bytes, received, rows, session_id, home, lost, error]
+      required:
+        [protocol, state, bytes, received, session_id, lost, error, intake_url]
       properties:
+        protocol:
+          type: integer
+          minimum: 3
+          description: This daemon's transfer protocol.
         state:
           type: string
-          enum:
-            [
-              staging,
-              ready,
-              importing,
-              installing,
-              active,
-              cancelling,
-              cancelled,
-            ]
+          enum: [staging, ready, importing, installing, active]
           description: importing and installing are still inert; active is live.
         bytes: { type: integer }
         received:
           type: array
           items: { type: integer }
-        rows:
-          type: object
-          required: [done, total]
-          properties:
-            done: { type: integer }
-            total: { type: integer }
         session_id:
           {
             type: string,
             description: 'The root session, the same id as on the source.',
           }
-        home: { type: string, description: This daemon's home. }
         lost:
           type: array
           items: { type: string }
@@ -11852,6 +11879,12 @@ components:
           properties:
             code: { type: string }
             detail: { type: string }
+        intake_url:
+          type: [string, 'null']
+          description:
+            Once the import is active, the origin of this daemon's intake
+            listener, which a moved binding's path is joined to for its url
+            here; null before then or without a listener.
     TerminalClose:
       type: object
       required:
@@ -12125,6 +12158,16 @@ components:
         - error
         - observed_at
       additionalProperties: false
+    QuotaLatest:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuotaObservation'
+          maxItems: 200
+      required: [items]
+      additionalProperties: false
     QuotaPage:
       type: object
       properties:
@@ -12180,7 +12223,7 @@ components:
             OS process id of the daemon VM. Clients check it against daemon.json
             when present. Absent from daemons that predate this field.
         protocol:
-          const: 4
+          const: 5
         state:
           type: string
           enum:
@@ -12230,13 +12273,6 @@ components:
               - version
             additionalProperties: false
           maxItems: 200
-        quota:
-          anyOf:
-            - type: array
-              items:
-                $ref: '#/components/schemas/QuotaObservation'
-              maxItems: 200
-            - type: 'null'
         notices:
           type: array
           items:
@@ -12259,15 +12295,6 @@ components:
               - message
             additionalProperties: false
           maxItems: 100
-        extension_inventory:
-          type: array
-          description:
-            Returned only with include=extensions. Includes disabled and
-            quarantined extensions; never prepares a session.
-          items:
-            $ref: '#/components/schemas/GlobalExtension'
-        quota_history:
-          $ref: '#/components/schemas/QuotaPage'
       required:
         - instance_id
         - protocol
@@ -12276,12 +12303,11 @@ components:
         - build
         - digest
         - extensions
-        - quota
         - notices
       additionalProperties: false
       examples:
         - instance_id: instance-1
-          protocol: 4
+          protocol: 5
           state: ready
           capabilities:
             durable_inputs: 1
@@ -12294,7 +12320,6 @@ components:
           extensions:
             - name: work
               version: 1
-          quota: null
           notices: []
     ShutdownRequest:
       type: object
@@ -12961,6 +12986,25 @@ components:
             type: boolean
       required: [defaults]
       additionalProperties: false
+    ExtensionSettingsRead:
+      description:
+        The saved defaults and the installed extensions they resolve to. The
+        ETag covers the defaults.
+      type: object
+      properties:
+        defaults:
+          type: object
+          additionalProperties:
+            type: boolean
+        inventory:
+          description:
+            Every installed extension, disabled and quarantined ones included;
+            never prepares a session.
+          type: array
+          items:
+            $ref: '#/components/schemas/GlobalExtension'
+      required: [defaults, inventory]
+      additionalProperties: false
     ExtensionSettingsPatch:
       type: object
       properties:
@@ -12998,26 +13042,6 @@ components:
         catalog revision.
       required: [catalog_session_id, catalog_revision, choices]
       additionalProperties: false
-    CachePrior:
-      type: object
-      properties:
-        provider:
-          $ref: '#/components/schemas/ID'
-        model:
-          anyOf:
-            - $ref: '#/components/schemas/ID'
-            - type: 'null'
-        ttl_seconds:
-          anyOf:
-            - type: integer
-              minimum: 0
-              maximum: 9007199254740991
-            - type: 'null'
-        source:
-          type: string
-          maxLength: 256
-      required: [provider, model, ttl_seconds, source]
-      additionalProperties: false
     ModelSettings:
       type: object
       properties:
@@ -13031,12 +13055,7 @@ components:
             type: integer
             minimum: 1
             maximum: 100000000
-        cache_ttl_priors:
-          type: array
-          items:
-            $ref: '#/components/schemas/CachePrior'
-          maxItems: 200
-      required: [raised_caps, cache_ttl_priors]
+      required: [raised_caps]
       additionalProperties: false
     ModelSettingsPatch:
       type: object
@@ -13472,37 +13491,9 @@ components:
           group_resources,
         ]
       additionalProperties: false
-    SettingsRead:
-      oneOf:
-        - $ref: '#/components/schemas/Settings'
-        - $ref: '#/components/schemas/ProviderSettings'
-        - $ref: '#/components/schemas/MCPSettings'
-        - $ref: '#/components/schemas/ExtensionSettings'
-        - $ref: '#/components/schemas/DeclaredSettings'
-        - $ref: '#/components/schemas/CapabilitySettings'
-        - $ref: '#/components/schemas/ModelSettings'
-        - $ref: '#/components/schemas/UISettings'
-    SettingsPatch:
-      anyOf:
-        - $ref: '#/components/schemas/ProviderSettingsPatch'
-        - $ref: '#/components/schemas/MCPSettingsPatch'
-        - $ref: '#/components/schemas/ExtensionSettingsPatch'
-        - $ref: '#/components/schemas/DeclaredSettingsPatch'
-        - $ref: '#/components/schemas/CapabilitySettingsPatch'
-        - $ref: '#/components/schemas/ModelSettingsPatch'
-        - $ref: '#/components/schemas/UISettingsPatch'
-      description:
-        The group query selects the one applicable patch schema. It is an error
-        to send fields for another group.
     SettingsApplication:
       type: object
       properties:
-        desired_revision:
-          $ref: '#/components/schemas/ID'
-        active_service_revision:
-          anyOf:
-            - $ref: '#/components/schemas/ID'
-            - type: 'null'
         composition_changed:
           type: boolean
           description:
@@ -13516,14 +13507,7 @@ components:
           enum: [passed, skipped, not_applicable]
         warnings:
           $ref: '#/components/schemas/Warnings'
-      required:
-        [
-          desired_revision,
-          active_service_revision,
-          composition_changed,
-          validation,
-          warnings,
-        ]
+      required: [composition_changed, validation, warnings]
       additionalProperties: false
     ProviderSettingsChange:
       type: object
@@ -13602,15 +13586,6 @@ components:
           $ref: '#/components/schemas/SettingsApplication'
       required: [group, resource, application]
       additionalProperties: false
-    SettingsChange:
-      oneOf:
-        - $ref: '#/components/schemas/ProviderSettingsChange'
-        - $ref: '#/components/schemas/MCPSettingsChange'
-        - $ref: '#/components/schemas/ExtensionSettingsChange'
-        - $ref: '#/components/schemas/DeclaredSettingsChange'
-        - $ref: '#/components/schemas/CapabilitySettingsChange'
-        - $ref: '#/components/schemas/ModelSettingsChange'
-        - $ref: '#/components/schemas/UISettingsChange'
     UsageDay:
       type: object
       description:
@@ -13986,7 +13961,25 @@ components:
           type: string
         stage:
           type: string
-          enum: [preparing, summarizing, merging, notes]
+          enum:
+            [
+              preparing,
+              pre_compact_hook,
+              summarizing,
+              merging,
+              notes,
+              post_compact_hook,
+            ]
+        hook:
+          description:
+            The hook a pre_compact_hook or post_compact_hook stage is running;
+            hooks.json's commands run as one, named hooks.json.
+          type: string
+        asking:
+          description:
+            Whether the pre_compact_hook stage's hook is waiting on the model's
+            reply to a question it asked.
+          type: boolean
         completed:
           type: integer
           minimum: 0
@@ -14109,9 +14102,6 @@ components:
         phase:
           type: string
           enum: [generating, running]
-        intent:
-          type: string
-          enum: [read, search, list, run, unknown]
         title:
           anyOf:
             - type: string
@@ -14122,14 +14112,13 @@ components:
         preview:
           $ref: '#/components/schemas/ProgressPreview'
       x-max-encoded-bytes: 8192
-      required: [call_id, tool_call_id, name, phase, intent]
+      required: [call_id, tool_call_id, name, phase]
       additionalProperties: false
       examples:
         - call_id: progress-1
           tool_call_id: null
           name: python
           phase: generating
-          intent: unknown
           title: 'find which go files label python cells'
           preview:
             offset_scalars: 0
@@ -14273,10 +14262,6 @@ components:
         role:
           type: string
           maxLength: 512
-        started_by:
-          anyOf:
-            - $ref: '#/components/schemas/ID'
-            - type: 'null'
         address:
           anyOf:
             - type: string
@@ -14377,6 +14362,7 @@ components:
       required:
         [
           id,
+          configuration_etag,
           name,
           automatic_name,
           workspace,
@@ -14389,7 +14375,6 @@ components:
           created_at,
           activity_at,
           role,
-          started_by,
           provider_profile,
           model,
           effort,
@@ -14478,7 +14463,6 @@ components:
                 archived: false
                 opens: 0
               current_progress: []
-              active_output: []
               activity:
                 lines: []
                 output_scalars: 0
@@ -14489,6 +14473,9 @@ components:
               cursor:
                 generation: J6kYj6IGcXyP3eMIp-WL3A
                 sequence: 0
+              configuration_etag: '"config-1"'
+              role: root
+              fast: false
           next: null
     SelectionOverrides:
       type: object
@@ -14558,33 +14545,29 @@ components:
         Null map entry clears that override. Null entire map clears all
         overrides of that kind.
       additionalProperties: false
-    SessionSelection:
+    EffectiveSelection:
+      description:
+        Whether each discovered capability is enabled for this session once
+        overrides and defaults are applied.
       type: object
       properties:
-        overrides:
-          $ref: '#/components/schemas/SelectionOverrides'
-        effective:
+        extensions:
           type: object
-          properties:
-            extensions:
-              type: object
-              additionalProperties:
-                type: boolean
-            skills:
-              type: object
-              additionalProperties:
-                type: boolean
-            instructions:
-              type: object
-              additionalProperties:
-                type: boolean
-            mcp:
-              type: object
-              additionalProperties:
-                type: boolean
-          required: [extensions, skills, instructions, mcp]
-          additionalProperties: false
-      required: [overrides, effective]
+          additionalProperties:
+            type: boolean
+        skills:
+          type: object
+          additionalProperties:
+            type: boolean
+        instructions:
+          type: object
+          additionalProperties:
+            type: boolean
+        mcp:
+          type: object
+          additionalProperties:
+            type: boolean
+      required: [extensions, skills, instructions, mcp]
       additionalProperties: false
     FastMode:
       type: object
@@ -14790,9 +14773,14 @@ components:
             Independently replace or clear the assistant display identity.
         catalog_revision:
           $ref: '#/components/schemas/ID'
+        workspace:
+          $ref: '#/components/schemas/Workspace'
+        family_revision:
+          $ref: '#/components/schemas/ID'
       description: >-
-        Skill and instruction changes require catalog_revision. All fields
-        validate and commit together.
+        Skill and instruction changes require catalog_revision. Moving the
+        workspace takes workspace and family_revision alone. All fields validate
+        and commit together.
       additionalProperties: false
       examples:
         - selection:
@@ -14801,18 +14789,6 @@ components:
             skills:
               candidate-1: false
           catalog_revision: discovery-1
-    WorkspaceMoveRequest:
-      type: object
-      properties:
-        workspace:
-          $ref: '#/components/schemas/Workspace'
-        family_revision:
-          $ref: '#/components/schemas/ID'
-      required: [workspace, family_revision]
-      additionalProperties: false
-      examples:
-        - workspace: /workspace/other-project
-          family_revision: family-1
     NewSessionRequest:
       type: object
       properties:
@@ -15121,66 +15097,6 @@ components:
           creation,
           decided_at,
           deleted_at,
-        ]
-      additionalProperties: false
-    WorkspaceChange:
-      type: object
-      properties:
-        desired:
-          $ref: '#/components/schemas/Workspace'
-        active:
-          $ref: '#/components/schemas/Workspace'
-        state:
-          type: string
-          enum: [deferred, applying]
-        revision:
-          $ref: '#/components/schemas/ID'
-      required: [desired, active, state, revision]
-      additionalProperties: false
-    QuarantineDiagnostic:
-      type: object
-      properties:
-        id:
-          $ref: '#/components/schemas/ID'
-        reason:
-          $ref: '#/components/schemas/SafeReason'
-      required: [id, reason]
-      additionalProperties: false
-    Composition:
-      type: object
-      properties:
-        desired_revision:
-          $ref: '#/components/schemas/ID'
-        loaded_revision:
-          anyOf:
-            - $ref: '#/components/schemas/ID'
-            - type: 'null'
-        needs_reload:
-          type: boolean
-        dependencies:
-          type: object
-          additionalProperties:
-            type: array
-            items:
-              $ref: '#/components/schemas/ID'
-            maxItems: 200
-        quarantine:
-          type: array
-          items:
-            $ref: '#/components/schemas/QuarantineDiagnostic'
-          maxItems: 200
-        availability:
-          type: object
-          additionalProperties:
-            type: boolean
-      required:
-        [
-          desired_revision,
-          loaded_revision,
-          needs_reload,
-          dependencies,
-          quarantine,
-          availability,
         ]
       additionalProperties: false
     HonchoSession:
@@ -15661,14 +15577,6 @@ components:
             - type: number
               minimum: 0
             - type: 'null'
-        context_window_tokens:
-          anyOf:
-            - $ref: '#/components/schemas/Counter'
-            - type: 'null'
-        cache_ttl_seconds:
-          anyOf:
-            - $ref: '#/components/schemas/Counter'
-            - type: 'null'
         size:
           description: >-
             Set when the token counts are a strategy's size for a request no
@@ -15715,8 +15623,6 @@ components:
           total_tokens,
           elapsed_ms,
           tokens_per_second,
-          context_window_tokens,
-          cache_ttl_seconds,
           cache_fade,
         ]
       additionalProperties: false
@@ -15783,20 +15689,17 @@ components:
               anyOf:
                 - $ref: '#/components/schemas/Creation'
                 - type: 'null'
-            revision:
-              $ref: '#/components/schemas/ID'
             family_revision:
               $ref: '#/components/schemas/ID'
-            configuration_resource:
-              $ref: '#/components/schemas/SessionConfigurationResource'
-            workspace_change:
+            context_window:
+              description:
+                Tokens this session compacts against when it overrides the
+                model's window; null follows the model.
               anyOf:
-                - $ref: '#/components/schemas/WorkspaceChange'
+                - $ref: '#/components/schemas/Counter'
                 - type: 'null'
-            selection:
-              $ref: '#/components/schemas/SessionSelection'
-            composition:
-              $ref: '#/components/schemas/Composition'
+            effective_selection:
+              $ref: '#/components/schemas/EffectiveSelection'
             kernel:
               $ref: '#/components/schemas/Kernel'
             side_question:
@@ -15832,12 +15735,9 @@ components:
           required:
             [
               creation,
-              revision,
               family_revision,
-              configuration_resource,
-              workspace_change,
-              selection,
-              composition,
+              context_window,
+              effective_selection,
               kernel,
               pending_inputs,
               input_order,
@@ -15909,47 +15809,7 @@ components:
               provider_profile: personal
               model: example-model
               effort: null
-          revision: config-1
           family_revision: family-1
-          configuration_resource:
-            url: /sessions/01a0fcea-2b00-7000-8000-000000000001/configuration
-            etag: '"session-config-1"'
-            value:
-              id: 01a0fcea-2b00-7000-8000-000000000001
-              name: New session
-              workspace: /workspace/project
-              provider_profile: personal
-              model: example-model
-              effort: null
-              preferences:
-                pinned: false
-                pin_order: null
-                archived: false
-              selection:
-                extensions: {}
-                skills: {}
-                instructions: {}
-                mcp: {}
-              revision: config-1
-          workspace_change: null
-          selection:
-            overrides:
-              extensions: {}
-              skills: {}
-              instructions: {}
-              mcp: {}
-            effective:
-              extensions: {}
-              skills: {}
-              instructions: {}
-              mcp: {}
-          composition:
-            desired_revision: composition-1
-            loaded_revision: null
-            needs_reload: true
-            dependencies: {}
-            quarantine: []
-            availability: {}
           kernel:
             instance_id: null
             state: none
@@ -15971,8 +15831,6 @@ components:
             total_tokens: null
             elapsed_ms: null
             tokens_per_second: null
-            context_window_tokens: null
-            cache_ttl_seconds: null
             cache_fade: []
           history:
             items: []
@@ -15980,11 +15838,15 @@ components:
             newer: null
             high_water: 0
           glances: []
-    SessionRead:
-      oneOf:
-        - $ref: '#/components/schemas/Session'
-        - $ref: '#/components/schemas/SessionConfiguration'
-        - $ref: '#/components/schemas/SessionStatusRead'
+          effective_selection:
+            extensions: {}
+            skills: {}
+            instructions: {}
+            mcp: {}
+          context_window: null
+          configuration_etag: '"session-config-1"'
+          role: root
+          fast: false
     SessionStatusRead:
       type: object
       properties:
@@ -16009,46 +15871,6 @@ components:
         composition read. Kernel job changes and glance changes also arrive on
         the session stream, so this is a safety read rather than the cadence.
       required: [id, cursor, status, kernel, usage, glances]
-      additionalProperties: false
-    SessionChange:
-      type: object
-      properties:
-        session:
-          $ref: '#/components/schemas/Session'
-        move:
-          anyOf:
-            - type: object
-              properties:
-                applied_count:
-                  $ref: '#/components/schemas/Counter'
-                deferred_count:
-                  $ref: '#/components/schemas/Counter'
-                applied_ids:
-                  type: array
-                  items:
-                    $ref: '#/components/schemas/ID'
-                  maxItems: 200
-                deferred_ids:
-                  type: array
-                  items:
-                    $ref: '#/components/schemas/ID'
-                  maxItems: 200
-                truncated:
-                  type: boolean
-                warnings:
-                  $ref: '#/components/schemas/Warnings'
-              required:
-                [
-                  applied_count,
-                  deferred_count,
-                  applied_ids,
-                  deferred_ids,
-                  truncated,
-                  warnings,
-                ]
-              additionalProperties: false
-            - type: 'null'
-      required: [session, move]
       additionalProperties: false
     Visit:
       type: object
@@ -16921,6 +16743,11 @@ components:
       additionalProperties: false
     InterruptRequest:
       type: object
+      description:
+        run_id stops that run if it still runs, and through_input_order cancels
+        the waiting inputs accepted up to that order; send both to stop only
+        what the caller observed. Omit both to stop whatever runs when the
+        session handles the request, and every input accepted by then.
       properties:
         run_id:
           anyOf:
@@ -16928,7 +16755,6 @@ components:
             - type: 'null'
         through_input_order:
           $ref: '#/components/schemas/Counter'
-      required: [run_id, through_input_order]
       additionalProperties: false
     Interruption:
       type: object
@@ -17471,8 +17297,7 @@ components:
               user,
               assistant,
               thinking,
-              tool_call,
-              tool_result,
+              tool,
               note,
               continuation,
               compaction,
@@ -17534,11 +17359,15 @@ components:
                     - type: 'null'
                 status:
                   type: string
-                  enum: [completed, failed]
+                  enum: [running, completed, failed]
                   description:
-                    Outcome of the whole call, derived from the stored result
-                    exactly as the live tool event's status, so rows recorded
-                    before this field have it too.
+                    Whether the call is still running or settled with a
+                    completed or failed outcome.
+                started_at:
+                  anyOf:
+                    - $ref: '#/components/schemas/Timestamp'
+                    - type: 'null'
+                  description: When the tool call was issued, when recorded.
               required: [name, tool_call_id, progress_call_id, status]
               additionalProperties: false
             - type: 'null'
@@ -17600,6 +17429,13 @@ components:
             - type: 'null'
         high_water:
           $ref: '#/components/schemas/Counter'
+        turn_outcomes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SafeReason'
+          description:
+            Recorded failure outcomes for failed turns whose entries appear on
+            this page, keyed by run ID.
       x-max-content-bytes: 262144
       required: [items, older, newer, high_water]
       additionalProperties: false
@@ -17643,6 +17479,13 @@ components:
             - type: 'null'
         high_water:
           $ref: '#/components/schemas/Counter'
+        turn_outcomes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SafeReason'
+          description:
+            Recorded failure outcomes for failed turns whose entries appear on
+            this page, keyed by run ID.
       required: [items, older, newer, high_water]
       additionalProperties: false
     HistoryRead:
@@ -17796,10 +17639,6 @@ components:
             - type: string
               enum: [responses, chat_completions]
             - type: 'null'
-        context_window_tokens:
-          anyOf:
-            - $ref: '#/components/schemas/Counter'
-            - type: 'null'
         compaction:
           $ref: '#/components/schemas/ContextCompaction'
         sections:
@@ -17809,6 +17648,8 @@ components:
           maxItems: 1000
         media_tokens:
           $ref: '#/components/schemas/ContextMediaTokens'
+        window:
+          $ref: '#/components/schemas/ContextWindow'
         reason:
           anyOf:
             - $ref: '#/components/schemas/SafeReason'
@@ -17821,9 +17662,9 @@ components:
           provider,
           model,
           protocol,
-          context_window_tokens,
           compaction,
           sections,
+          window,
           reason,
         ]
       additionalProperties: false
@@ -18235,11 +18076,6 @@ components:
           description: More files changed than are listed.
       required: [checkout, base, files, truncated]
       additionalProperties: false
-    ContextRead:
-      oneOf:
-        - $ref: '#/components/schemas/ContextSummary'
-        - $ref: '#/components/schemas/ContextSectionPage'
-        - $ref: '#/components/schemas/RequestRecordPage'
     FormField:
       type: object
       properties:
@@ -18880,7 +18716,6 @@ components:
             - session
             - models
             - both
-            - personas
           default: both
       additionalProperties: false
     ReloadResult:
@@ -19031,21 +18866,12 @@ components:
           anyOf:
             - $ref: '#/components/schemas/ID'
             - type: 'null'
-        before_tokens:
-          anyOf:
-            - $ref: '#/components/schemas/Counter'
-            - type: 'null'
-        after_tokens:
-          anyOf:
-            - $ref: '#/components/schemas/Counter'
-            - type: 'null'
         evicted_entries:
           $ref: '#/components/schemas/Counter'
         summary:
           type: string
           maxLength: 32768
-      required:
-        [strategy, before_tokens, after_tokens, evicted_entries, summary]
+      required: [strategy, evicted_entries, summary]
       additionalProperties: false
     CompactionResult:
       type: object
@@ -19093,16 +18919,8 @@ components:
         efforts:
           type: array
           items:
-            type: object
-            properties:
-              id:
-                type: string
-                maxLength: 100
-              label:
-                type: string
-                maxLength: 256
-            required: [id, label]
-            additionalProperties: false
+            type: string
+            maxLength: 100
           maxItems: 100
         default_effort_source:
           type: string
@@ -19137,12 +18955,6 @@ components:
             minLength: 1
             maxLength: 100
           maxItems: 32
-        image_edge:
-          anyOf:
-            - type: integer
-              minimum: 1
-              maximum: 65536
-            - type: 'null'
         raised:
           type: boolean
         compact_at:
@@ -19152,8 +18964,6 @@ components:
           description:
             The window the user saved for this model, below its own; null or
             absent follows the model.
-        cap_key:
-          $ref: '#/components/schemas/ID'
         cache_policy:
           type: object
           properties:
@@ -19171,10 +18981,6 @@ components:
         source:
           type: string
           maxLength: 256
-        observed_at:
-          anyOf:
-            - $ref: '#/components/schemas/Timestamp'
-            - type: 'null'
       required:
         [
           id,
@@ -19185,27 +18991,26 @@ components:
           max_context_tokens,
           max_output_tokens,
           input_modalities,
-          image_edge,
           raised,
-          cap_key,
           cache_policy,
           source,
-          observed_at,
         ]
       additionalProperties: false
+    CachePolicyLayerName:
+      type: string
+      enum:
+        - default
+        - remote
+        - cache-ttl
+        - context-limits
+        - local
     CachePolicyEntry:
       type: object
       properties:
         id:
           $ref: '#/components/schemas/ID'
         layer:
-          type: string
-          enum:
-            - default
-            - remote
-            - cache-ttl
-            - context-limits
-            - local
+          $ref: '#/components/schemas/CachePolicyLayerName'
         match:
           type: object
           properties:
@@ -19324,13 +19129,7 @@ components:
       type: object
       properties:
         name:
-          type: string
-          enum:
-            - default
-            - remote
-            - cache-ttl
-            - context-limits
-            - local
+          $ref: '#/components/schemas/CachePolicyLayerName'
         path:
           type: string
           maxLength: 16384
@@ -20299,9 +20098,12 @@ components:
         exit_code:
           type: [integer, 'null']
         output:
+          description:
+            The first 4 KiB of the output, cut on a character boundary. Read the
+            rest from the output route; output_bytes says how much there is.
           type: string
-          maxLength: 65536
-          x-max-utf8-bytes: 65536
+          maxLength: 4096
+          x-max-utf8-bytes: 4096
         output_bytes:
           type: integer
           minimum: 0
@@ -20441,9 +20243,26 @@ components:
           $ref: '#/components/schemas/Counter'
         data:
           type: object
+          description:
+            Notice that a durable history entry landed. Clients read the
+            authoritative entry from GET /sessions/{id}/history.
           properties:
-            entry:
-              $ref: '#/components/schemas/HistoryEntry'
+            entry_id:
+              $ref: '#/components/schemas/ID'
+            position:
+              $ref: '#/components/schemas/Counter'
+            kind:
+              type: string
+              enum:
+                - user
+                - assistant
+                - thinking
+                - tool
+                - note
+                - compaction
+                - continuation
+                - image_fit
+                - shell_command
             replaces_live_ids:
               type: array
               description:
@@ -20454,7 +20273,7 @@ components:
               items:
                 $ref: '#/components/schemas/ID'
               maxItems: 256
-          required: [entry]
+          required: [entry_id, position, kind, replaces_live_ids]
           additionalProperties: false
       required: [type, sequence, data]
       additionalProperties: false
@@ -20486,38 +20305,19 @@ components:
           $ref: '#/components/schemas/Counter'
         data:
           type: object
+          description:
+            Notice that a tool call completed and its durable entry landed.
+            Clients read arguments, result and trace from GET
+            /sessions/{id}/history.
           properties:
+            entry_id:
+              $ref: '#/components/schemas/ID'
+            position:
+              $ref: '#/components/schemas/Counter'
             tool_call_id:
               $ref: '#/components/schemas/ID'
             progress_call_id:
               $ref: '#/components/schemas/ID'
-            name:
-              type: string
-              maxLength: 100
-            title:
-              anyOf:
-                - type: string
-                  maxLength: 160
-                - type: 'null'
-            arguments:
-              $ref: '#/components/schemas/DynamicJSON'
-            result:
-              $ref: '#/components/schemas/DynamicJSON'
-            trace:
-              anyOf:
-                - $ref: '#/components/schemas/ToolTrace'
-                - type: 'null'
-            content_complete:
-              type: boolean
-              description: >-
-                False when the arguments exceed 64 KiB or the encoded arguments,
-                result and trace exceed 64 KiB plus the trace's snapshots
-                (counted up to 256 KiB). Arguments, result and trace are then
-                null; read the call from history through reference.
-            reference:
-              anyOf:
-                - $ref: '#/components/schemas/ContentReference'
-                - type: 'null'
             session_tool_calls:
               description:
                 Committed tool results in the session, this one included; null
@@ -20532,19 +20332,8 @@ components:
               description:
                 Outcome of the whole call. progress_call_id equals the call_id
                 of any progress for this call, is unique within the session, and
-                exists even when no progress was sent. Always sent by daemons
-                with capability acp_attachment.
-          required:
-            [
-              tool_call_id,
-              progress_call_id,
-              name,
-              arguments,
-              result,
-              trace,
-              content_complete,
-              reference,
-            ]
+                exists even when no progress was sent.
+          required: [entry_id, position, tool_call_id, progress_call_id, status]
           additionalProperties: false
       required: [type, sequence, data]
       additionalProperties: false
@@ -20558,19 +20347,13 @@ components:
         data:
           type: object
           properties:
-            entry_id:
-              $ref: '#/components/schemas/ID'
             origin:
               type: string
               maxLength: 256
             text:
               type: string
               maxLength: 262144
-            mail:
-              anyOf:
-                - $ref: '#/components/schemas/MailMetadata'
-                - type: 'null'
-          required: [entry_id, origin, text, mail]
+          required: [origin, text]
           additionalProperties: false
       required: [type, sequence, data]
       additionalProperties: false
@@ -20657,6 +20440,10 @@ components:
               $ref: '#/components/schemas/Counter'
             truncated:
               type: boolean
+            outcome:
+              anyOf:
+                - $ref: '#/components/schemas/SafeReason'
+                - type: 'null'
           required: [run_id, state, input_ids, input_count, truncated]
           additionalProperties: false
       required: [type, sequence, data]
@@ -20708,7 +20495,7 @@ components:
           properties:
             kind:
               type: string
-              enum: [session, settings, catalog, context, extension]
+              enum: [session, settings, catalog, context, extension, compaction]
             url:
               $ref: '#/components/schemas/ResourceURL'
           required: [kind, url]
@@ -20887,47 +20674,7 @@ components:
                 provider_profile: personal
                 model: example-model
                 effort: null
-            revision: config-1
             family_revision: family-1
-            configuration_resource:
-              url: /sessions/01a0fcea-2b00-7000-8000-000000000001/configuration
-              etag: '"session-config-1"'
-              value:
-                id: 01a0fcea-2b00-7000-8000-000000000001
-                name: New session
-                workspace: /workspace/project
-                provider_profile: personal
-                model: example-model
-                effort: null
-                preferences:
-                  pinned: false
-                  pin_order: null
-                  archived: false
-                selection:
-                  extensions: {}
-                  skills: {}
-                  instructions: {}
-                  mcp: {}
-                revision: config-1
-            workspace_change: null
-            selection:
-              overrides:
-                extensions: {}
-                skills: {}
-                instructions: {}
-                mcp: {}
-              effective:
-                extensions: {}
-                skills: {}
-                instructions: {}
-                mcp: {}
-            composition:
-              desired_revision: composition-1
-              loaded_revision: null
-              needs_reload: true
-              dependencies: {}
-              quarantine: []
-              availability: {}
             kernel:
               instance_id: null
               state: none
@@ -20949,8 +20696,6 @@ components:
               total_tokens: null
               elapsed_ms: null
               tokens_per_second: null
-              context_window_tokens: null
-              cache_ttl_seconds: null
               cache_fade: []
             history:
               items: []
@@ -20958,6 +20703,15 @@ components:
               newer: null
               high_water: 0
             glances: []
+            effective_selection:
+              extensions: {}
+              skills: {}
+              instructions: {}
+              mcp: {}
+            context_window: null
+            configuration_etag: '"session-config-1"'
+            role: root
+            fast: false
     FailureBatch:
       type: object
       properties:
@@ -21140,7 +20894,6 @@ components:
                   interrupt_requested: false
                   blocking_reason: null
                 current_progress: []
-                active_output: []
                 activity:
                   lines: []
                   output_scalars: 0
@@ -21148,44 +20901,6 @@ components:
                   observed_at: '2026-10-02T14:00:00Z'
                   latest_input: null
                   latest_answer: null
-    SessionSSE:
-      type: object
-      properties:
-        data:
-          type: string
-          contentMediaType: application/json
-          contentSchema:
-            $ref: '#/components/schemas/SessionBatch'
-      description:
-        One parsed SSE event. Decode data as JSON and validate SessionBatch
-        separately; contentSchema is not asserted by ordinary JSON Schema
-        validation. No event, id or retry fields are emitted.
-      required: [data]
-      additionalProperties: false
-      examples:
-        - data:
-            '{"generation":"J6kYj6IGcXyP3eMIp-WL3A","cursor":0,"events":[{"type":"reset","data":{"reason":"initial"}}],"snapshot":{"id":"01a0fcea-2b00-7000-8000-000000000001","name":"New
-            session","automatic_name":"New
-            session","workspace":"/workspace/project","location":{"host":null,"user":null,"path":"/workspace/project","label":null},"parent_id":null,"root_id":"01a0fcea-2b00-7000-8000-000000000001","address":null,"depth":0,"closed":false,"created_at":"2026-10-02T14:00:00Z","activity_at":"2026-10-02T14:00:00Z","provider_profile":"personal","model":"example-model","effort":null,"status":{"phase":"idle","run_id":null,"interrupt_requested":false,"blocking_reason":null},"preview":{"text":"","transcript_count":0,"truncated":false},"preferences":{"pinned":false,"pin_order":null,"archived":false,"opens":0},"current_progress":[],"activity":{"lines":[],"output_scalars":0,"output_utf8_bytes":0,"observed_at":"2026-10-02T14:00:00Z","latest_input":null,"latest_answer":null},"cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"creation":{"submitted":{"kind":"new","workspace":"/workspace/project","name":null,"provider_profile":null,"model":null,"effort":null},"resolved":{"workspace":"/workspace/project","provider_profile":"personal","model":"example-model","effort":null}},"revision":"config-1","family_revision":"family-1","configuration_resource":{"url":"/sessions/01a0fcea-2b00-7000-8000-000000000001/configuration","etag":"\"session-config-1\"","value":{"id":"01a0fcea-2b00-7000-8000-000000000001","name":"New
-            session","workspace":"/workspace/project","provider_profile":"personal","model":"example-model","effort":null,"preferences":{"pinned":false,"pin_order":null,"archived":false},"selection":{"extensions":{},"skills":{},"instructions":{},"mcp":{}},"revision":"config-1"}},"workspace_change":null,"selection":{"overrides":{"extensions":{},"skills":{},"instructions":{},"mcp":{}},"effective":{"extensions":{},"skills":{},"instructions":{},"mcp":{}}},"composition":{"desired_revision":"composition-1","loaded_revision":null,"needs_reload":true,"dependencies":{},"quarantine":[],"availability":{}},"kernel":{"instance_id":null,"state":"none","stage":null,"build":null,"stale":false,"staleness_reasons":[],"live_job_count":0,"running_jobs":[]},"pending_inputs":[],"input_order":0,"usage":{"model":null,"observed_at":null,"prompt_tokens":null,"cached_prompt_tokens":null,"cache_write_tokens":null,"completion_tokens":null,"total_tokens":null,"elapsed_ms":null,"tokens_per_second":null,"context_window_tokens":null,"cache_ttl_seconds":null,"cache_fade":[]},"history":{"items":[],"older":null,"newer":null,"high_water":0},"glances":[]}}'
-        - data: '{"generation":"J6kYj6IGcXyP3eMIp-WL3A","cursor":1,"events":[{"type":"input","sequence":1,"data":{"input":{"id":"01a0fcea-2b00-7000-8000-000000000002","session_id":"01a0fcea-2b00-7000-8000-000000000001","kind":"message","admission":"accepted","http_status":202,"problem":null,"accepted_at":"2026-10-02T14:00:00Z","acceptance_order":1,"delivery":"pending","blocking_reason":null,"transcript_position":null,"turn":null,"client_id":"draft-1"}}}]}'
-    CollectionSSE:
-      type: object
-      properties:
-        data:
-          type: string
-          contentMediaType: application/json
-          contentSchema:
-            $ref: '#/components/schemas/CollectionBatch'
-      description:
-        One parsed SSE event. Decode data as JSON and validate CollectionBatch
-        separately; contentSchema is not asserted by ordinary JSON Schema
-        validation. No event, id or retry fields are emitted.
-      required: [data]
-      additionalProperties: false
-      examples:
-        - data: '{"events":[{"type":"ready","data":{}},{"type":"reset","data":{"reason":"initial"}}]}'
-        - data: '{"events":[{"type":"activity","data":{"session_id":"01a0fcea-2b00-7000-8000-000000000001","cursor":{"generation":"J6kYj6IGcXyP3eMIp-WL3A","sequence":0},"status":{"phase":"idle","run_id":null,"interrupt_requested":false,"blocking_reason":null},"current_progress":[],"activity":{"lines":[],"output_scalars":0,"output_utf8_bytes":0,"observed_at":"2026-10-02T14:00:00Z","latest_input":null,"latest_answer":null}}}]}'
     WorkItem:
       type: object
       properties:
@@ -22675,9 +22390,148 @@ components:
           $ref: '#/components/schemas/Counter'
       required: [prompt_tokens, completion_tokens, total_tokens]
       additionalProperties: false
+    ProxyMessagesError:
+      type: object
+      properties:
+        type:
+          const: error
+        error:
+          type: object
+          properties:
+            type:
+              type: string
+              maxLength: 100
+            message:
+              type: string
+              maxLength: 4096
+          required: [type, message]
+          additionalProperties: false
+      required: [type, error]
+      additionalProperties: false
+    ProxyMessagesRequest:
+      type: object
+      properties:
+        model:
+          type: string
+          minLength: 1
+          maxLength: 577
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                enum: [user, assistant]
+              content:
+                anyOf:
+                  - type: string
+                  - type: array
+                    items:
+                      type: object
+            required: [role, content]
+        max_tokens:
+          type: integer
+          minimum: 1
+        stream:
+          type: boolean
+      required: [model, messages]
+    ProxyAnthropicMessage:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          const: message
+        role:
+          const: assistant
+        model:
+          type: string
+          maxLength: 577
+        content:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                enum: [text, thinking, tool_use]
+            required: [type]
+        stop_reason:
+          enum: [end_turn, tool_use, max_tokens, refusal]
+        stop_sequence:
+          type: 'null'
+        usage:
+          type: object
+          properties:
+            input_tokens:
+              $ref: '#/components/schemas/Counter'
+            output_tokens:
+              $ref: '#/components/schemas/Counter'
+            cache_read_input_tokens:
+              $ref: '#/components/schemas/Counter'
+            cache_creation_input_tokens:
+              $ref: '#/components/schemas/Counter'
+          required:
+            - input_tokens
+            - output_tokens
+            - cache_read_input_tokens
+            - cache_creation_input_tokens
+      required:
+        [id, type, role, model, content, stop_reason, stop_sequence, usage]
+    ProxyFile:
+      type: object
+      properties:
+        id:
+          type: string
+          maxLength: 256
+        type:
+          const: file
+        filename:
+          type: string
+        mime_type:
+          type: string
+        size_bytes:
+          $ref: '#/components/schemas/Counter'
+        created_at:
+          type: string
+          format: date-time
+        downloadable:
+          type: boolean
+      required:
+        [id, type, filename, mime_type, size_bytes, created_at, downloadable]
+      additionalProperties: false
+    ProxyFiles:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProxyFile'
+        first_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+        last_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+        has_more:
+          type: boolean
+      required: [data, first_id, last_id, has_more]
+      additionalProperties: false
+    ProxyFileDeleted:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          const: file_deleted
+      required: [id, type]
+      additionalProperties: false
     ProxyError:
       type: object
       properties:
+        type:
+          const: error
         error:
           type: object
           properties:
@@ -22839,6 +22693,25 @@ components:
             - type: 'null'
       required: [id, object, created, model, choices]
       additionalProperties: false
+    ProxyMessagesSSE:
+      type: object
+      properties:
+        event:
+          enum:
+            - message_start
+            - content_block_start
+            - content_block_delta
+            - content_block_stop
+            - message_delta
+            - message_stop
+            - error
+        data:
+          type: string
+          contentMediaType: application/json
+      required: [event, data]
+      description:
+        Anthropic Messages stream events; each data object's `type` repeats its
+        event name.
     ProxySSE:
       type: object
       properties:
@@ -22901,6 +22774,23 @@ components:
           type: array
           items:
             type: string
+        architecture:
+          description:
+            What the model reads and writes, as OpenRouter lists it. Present
+            only when a catalog lists the model's input modalities.
+          type: object
+          properties:
+            input_modalities:
+              type: array
+              minItems: 1
+              items:
+                type: string
+            output_modalities:
+              type: array
+              items:
+                const: text
+          required: [input_modalities, output_modalities]
+          additionalProperties: false
       required: [id, object, created, owned_by, efforts]
       additionalProperties: false
     AdmissionProblem:
@@ -23074,6 +22964,39 @@ components:
           $ref: '#/components/schemas/SessionConfigurationResource'
         application:
           $ref: '#/components/schemas/ConfigurationApplication'
+        move:
+          anyOf:
+            - type: object
+              properties:
+                applied_count:
+                  $ref: '#/components/schemas/Counter'
+                deferred_count:
+                  $ref: '#/components/schemas/Counter'
+                applied_ids:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ID'
+                  maxItems: 200
+                deferred_ids:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ID'
+                  maxItems: 200
+                truncated:
+                  type: boolean
+                warnings:
+                  $ref: '#/components/schemas/Warnings'
+              required:
+                [
+                  applied_count,
+                  deferred_count,
+                  applied_ids,
+                  deferred_ids,
+                  truncated,
+                  warnings,
+                ]
+              additionalProperties: false
+            - type: 'null'
       required:
         - resource
         - application

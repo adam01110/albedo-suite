@@ -119,11 +119,9 @@ func TestZedBrowserSignInClearsAStoredKey(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"application": map[string]any{
-				"active_service_revision": nil,
-				"composition_changed":     false,
-				"desired_revision":        "revision",
-				"validation":              "not_applicable",
-				"warnings":                []any{},
+				"composition_changed": false,
+				"validation":          "not_applicable",
+				"warnings":            []any{},
 			},
 			"group": "providers",
 			"resource": map[string]any{

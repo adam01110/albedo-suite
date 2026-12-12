@@ -191,7 +191,7 @@ fn with_ledger(c: Case, body: fn(store.Store) -> a) -> a {
     Nil
   })
   let found = body(ledger)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   found
 }
 

@@ -320,56 +320,97 @@ func (m *FolderPicker) highlighted() (folderRow, bool) {
 // folder's directories filtered by the last segment.
 func (m *FolderPicker) rebuild() {
 	before, _ := m.highlighted()
-	q := parseQuery(m.input.Value())
-	segment, listing := q.segment, q.kind == queryListing
+	query := parseQuery(m.input.Value())
 	m.rows, m.listed = nil, ""
 	var candidates []folderRow
-	switch q.kind {
+	switch query.kind {
 	case queryHosts:
 		m.section = "hosts"
 	case queryRecent:
 		m.section = "recent"
-		for _, f := range recentFolders(m.sessions, m.workspace(), time.Now()) {
-			host, p := daemon.SplitLocation(f.path)
-			candidates = append(candidates, folderRow{path: f.path, host: f.host, hostKey: host, name: path.Base(p), recent: true, age: f.last, repo: true})
-		}
+		candidates = m.recentFolderCandidates()
 	case queryListing:
-		m.listed = folderRequest(m.workspace(), q.dir)
-		m.section = "in " + m.homed(m.listed)
-		if l, ok := m.listing(); ok {
-			m.section = "in " + m.homed(l.Path)
-			host, _ := daemon.SplitLocation(l.Path)
-			for _, e := range l.Entries {
-				if e.Hidden && !strings.HasPrefix(segment, ".") {
-					continue
-				}
-				row := folderRow{path: joinPlace(l.Path, e.Name), name: e.Name, hostKey: host, host: m.labelOf(host), repo: e.VCS != ""}
-				if e.Modified > 0 {
-					row.age = &e.Modified
-				}
-				candidates = append(candidates, row)
-			}
-		}
+		candidates = m.listingFolderCandidates(query.dir, query.segment)
 	}
+	m.rows = filterFolderCandidates(candidates, query.segment)
+	if query.kind == queryRecent {
+		m.appendZoxide(m.zoxide[m.input.Value()])
+	}
+	if query.kind != queryListing {
+		m.rows = append(m.rows, hostRows(query.kind, query.segment, m.known())...)
+	}
+	m.selectRebuiltCursor(before.path, query.kind == queryListing, query.segment)
+}
+
+func (m *FolderPicker) recentFolderCandidates() []folderRow {
+	recent := recentFolders(m.sessions, m.workspace(), time.Now())
+	candidates := make([]folderRow, 0, len(recent))
+	for _, folder := range recent {
+		host, folderPath := daemon.SplitLocation(folder.path)
+		candidates = append(candidates, folderRow{
+			path:    folder.path,
+			host:    folder.host,
+			hostKey: host,
+			name:    path.Base(folderPath),
+			recent:  true,
+			age:     folder.last,
+			repo:    true,
+		})
+	}
+	return candidates
+}
+
+func (m *FolderPicker) listingFolderCandidates(dir, segment string) []folderRow {
+	m.listed = folderRequest(m.workspace(), dir)
+	m.section = "in " + m.homed(m.listed)
+	list, ok := m.listing()
+	if !ok {
+		return nil
+	}
+	m.section = "in " + m.homed(list.Path)
+	host, _ := daemon.SplitLocation(list.Path)
+	var candidates []folderRow
+	for _, entry := range list.Entries {
+		if entry.Hidden && !strings.HasPrefix(segment, ".") {
+			continue
+		}
+		row := folderRow{
+			path:    joinPlace(list.Path, entry.Name),
+			name:    entry.Name,
+			hostKey: host,
+			host:    m.labelOf(host),
+			repo:    entry.VCS != "",
+		}
+		if entry.Modified > 0 {
+			row.age = &entry.Modified
+		}
+		candidates = append(candidates, row)
+	}
+	return candidates
+}
+
+func filterFolderCandidates(candidates []folderRow, segment string) []folderRow {
 	names := make([]string, len(candidates))
 	for i, row := range candidates {
 		names[i] = row.name
 	}
-	for _, match := range fuzzyNames(segment, names) {
+	matches := fuzzyNames(segment, names)
+	rows := make([]folderRow, 0, len(matches))
+	for _, match := range matches {
 		row := candidates[match.index]
 		row.matched = match.matched
-		m.rows = append(m.rows, row)
+		rows = append(rows, row)
 	}
-	if q.kind == queryRecent {
-		m.appendZoxide(m.zoxide[m.input.Value()])
-	}
-	if q.kind != queryListing {
-		m.rows = append(m.rows, hostRows(q.kind, segment, m.known())...)
-	}
+	return rows
+}
+
+func (m *FolderPicker) selectRebuiltCursor(beforePath string, listing bool, segment string) {
 	m.cursor = 0
-	if i := slices.IndexFunc(m.rows, func(r folderRow) bool { return r.path == before.path }); i >= 0 {
+	if i := slices.IndexFunc(m.rows, func(r folderRow) bool { return r.path == beforePath }); i >= 0 {
 		m.cursor = i
-	} else if !listing && segment == "" && len(m.rows) > 1 && !m.rows[1].hostRow && !m.browse {
+		return
+	}
+	if !listing && segment == "" && len(m.rows) > 1 && !m.rows[1].hostRow && !m.browse {
 		m.cursor = 1 // the current folder leads; the likeliest move is the next
 	}
 }

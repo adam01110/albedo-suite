@@ -528,7 +528,7 @@ fn with_ledger(c: Case, uses: List(Use), body: fn(store.Store) -> a) -> a {
     Nil
   })
   let found = body(ledger)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   found
 }
 
@@ -622,276 +622,284 @@ pub fn main() -> Nil {
     "day buckets and totals follow the client's clock",
     100,
     case_generator(),
-    fn(c) {
-      let uses = all_rows(c)
-      let found =
-        with_ledger(c, uses, fn(ledger) {
-          usage_hours.summary(
-            ledger,
-            now_ms(c),
-            c.days,
-            offset_ms(c),
-            usage_hours.AllScopes,
-          )
-        })
-      let expected = expected_days(c, uses)
-      proptest.bump("days_" <> int.to_string(int.min(c.days, 7)))
-      proptest.bump("offset_" <> int.to_string(c.offset_minutes / 60))
-      let #(since, until) = window(c)
-      proptest.bump(
-        case
-          list.any(uses, fn(u) { u.hour_ms == since || u.hour_ms == until })
-        {
-          True -> "edge_row"
-          False -> "no_edge_row"
-        },
-      )
-      let assert Ok(summary) = found
-      case summary.days == expected {
-        True -> Nil
-        False ->
-          panic as {
-            "days differ at "
-            <> describe(c)
-            <> ": expected "
-            <> string.inspect(expected)
-            <> ", found "
-            <> string.inspect(summary.days)
-          }
-      }
-    },
+    fn(c) { days_follow_clock(c) },
   )
 
   proptest.check(
     "lines and scopes group the window as a dict does",
     100,
     case_generator(),
-    fn(c) {
-      let uses = all_rows(c)
-      let found =
-        with_ledger(c, uses, fn(ledger) {
-          usage_hours.summary(
-            ledger,
-            now_ms(c),
-            c.days,
-            offset_ms(c),
-            usage_hours.AllScopes,
-          )
-        })
-      let assert Ok(summary) = found
-      let lines = expected_lines(c, uses)
-      proptest.bump(case list.length(lines) > most_usage_lines {
-        True -> "lines_cut"
-        False -> "lines_whole"
-      })
-      assert summary.lines == list.take(lines, most_usage_lines)
-      assert summary.lines_truncated
-        == { list.length(lines) > most_usage_lines }
-      assert summary.scopes == expected_scopes(c, uses)
-      assert summary.scopes_truncated == False
-      Nil
-    },
+    fn(c) { lines_and_scopes(c) },
   )
 
   proptest.check(
     "the window is half open on the client's clock",
     60,
     case_generator(),
-    fn(c) {
-      let uses = merge(edge_rows(c))
-      let assert Ok(summary) =
-        with_ledger(c, uses, fn(ledger) {
-          usage_hours.summary(
-            ledger,
-            now_ms(c),
-            c.days,
-            offset_ms(c),
-            usage_hours.AllScopes,
-          )
-        })
-      let inside =
-        list.fold(summary.days, 0, fn(sum, d) { sum + d.total.calls })
-      // Two of the four edge hours fall inside every window.
-      assert inside == 2
-      assert summary.days == expected_days(c, uses)
-      assert summary.lines
-        == list.take(expected_lines(c, uses), most_usage_lines)
-      Nil
-    },
+    fn(c) { half_open_window(c) },
   )
 
   proptest.check(
     "totals do not depend on the order rows arrive in",
     40,
     case_generator(),
-    fn(c) {
-      let uses = all_rows(c)
-      let forwards =
-        with_ledger(c, uses, fn(ledger) {
-          #(
-            usage_hours.summary(
-              ledger,
-              now_ms(c),
-              c.days,
-              offset_ms(c),
-              usage_hours.AllScopes,
-            ),
-            usage_profile.read(ledger, now_ms(c), offset_ms(c)),
-          )
-        })
-      let reversed =
-        with_ledger(c, list.reverse(uses), fn(ledger) {
-          #(
-            usage_hours.summary(
-              ledger,
-              now_ms(c),
-              c.days,
-              offset_ms(c),
-              usage_hours.AllScopes,
-            ),
-            usage_profile.read(ledger, now_ms(c), offset_ms(c)),
-          )
-        })
-      assert forwards == reversed
-      Nil
-    },
+    fn(c) { order_independent(c) },
   )
 
   proptest.check(
     "the profile matches the day-bucketing model",
     100,
     case_generator(),
-    fn(c) {
-      let uses = without_newest(c, all_rows(c))
-      let found =
-        with_ledger(c, uses, fn(ledger) {
-          usage_profile.read(ledger, now_ms(c), offset_ms(c))
-        })
-      let expected = profile_model(c, uses)
-      proptest.bump(
-        "future_"
-        <> case
-          list.any(uses, fn(u) {
-            floor_div(u.hour_ms + offset_ms(c), day) > today(c)
-          })
-        {
-          True -> "yes"
-          False -> "no"
-        },
-      )
-      proptest.bump(
-        "current_" <> int.to_string(int.min(expected.current_streak_days, 3)),
-      )
-      proptest.bump(
-        "tail_"
-        <> case
-          list.any(uses, fn(u) {
-            floor_div(u.hour_ms + offset_ms(c), day) == today(c)
-          })
-        {
-          True -> "today"
-          False -> "no_today"
-        },
-      )
-      case found == Ok(expected) {
-        True -> Nil
-        False ->
-          panic as {
-            "profile differs at "
-            <> describe(c)
-            <> ": expected "
-            <> string.inspect(expected)
-            <> ", found "
-            <> string.inspect(found)
-          }
-      }
-    },
+    fn(c) { profile_matches_model(c) },
   )
 
   proptest.check(
     "a provider filter narrows the days and lines, never the scopes",
     60,
     case_generator(),
-    fn(c) {
-      let uses = all_rows(c)
-      let #(provider, account) = c.scope
-      let filter = usage_hours.OfProvider(provider, account)
-      let narrowed =
-        list.filter(uses, fn(u) {
-          u.provider == provider
-          && case account {
-            Some(wanted) -> u.account == wanted
-            None -> True
-          }
-        })
-      let found =
-        with_ledger(c, uses, fn(ledger) {
-          usage_hours.summary(ledger, now_ms(c), c.days, offset_ms(c), filter)
-        })
-      let assert Ok(summary) = found
-      let lines = expected_lines(c, narrowed)
-      proptest.bump(case narrowed {
-        [] -> "empty_scope"
-        _ -> "used_scope"
-      })
-      assert summary.days == expected_days(c, narrowed)
-      assert summary.lines == list.take(lines, most_usage_lines)
-      assert summary.lines_truncated
-        == { list.length(lines) > most_usage_lines }
-      // The scopes are what the window saw, not what the filter kept.
-      assert summary.scopes == expected_scopes(c, uses)
-      Nil
-    },
+    fn(c) { provider_filter(c) },
   )
 
   proptest.check(
     "the profile agrees with a window summary of the same days",
     60,
     case_generator(),
-    fn(c) {
-      // Only rows the widest window can show: none in the client's future and
-      // none older than its 371 days.
-      let wide = Case(..c, days: 371)
-      let today = today(wide)
-      let uses =
-        all_rows(wide)
-        |> list.filter(fn(u) {
-          let d = floor_div(u.hour_ms + offset_ms(wide), day)
-          d <= today && d > today - 371
-        })
-      let found =
-        with_ledger(wide, uses, fn(ledger) {
-          #(
-            usage_profile.read(ledger, now_ms(wide), offset_ms(wide)),
-            usage_hours.summary(
-              ledger,
-              now_ms(wide),
-              371,
-              offset_ms(wide),
-              usage_hours.AllScopes,
-            ),
-          )
-        })
-      let #(profile, summary) = found
-      let assert Ok(profile) = profile
-      let assert Ok(summary) = summary
-      let used = list.filter(summary.days, fn(d) { d.total.calls > 0 })
-      assert profile.lifetime_tokens
-        == list.fold(used, 0, fn(sum, d) {
-          sum + d.total.input_tokens + d.total.output_tokens
-        })
-      assert profile.lifetime_calls
-        == list.fold(used, 0, fn(sum, d) { sum + d.total.calls })
-      assert profile.active_days == list.length(used)
-      assert profile.first_day_ms
-        == list.first(used)
-        |> option.from_result
-        |> option.map(fn(d) { d.start_ms })
-      assert profile.peak_day_tokens
-        == list.fold(used, 0, fn(best, d) {
-          int.max(best, d.total.input_tokens + d.total.output_tokens)
-        })
-      Nil
+    fn(c) { profile_agrees_summary(c) },
+  )
+}
+
+fn days_follow_clock(c: Case) -> Nil {
+  let uses = all_rows(c)
+  let found =
+    with_ledger(c, uses, fn(ledger) {
+      usage_hours.summary(
+        ledger,
+        now_ms(c),
+        c.days,
+        offset_ms(c),
+        usage_hours.AllScopes,
+      )
+    })
+  let expected = expected_days(c, uses)
+  proptest.bump("days_" <> int.to_string(int.min(c.days, 7)))
+  proptest.bump("offset_" <> int.to_string(c.offset_minutes / 60))
+  let #(since, until) = window(c)
+  proptest.bump(
+    case list.any(uses, fn(u) { u.hour_ms == since || u.hour_ms == until }) {
+      True -> "edge_row"
+      False -> "no_edge_row"
     },
   )
+  let assert Ok(summary) = found
+  case summary.days == expected {
+    True -> Nil
+    False ->
+      panic as {
+        "days differ at "
+        <> describe(c)
+        <> ": expected "
+        <> string.inspect(expected)
+        <> ", found "
+        <> string.inspect(summary.days)
+      }
+  }
+}
+
+fn lines_and_scopes(c: Case) -> Nil {
+  let uses = all_rows(c)
+  let found =
+    with_ledger(c, uses, fn(ledger) {
+      usage_hours.summary(
+        ledger,
+        now_ms(c),
+        c.days,
+        offset_ms(c),
+        usage_hours.AllScopes,
+      )
+    })
+  let assert Ok(summary) = found
+  let lines = expected_lines(c, uses)
+  proptest.bump(case list.length(lines) > most_usage_lines {
+    True -> "lines_cut"
+    False -> "lines_whole"
+  })
+  assert summary.lines == list.take(lines, most_usage_lines)
+  assert summary.lines_truncated == { list.length(lines) > most_usage_lines }
+  assert summary.scopes == expected_scopes(c, uses)
+  assert summary.scopes_truncated == False
+  Nil
+}
+
+fn half_open_window(c: Case) -> Nil {
+  let uses = merge(edge_rows(c))
+  let assert Ok(summary) =
+    with_ledger(c, uses, fn(ledger) {
+      usage_hours.summary(
+        ledger,
+        now_ms(c),
+        c.days,
+        offset_ms(c),
+        usage_hours.AllScopes,
+      )
+    })
+  let inside = list.fold(summary.days, 0, fn(sum, d) { sum + d.total.calls })
+  // Two of the four edge hours fall inside every window.
+  assert inside == 2
+  assert summary.days == expected_days(c, uses)
+  assert summary.lines == list.take(expected_lines(c, uses), most_usage_lines)
+  Nil
+}
+
+fn order_independent(c: Case) -> Nil {
+  let uses = all_rows(c)
+  let forwards =
+    with_ledger(c, uses, fn(ledger) {
+      #(
+        usage_hours.summary(
+          ledger,
+          now_ms(c),
+          c.days,
+          offset_ms(c),
+          usage_hours.AllScopes,
+        ),
+        usage_profile.read(ledger, now_ms(c), offset_ms(c)),
+      )
+    })
+  let reversed =
+    with_ledger(c, list.reverse(uses), fn(ledger) {
+      #(
+        usage_hours.summary(
+          ledger,
+          now_ms(c),
+          c.days,
+          offset_ms(c),
+          usage_hours.AllScopes,
+        ),
+        usage_profile.read(ledger, now_ms(c), offset_ms(c)),
+      )
+    })
+  assert forwards == reversed
+  Nil
+}
+
+fn profile_matches_model(c: Case) -> Nil {
+  let uses = without_newest(c, all_rows(c))
+  let found =
+    with_ledger(c, uses, fn(ledger) {
+      usage_profile.read(ledger, now_ms(c), offset_ms(c))
+    })
+  let expected = profile_model(c, uses)
+  proptest.bump(
+    "future_"
+    <> case
+      list.any(uses, fn(u) {
+        floor_div(u.hour_ms + offset_ms(c), day) > today(c)
+      })
+    {
+      True -> "yes"
+      False -> "no"
+    },
+  )
+  proptest.bump(
+    "current_" <> int.to_string(int.min(expected.current_streak_days, 3)),
+  )
+  proptest.bump(
+    "tail_"
+    <> case
+      list.any(uses, fn(u) {
+        floor_div(u.hour_ms + offset_ms(c), day) == today(c)
+      })
+    {
+      True -> "today"
+      False -> "no_today"
+    },
+  )
+  case found == Ok(expected) {
+    True -> Nil
+    False ->
+      panic as {
+        "profile differs at "
+        <> describe(c)
+        <> ": expected "
+        <> string.inspect(expected)
+        <> ", found "
+        <> string.inspect(found)
+      }
+  }
+}
+
+fn provider_filter(c: Case) -> Nil {
+  let uses = all_rows(c)
+  let #(provider, account) = c.scope
+  let filter = usage_hours.OfProvider(provider, account)
+  let narrowed =
+    list.filter(uses, fn(u) {
+      u.provider == provider
+      && case account {
+        Some(wanted) -> u.account == wanted
+        None -> True
+      }
+    })
+  let found =
+    with_ledger(c, uses, fn(ledger) {
+      usage_hours.summary(ledger, now_ms(c), c.days, offset_ms(c), filter)
+    })
+  let assert Ok(summary) = found
+  let lines = expected_lines(c, narrowed)
+  proptest.bump(case narrowed {
+    [] -> "empty_scope"
+    _ -> "used_scope"
+  })
+  assert summary.days == expected_days(c, narrowed)
+  assert summary.lines == list.take(lines, most_usage_lines)
+  assert summary.lines_truncated == { list.length(lines) > most_usage_lines }
+  // The scopes are what the window saw, not what the filter kept.
+  assert summary.scopes == expected_scopes(c, uses)
+  Nil
+}
+
+fn profile_agrees_summary(c: Case) -> Nil {
+  // Only rows the widest window can show: none in the client's future and
+  // none older than its 371 days.
+  let wide = Case(..c, days: 371)
+  let today = today(wide)
+  let uses =
+    all_rows(wide)
+    |> list.filter(fn(u) {
+      let d = floor_div(u.hour_ms + offset_ms(wide), day)
+      d <= today && d > today - 371
+    })
+  let found =
+    with_ledger(wide, uses, fn(ledger) {
+      #(
+        usage_profile.read(ledger, now_ms(wide), offset_ms(wide)),
+        usage_hours.summary(
+          ledger,
+          now_ms(wide),
+          371,
+          offset_ms(wide),
+          usage_hours.AllScopes,
+        ),
+      )
+    })
+  let #(profile, summary) = found
+  let assert Ok(profile) = profile
+  let assert Ok(summary) = summary
+  let used = list.filter(summary.days, fn(d) { d.total.calls > 0 })
+  assert profile.lifetime_tokens
+    == list.fold(used, 0, fn(sum, d) {
+      sum + d.total.input_tokens + d.total.output_tokens
+    })
+  assert profile.lifetime_calls
+    == list.fold(used, 0, fn(sum, d) { sum + d.total.calls })
+  assert profile.active_days == list.length(used)
+  assert profile.first_day_ms
+    == list.first(used)
+    |> option.from_result
+    |> option.map(fn(d) { d.start_ms })
+  assert profile.peak_day_tokens
+    == list.fold(used, 0, fn(best, d) {
+      int.max(best, d.total.input_tokens + d.total.output_tokens)
+    })
+  Nil
 }

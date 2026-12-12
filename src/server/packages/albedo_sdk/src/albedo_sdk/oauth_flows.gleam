@@ -25,6 +25,7 @@ import albedo_sdk/log
 import albedo_sdk/network
 import albedo_sdk/network_context
 import albedo_sdk/oauth.{type Account, type Keep, type Login}
+import albedo_sdk/oauth_confirmation
 import albedo_sdk/oauth_page
 import albedo_sdk/settings_store
 import albedo_web/etag
@@ -182,42 +183,8 @@ pub fn confirm(identity: String) -> Result(Nil, String) {
         |> process.select_specific_monitor(monitor, fn(_) { Error(Nil) })
         |> process.selector_receive(call_ms)
       process.demonitor_process(monitor)
-      case answer {
-        Ok(Ok(remaining)) -> {
-          // Input accepted while the sign-in was still waiting reached this
-          // process before the reply, so it is dropped: only input sent to
-          // the confirming state confirms.
-          drain_input()
-          await_confirmation(remaining)
-        }
-        Ok(Error(Nil)) -> Error("Sign-in ended")
-        Error(Nil) -> Error("Confirmation unavailable")
-      }
+      oauth_confirmation.awaited(answer)
     }
-  }
-}
-
-fn drain_input() -> Nil {
-  case
-    process.new_selector()
-    |> oauth.select_input(fn(_) { Nil })
-    |> process.selector_receive(0)
-  {
-    Ok(Nil) -> drain_input()
-    Error(Nil) -> Nil
-  }
-}
-
-/// Wait at most `remaining` ms, the time the sign-in has left.
-fn await_confirmation(remaining: Int) -> Result(Nil, String) {
-  case
-    process.new_selector()
-    |> oauth.select_input(fn(text) { text })
-    |> process.selector_receive(int.max(remaining, 0))
-  {
-    Ok("confirm") -> Ok(Nil)
-    Ok(_) -> await_confirmation(remaining)
-    Error(Nil) -> Error("Confirmation expired")
   }
 }
 
@@ -392,51 +359,24 @@ fn call(
 fn handle(owner: Owner, message: Message) -> actor.Next(Owner, Message) {
   let flows = case message {
     Create(home, id, provider, login, keep, intent, first_profile, reply) -> {
-      let #(answer, flows) =
-        guard(owner.flows, fn() {
-          create(owner, home, id, provider, login, keep, intent, first_profile)
-        })
-      process.send(reply, answer)
-      flows
+      use <- reply_guarded(owner, reply)
+      create(owner, home, id, provider, login, keep, intent, first_profile)
     }
     Read(home, id, logins, reply) -> {
-      let #(answer, flows) =
-        guard(owner.flows, fn() {
-          use #(record, current) <- result.try(identified(owner, home, id))
-          use encoded <- result.map(encode_login(home, record, logins))
-          #(encoded, current)
-        })
-      process.send(reply, answer)
-      flows
+      use <- reply_guarded(owner, reply)
+      read_flow(owner, home, id, logins)
     }
     Input(home, id, match, text, logins, reply) -> {
-      let #(answer, flows) =
-        guard(owner.flows, fn() { input(owner, home, id, match, text, logins) })
-      process.send(reply, answer)
-      flows
+      use <- reply_guarded(owner, reply)
+      input(owner, home, id, match, text, logins)
     }
     Cancel(home, id, logins, reply) -> {
-      let #(answer, flows) =
-        guard(owner.flows, fn() { cancel(owner, home, id, logins) })
-      process.send(reply, answer)
-      flows
+      use <- reply_guarded(owner, reply)
+      cancel(owner, home, id, logins)
     }
     Store(id, home, store, credential, account, keep, join, reply) -> {
-      let #(answer, flows) =
-        guard(owner.flows, fn() {
-          store_credential(
-            owner,
-            id,
-            home,
-            store,
-            credential,
-            account,
-            keep,
-            join,
-          )
-        })
-      process.send(reply, answer)
-      flows
+      use <- reply_guarded(owner, reply)
+      store_credential(owner, id, home, store, credential, account, keep, join)
     }
     Settled(id, status, reply) -> {
       let flows = update(owner, id, status)
@@ -455,6 +395,27 @@ fn handle(owner: Owner, message: Message) -> actor.Next(Owner, Message) {
     Stopped(process.PortDown(..)) | Ignored -> owner.flows
   }
   actor.continue(Owner(..owner, flows:))
+}
+
+fn reply_guarded(
+  owner: Owner,
+  reply: process.Subject(Result(a, Failure)),
+  run: fn() -> Result(#(a, Dict(String, Active)), Failure),
+) -> Dict(String, Active) {
+  let #(answer, flows) = guard(owner.flows, run)
+  process.send(reply, answer)
+  flows
+}
+
+fn read_flow(
+  owner: Owner,
+  home: String,
+  id: String,
+  logins: List(Login),
+) -> Result(#(String, Dict(String, Active)), Failure) {
+  use #(record, current) <- result.try(identified(owner, home, id))
+  use encoded <- result.map(encode_login(home, record, logins))
+  #(encoded, current)
 }
 
 /// Run one request. A failure, or a crash in the storage it touches, leaves
@@ -530,14 +491,10 @@ fn confirming(
   flow: Pid,
   identity: String,
 ) -> Result(#(Int, Dict(String, Active)), Failure) {
-  use active <- result.try(case dict.get(owner.flows, id) {
-    Ok(active) if active.pid == flow -> Ok(active)
-    _ -> Error(login_ended)
-  })
-  use <- ensure(
-    !terminal(active.record) && active.record.expires > albedo_clock.system_ms(),
-    login_ended,
+  use active <- result.try(
+    dict.get(owner.flows, id) |> result.replace_error(login_ended),
   )
+  use <- ensure(active.pid == flow && live(active.record), login_ended)
   let next =
     Record(
       ..active.record,
@@ -557,6 +514,11 @@ fn confirming(
 }
 
 const login_ended = #(409, "login_ended", "Provider sign-in has ended.")
+
+/// A sign-in that has neither settled nor expired.
+fn live(record: Record) -> Bool {
+  !terminal(record) && record.expires > albedo_clock.system_ms()
+}
 
 fn stopped(owner: Owner, pid: Pid) -> Dict(String, Active) {
   dict.map_values(owner.flows, fn(id, active) {
@@ -689,7 +651,7 @@ fn spawn_flow(
 ) -> Pid {
   let owner_pid = process.self()
   let save = fn(store, credential, account) {
-    let join = flow_join(home, login, keep, first_profile)
+    let join = flow_join(home, login, keep, first_profile, credential)
     store_with_owner(
       owner_pid,
       owner.direct,
@@ -720,14 +682,23 @@ fn flow_join(
   login: Login,
   keep: Option(Keep),
   first_profile: FirstProfile,
+  credential: Dict(String, Dynamic),
 ) -> Join {
-  case login.kind, keep {
-    oauth.Model, None ->
-      Joins(case profile_uses(home, login.provider) {
-        True -> None
-        False -> first_profile()
-      })
-    _, _ -> NoJoin
+  let lookup = case login.kind, keep {
+    oauth.Model, None -> Some(first_profile)
+    oauth.ModelWithCatalog(lookup), None ->
+      Some(fn() { lookup(home, to_map(credential)) })
+    _, _ -> None
+  }
+  case lookup {
+    Some(lookup) -> {
+      let config = credential_store.config(home) |> result.unwrap(dict.new())
+      case profile_uses(config, login.provider) {
+        True -> Joins(None)
+        False -> Joins(lookup())
+      }
+    }
+    None -> NoJoin
   }
 }
 
@@ -974,16 +945,9 @@ fn input(
     "precondition_failed",
     "login flow changed",
   ))
-  let confirmation = record.state == "confirming"
-  use <- ensure(record.state == "waiting" || confirmation, #(
-    409,
-    "login_not_waiting",
-    "login flow is not waiting for input",
-  ))
-  use <- ensure(!confirmation || text == "confirm", #(
-    400,
-    "confirmation_required",
-    "Type confirm to save this account",
+  use confirmation <- result.try(oauth_confirmation.input_confirms(
+    record.state,
+    text,
   ))
   case dict.get(current, id), confirmation {
     Ok(active), False -> {
@@ -1062,14 +1026,10 @@ fn store_credential(
         dict.get(records, id) |> result.replace_error(storage_unavailable),
       )
       use flow <- result.try(decode_record(stored))
-      use <- ensure(
-        !terminal(flow) && flow.expires > albedo_clock.system_ms(),
-        login_ended,
-      )
-      use <- ensure(option.is_none(flow.confirmation) || active.confirmed, #(
-        409,
-        "confirmation_required",
-        "Account confirmation is required",
+      use <- ensure(live(flow), login_ended)
+      use _ <- result.try(oauth_confirmation.ensure_confirmed(
+        flow.confirmation,
+        active.confirmed,
       ))
       let value = to_map(credential)
       let raw_id = account(value).id
@@ -1088,9 +1048,18 @@ fn store_credential(
       // sign-in again keeps the account's id and place.
       use config <- result.try(
         case join, known_account(creds, store, public_id) {
-          Joins(first), False ->
+          Joins(first), known if !known || first != None -> {
+            let current = settings_store.read_dynamic(home, "config.json")
+            use <- bool.guard(
+              known
+                && profile_uses(
+                credential_store.object(current) |> result.unwrap(dict.new()),
+                flow.provider,
+              ),
+              Ok(None),
+            )
             auth_accounts.joined(
-              settings_store.read_dynamic(home, "config.json"),
+              current,
               next_creds,
               store,
               flow.provider,
@@ -1098,6 +1067,7 @@ fn store_credential(
               first,
             )
             |> result.map(Some)
+          }
           _, _ -> Ok(None)
         },
       )
@@ -1402,36 +1372,47 @@ fn wait(
     |> oauth.select_input(Pasted)
     |> process.selector_receive_forever
   case event {
-    Callback(query) ->
-      case dict.get(query, "error") {
-        Ok(error) ->
-          case dict.get(query, "state") |> result.unwrap(state) == state {
-            True ->
-              Error(
-                "authorization failed: "
-                <> {
-                  dict.get(query, "error_description") |> result.unwrap(error)
-                },
-              )
-            False -> wait(state, callbacks, timeout)
-          }
-        Error(Nil) ->
-          case dict.get(query, "code"), dict.get(query, "state") {
-            Ok(code), Ok(returned) if code != "" && returned == state ->
-              Ok(#(code, dict.get(query, "iss") |> option.from_result))
-            _, _ -> wait(state, callbacks, timeout)
-          }
-      }
-    Pasted(text) -> {
-      let issuer = input_issuer(text)
-      case parse_input(text) {
-        #("", _) -> Error("missing authorization code")
-        #(code, "") -> Ok(#(code, issuer))
-        #(code, returned) if returned == state -> Ok(#(code, issuer))
-        _ -> Error("oauth state mismatch")
-      }
-    }
+    Callback(query) -> handle_callback(query, state, callbacks, timeout)
+    Pasted(text) -> handle_pasted(text, state)
     TimedOut -> Error("sign-in timed out waiting for the browser")
+  }
+}
+
+fn handle_callback(
+  query: Dict(String, String),
+  state: String,
+  callbacks: Subject(Dict(String, String)),
+  timeout: Subject(Event),
+) -> Result(#(String, Option(String)), String) {
+  case dict.get(query, "error") {
+    Ok(error) ->
+      case dict.get(query, "state") |> result.unwrap(state) == state {
+        True ->
+          Error(
+            "authorization failed: "
+            <> { dict.get(query, "error_description") |> result.unwrap(error) },
+          )
+        False -> wait(state, callbacks, timeout)
+      }
+    Error(Nil) ->
+      case dict.get(query, "code"), dict.get(query, "state") {
+        Ok(code), Ok(returned) if code != "" && returned == state ->
+          Ok(#(code, dict.get(query, "iss") |> option.from_result))
+        _, _ -> wait(state, callbacks, timeout)
+      }
+  }
+}
+
+fn handle_pasted(
+  text: String,
+  state: String,
+) -> Result(#(String, Option(String)), String) {
+  let issuer = input_issuer(text)
+  case parse_input(text) {
+    #("", _) -> Error("missing authorization code")
+    #(code, "") -> Ok(#(code, issuer))
+    #(code, returned) if returned == state -> Ok(#(code, issuer))
+    _ -> Error("oauth state mismatch")
   }
 }
 
@@ -1633,7 +1614,7 @@ fn encode_record(record: Record) -> Dynamic {
       |> option.to_result(Nil)
     }),
   )
-  |> list.append(confirmation_field(record))
+  |> list.append(oauth_confirmation.field(record.confirmation))
   |> dict.from_list
   |> to_map
 }
@@ -1685,17 +1666,10 @@ fn encode_login(
     #("failure", failure),
     #("expires_at", dynamic.string(albedo_clock.format_rfc3339(record.expires))),
     #("accounts", dynamic.list(created)),
-    ..confirmation_field(record)
+    ..oauth_confirmation.field(record.confirmation)
   ])
   |> to_map
   |> albedo_json.encode
-}
-
-fn confirmation_field(record: Record) -> List(#(String, Dynamic)) {
-  case record.confirmation {
-    Some(revision) -> [#("confirmation_revision", dynamic.string(revision))]
-    None -> []
-  }
 }
 
 fn null() -> Dynamic {
@@ -1906,30 +1880,23 @@ fn known_account(creds: Dynamic, store: String, id: String) -> Bool {
   }
 }
 
-/// Whether a saved profile uses `extension`, read without the settings lock:
-/// the commit decides again under it.
-fn profile_uses(home: String, extension: String) -> Bool {
-  case credential_store.config(home) {
-    Ok(config) ->
-      case
-        dict.get(config, "providers") |> result.try(credential_store.object)
-      {
-        Ok(profiles) ->
-          dict.values(profiles)
-          |> list.any(fn(profile) {
-            decode.run(
-              profile,
-              decode.optional_field(
-                "extension",
-                "openai",
-                decode.string,
-                decode.success,
-              ),
-            )
-            == Ok(extension)
-          })
-        Error(_) -> False
-      }
+/// Whether a profile already uses this extension in the supplied settings.
+fn profile_uses(config: credential_store.Object, extension: String) -> Bool {
+  case dict.get(config, "providers") |> result.try(credential_store.object) {
+    Ok(profiles) ->
+      dict.values(profiles)
+      |> list.any(fn(profile) {
+        decode.run(
+          profile,
+          decode.optional_field(
+            "extension",
+            "openai",
+            decode.string,
+            decode.success,
+          ),
+        )
+        == Ok(extension)
+      })
     Error(_) -> False
   }
 }

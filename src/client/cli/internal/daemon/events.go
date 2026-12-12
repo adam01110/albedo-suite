@@ -296,12 +296,12 @@ type StreamEvent struct {
 type InputSource string
 
 const (
-	SourceChat     InputSource = "chat"
-	SourceMail     InputSource = "mail"
-	SourceWebhook  InputSource = "webhook"
-	SourceEvent    InputSource = "event"
-	SourceJob      InputSource = "job"
-	SourceContinue InputSource = "continue"
+	SourceChat      InputSource = "chat"
+	SourceMail      InputSource = "mail"
+	SourceWebhook   InputSource = "webhook"
+	SourceEvent     InputSource = "event"
+	SourceScheduled InputSource = "scheduled"
+	SourceContinue  InputSource = "continue"
 )
 
 // FromPerson reports whether a person typed the entry. A local echo the
@@ -331,8 +331,8 @@ const (
 )
 
 type ResourceInvalidation struct {
-	URL                                            string
-	Session, Settings, Catalog, Context, Extension bool
+	URL                                                        string
+	Session, Settings, Catalog, Context, Extension, Compaction bool
 }
 
 // decodeToolProgress validates the normalized progress object before delivery.

@@ -102,7 +102,7 @@ func (d *fakeProvidersDaemon) settingsJSON() map[string]any {
 		"extensions":         map[string]any{"defaults": map[string]bool{}},
 		"extension_settings": map[string]any{"sections": []any{}},
 		"capabilities":       map[string]any{"preferences": map[string]bool{}},
-		"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}, "cache_ttl_priors": []any{}},
+		"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}},
 		"ui":                 map[string]any{"thinking": false, "tools": false, "dismissed_notices": []string{}, "web_allow": []string{}},
 	}
 }
@@ -156,7 +156,7 @@ func (d *fakeProvidersDaemon) serveHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		d.etag++
 		writeJSON(w, http.StatusOK, map[string]any{
-			"application": map[string]any{"active_service_revision": nil, "composition_changed": false, "desired_revision": "revision", "validation": "not_applicable", "warnings": []any{}},
+			"application": map[string]any{"composition_changed": false, "validation": "not_applicable", "warnings": []any{}},
 			"group":       "providers",
 			"resource":    map[string]any{"etag": d.providerETag(), "url": "/settings/providers", "value": map[string]any{"default_profile": d.active, "profiles": d.profilesJSON()}},
 		})

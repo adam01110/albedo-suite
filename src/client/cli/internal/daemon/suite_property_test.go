@@ -20,18 +20,14 @@ import (
 )
 
 // toolEventExpectation is what an independently written test body computed for
-// one generated tool event, before the decoder saw it.
+// one generated tool notice, before the decoder saw it.
 type toolEventExpectation struct {
 	entryID          string
-	sessionToolCalls *int
-	images           []ImageMetadata
-	toolName         string
+	position         int64
+	callID           string
 	progressCallID   string
 	status           string
-	title            string
-	args             map[string]any
-	result           string
-	sequence         int64
+	sessionToolCalls *int
 }
 
 func randomToken(r *rand.Rand, prefix string) string {
@@ -42,36 +38,24 @@ func oneOf(r *rand.Rand, values ...string) string {
 	return values[r.Intn(len(values))]
 }
 
-// generateToolEvent builds a tool event envelope and the expectation for it
-// from the same generated values, never from the decoder's output.
+// generateToolEvent builds a tool notice envelope and the expectation for it
+// from the same generated values, never from the decoder's output. Protocol 5
+// tool events name their history entry; name, arguments, result and images
+// come from that entry.
 func generateToolEvent(r *rand.Rand) ([]byte, toolEventExpectation) {
-	sequence := int64(r.Intn(1<<20) + 1)
-	name, callID, progressID := randomToken(r, "tool"), randomToken(r, "call"), randomToken(r, "progress")
-	status := oneOf(r, "ok", "error", "")
-	var title string
+	expectation := toolEventExpectation{
+		entryID:        strconv.Itoa(r.Intn(100000)),
+		position:       int64(r.Intn(1<<20) + 1),
+		callID:         randomToken(r, "call"),
+		progressCallID: randomToken(r, "progress"),
+		status:         oneOf(r, "completed", "failed"),
+	}
 	data := map[string]any{
-		"tool_call_id":     callID,
-		"progress_call_id": progressID,
-		"name":             name,
-		"status":           status,
-		"content_complete": r.Intn(2) == 0,
-		"reference":        nil,
-		"trace":            map[string]any{"steps": r.Intn(5)},
-	}
-	expectation := toolEventExpectation{toolName: name, progressCallID: progressID, status: status, sequence: sequence}
-
-	if r.Intn(3) != 0 {
-		title = randomToken(r, "title")
-		data["title"] = title
-	}
-	expectation.title = title
-
-	switch r.Intn(4) {
-	case 0:
-		expectation.entryID = ""
-	case 1:
-		expectation.entryID = strconv.Itoa(r.Intn(100000))
-		data["entry_id"] = expectation.entryID
+		"entry_id":         expectation.entryID,
+		"position":         expectation.position,
+		"tool_call_id":     expectation.callID,
+		"progress_call_id": expectation.progressCallID,
+		"status":           expectation.status,
 	}
 	switch r.Intn(4) {
 	case 0: // absent: the daemon could not read the ledger
@@ -82,55 +66,14 @@ func generateToolEvent(r *rand.Rand) ([]byte, toolEventExpectation) {
 		data["session_tool_calls"] = count
 		expectation.sessionToolCalls = &count
 	}
-
-	switch r.Intn(3) {
-	case 1:
-		text := randomToken(r, "text")
-		data["result"] = text
-		expectation.result = text
-	case 2:
-		value := map[string]any{"value": r.Intn(100)}
-		data["result"] = value
-		expectation.result = fmt.Sprintf(`{"value":%d}`, value["value"])
-	default:
-		data["result"] = nil
-		expectation.result = ""
-	}
-
-	arguments := map[string]any{"path": randomToken(r, "path"), "count": r.Intn(1000)}
-	data["arguments"] = arguments
-	expectation.args = arguments
-
-	var images []any
-	for n := r.Intn(4); n > 0; n-- {
-		mime := oneOf(r, string(ImagePNG), string(ImageJPEG), string(ImageWEBP))
-		url := fmt.Sprintf("/sessions/s/history/%d/image-%d", r.Intn(1000), r.Intn(4))
-		image := map[string]any{
-			"mime_type":      mime,
-			"width":          r.Intn(10000),
-			"height":         r.Intn(10000),
-			"original_bytes": r.Intn(1 << 20),
-			"reference":      map[string]any{"url": url, "field": "image-0", "bytes": r.Intn(1 << 20)},
-		}
-		images = append(images, image)
-		expectation.images = append(expectation.images, ImageMetadata{
-			MimeType:  ImageMimeType(mime),
-			Width:     image["width"].(int),
-			Height:    image["height"].(int),
-			Bytes:     image["original_bytes"].(int),
-			Reference: url,
-		})
-	}
-	data["images"] = images
-
-	raw, err := json.Marshal(map[string]any{"type": "tool", "sequence": sequence, "data": data})
+	raw, err := json.Marshal(map[string]any{"type": "tool", "sequence": r.Intn(1<<20) + 1, "data": data})
 	if err != nil {
 		panic(err)
 	}
 	return raw, expectation
 }
 
-// TestPropToolEventDecode checks every field a generated tool event carries
+// TestPropToolEventDecode checks every field a generated tool notice carries
 // against the value the generator put in it.
 func TestPropToolEventDecode(t *testing.T) {
 	r := propSeed(1)
@@ -140,63 +83,34 @@ func TestPropToolEventDecode(t *testing.T) {
 		if err != nil {
 			t.Fatalf("case %d: decode %s: %v", i, raw, err)
 		}
-		event := decoded.StreamEvent
 		fail := func(field string, got, expected any) {
 			t.Fatalf("case %d: %s = %v, want %v (event %s)", i, field, got, expected, raw)
 		}
-		if event.Type != EventTool {
-			fail("type", event.Type, EventTool)
-		}
-		if event.ToolName != want.toolName {
-			fail("tool name", event.ToolName, want.toolName)
-		}
-		if event.ProgressCallID != want.progressCallID {
-			fail("progress call ID", event.ProgressCallID, want.progressCallID)
-		}
-		if event.EntryID != want.entryID {
-			fail("entry ID", event.EntryID, want.entryID)
-		}
-		if event.ToolStatus != want.status {
-			fail("status", event.ToolStatus, want.status)
-		}
-		if event.ToolTitle != want.title {
-			fail("title", event.ToolTitle, want.title)
-		}
-		if event.Sequence != want.sequence {
-			fail("sequence", event.Sequence, want.sequence)
+		switch {
+		case !decoded.Notice:
+			fail("notice", decoded.Notice, true)
+		case decoded.Type != EventTool:
+			fail("type", decoded.Type, EventTool)
+		case decoded.EntryID != want.entryID:
+			fail("entry ID", decoded.EntryID, want.entryID)
+		case decoded.Position != want.position:
+			fail("position", decoded.Position, want.position)
+		case decoded.CallID != want.callID:
+			fail("call ID", decoded.CallID, want.callID)
+		case decoded.ProgressCallID != want.progressCallID:
+			fail("progress call ID", decoded.ProgressCallID, want.progressCallID)
+		case decoded.ToolStatus != want.status:
+			fail("status", decoded.ToolStatus, want.status)
 		}
 		switch {
-		case want.sessionToolCalls == nil && event.SessionToolCalls != nil:
-			fail("session tool calls", *event.SessionToolCalls, "nil")
-		case want.sessionToolCalls != nil && event.SessionToolCalls == nil:
+		case want.sessionToolCalls == nil && decoded.SessionToolCalls != nil:
+			fail("session tool calls", *decoded.SessionToolCalls, "nil")
+		case want.sessionToolCalls != nil && decoded.SessionToolCalls == nil:
 			fail("session tool calls", "nil", *want.sessionToolCalls)
-		case want.sessionToolCalls != nil && *event.SessionToolCalls != *want.sessionToolCalls:
-			fail("session tool calls", *event.SessionToolCalls, *want.sessionToolCalls)
-		}
-		if len(event.Images) != len(want.images) {
-			fail("image count", len(event.Images), len(want.images))
-		}
-		for n, image := range want.images {
-			if event.Images[n] != image {
-				fail(fmt.Sprintf("image %d", n), event.Images[n], image)
-			}
-		}
-		if event.ToolResult != want.result {
-			fail("tool result", event.ToolResult, want.result)
-		}
-		if !slices.Equal(viewKeys(event.ToolArgs), viewKeys(want.args)) || fmt.Sprint(event.ToolArgs) != fmt.Sprint(want.args) {
-			fail("tool arguments", event.ToolArgs, want.args)
+		case want.sessionToolCalls != nil && *decoded.SessionToolCalls != *want.sessionToolCalls:
+			fail("session tool calls", *decoded.SessionToolCalls, *want.sessionToolCalls)
 		}
 	}
-}
-
-func viewKeys(values map[string]any) []string {
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // TestPropGlancesOrder checks the sidebar order against an independent rule:
@@ -569,7 +483,7 @@ func TestPropProviderProfileDecode(t *testing.T) {
 				"extensions":         map[string]any{"defaults": map[string]bool{}},
 				"extension_settings": map[string]any{"sections": []any{}},
 				"capabilities":       map[string]any{"preferences": map[string]bool{}},
-				"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}, "cache_ttl_priors": []any{}},
+				"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}},
 				"ui":                 map[string]any{"thinking": false, "tools": false, "dismissed_notices": []string{}, "web_allow": []string{}},
 			})
 		})

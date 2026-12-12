@@ -12,8 +12,8 @@
 import albedo/generated/sql/usage/usage_profile_sql
 import albedo_clock
 import albedo_sdk/store
+import albedo_wire/usage as wire_usage
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -152,19 +152,17 @@ fn summarise(
   }
 }
 
-pub fn to_json(profile: Profile) -> json.Json {
-  let stamp = fn(ms) {
-    json.nullable(option.map(ms, albedo_clock.format_rfc3339), json.string)
-  }
-  json.object([
-    #("lifetime_tokens", json.int(profile.lifetime_tokens)),
-    #("lifetime_calls", json.int(profile.lifetime_calls)),
-    #("active_days", json.int(profile.active_days)),
-    #("first_day", stamp(profile.first_day_ms)),
-    #("peak_day", stamp(profile.peak_day_ms)),
-    #("peak_day_tokens", json.int(profile.peak_day_tokens)),
-    #("longest_streak_days", json.int(profile.longest_streak_days)),
-    #("current_streak_days", json.int(profile.current_streak_days)),
-    #("longest_turn_ms", json.nullable(profile.longest_turn_ms, json.int)),
-  ])
+pub fn to_wire(profile: Profile) -> wire_usage.UsageProfile {
+  let stamp = option.map(_, albedo_clock.format_rfc3339)
+  wire_usage.UsageProfile(
+    lifetime_tokens: profile.lifetime_tokens,
+    lifetime_calls: profile.lifetime_calls,
+    active_days: profile.active_days,
+    first_day: stamp(profile.first_day_ms),
+    peak_day: stamp(profile.peak_day_ms),
+    peak_day_tokens: profile.peak_day_tokens,
+    longest_streak_days: profile.longest_streak_days,
+    current_streak_days: profile.current_streak_days,
+    longest_turn_ms: profile.longest_turn_ms,
+  )
 }

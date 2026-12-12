@@ -48,16 +48,15 @@ func (m *Workspace) handleSessionFactsMsg(msg sessionFactsMsg) tea.Cmd {
 	}
 	m.refreshingSession = false
 	previousModel, previousProfile := m.Chat.Model, m.Chat.Provider
-	m.applySessionFacts(msg)
-	var name tea.Cmd
+	cmd := m.applySessionFacts(msg)
 	if m.Chat.Model != previousModel || m.Chat.Provider != previousProfile {
-		name = m.Chat.modelNameCmd()
+		cmd = tea.Batch(cmd, m.Chat.modelNameCmd())
 	}
 	if m.sessionRefreshPending {
 		m.sessionRefreshPending = false
-		return tea.Batch(name, m.refreshSessionFactsCmd())
+		return tea.Batch(cmd, m.refreshSessionFactsCmd())
 	}
-	return name
+	return cmd
 }
 
 func (m *Workspace) handleSessionDeletedMsg(msg sessionDeletedMsg) tea.Cmd {

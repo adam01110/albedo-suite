@@ -1,9 +1,8 @@
-//// Session listing and its bounded invalidation subscription.
+//// Session listing and the bounded invalidation follow the `/events` socket
+//// opens.
 
-import albedo/history/conversation
+import albedo/http/http_acp
 import albedo/http/http_api
-import albedo/http/http_session_resource
-import albedo/http/http_stream
 import albedo/http/http_wire
 import albedo/observation/bus
 import albedo/refusal
@@ -14,8 +13,8 @@ import albedo/session/session_collection
 import albedo/transfer/moves
 import albedo/usage/session_cost
 import albedo/usage/usage
-import albedo_clock
 import albedo_sdk/http_api as sdk_http_api
+import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
@@ -36,45 +35,18 @@ fn collection_filter(
   let value = fn(name) { list.key_find(parameters, name) |> option.from_result }
   let parent = value("parent_id")
   let family = value("family_id")
-  let scope =
-    option.unwrap(value("scope"), case parent != None || family != None {
-      True -> "all"
-      False -> "roots"
-    })
+  let scope = default_scope(value("scope"), parent, family)
   let sort = option.unwrap(value("sort"), "activity")
   use children <- result.try(http_api.boolean_parameter(parameters, "children"))
   use empty <- result.try(http_api.boolean_parameter(parameters, "empty"))
-  use _ <- result.try(
-    case
-      parent != None
-      && family != None
-      || !list.contains(["roots", "all"], scope)
-      || scope == "roots"
-      && { parent != None || family != None }
-      || scope == "roots"
-      && children == Some(True)
-      || !list.contains(["activity", "frequent"], sort)
-    {
-      True ->
-        Error(sdk_http_api.invalid(
-          "choose roots/all, one parent or family filter, and an activity/frequent sort; children needs all",
-        ))
-      False -> Ok(Nil)
-    },
-  )
-  use _ <- result.try(
-    list.try_each(parameters, fn(parameter) {
-      let maximum = case parameter.0 {
-        "search" -> 256
-        "workspace" -> 4096
-        _ -> 16_384
-      }
-      case sdk_http_api.scalar_prefix(parameter.1, maximum) == parameter.1 {
-        True -> Ok(Nil)
-        False -> Error(sdk_http_api.invalid(parameter.0 <> " is too long"))
-      }
-    }),
-  )
+  use _ <- result.try(validate_scope_and_sort(
+    scope,
+    sort,
+    parent,
+    family,
+    children,
+  ))
+  use _ <- result.try(validate_parameter_lengths(parameters))
   use archived <- result.try(http_api.boolean_parameter(parameters, "archived"))
   use acp <- result.try(http_api.boolean_parameter(parameters, "acp"))
   use worktree <- result.try(http_api.boolean_parameter(parameters, "worktree"))
@@ -83,36 +55,96 @@ fn collection_filter(
     parameters,
     "needs_reload",
   ))
-  use pending <- result.try(case needs_reload {
-    None -> Ok([])
-    Some(_) ->
-      runtime.needs_reload(host, config.home)
-      |> result.map_error(refusal.unavailable)
+  use #(include_reload, exclude_reload) <- result.try(reload_lists(
+    config,
+    host,
+    needs_reload,
+  ))
+  Ok(session_collection.Filter(
+    scope == "roots",
+    parent,
+    family,
+    value("workspace"),
+    value("search"),
+    archived,
+    acp,
+    worktree,
+    pinned,
+    children,
+    empty,
+    sort == "frequent",
+    include_reload,
+    exclude_reload,
+  ))
+}
+
+fn default_scope(
+  explicit: Option(String),
+  parent: Option(String),
+  family: Option(String),
+) -> String {
+  option.unwrap(explicit, case parent != None || family != None {
+    True -> "all"
+    False -> "roots"
   })
-  Ok(
-    session_collection.Filter(
-      scope == "roots",
-      parent,
-      family,
-      value("workspace"),
-      value("search"),
-      archived,
-      acp,
-      worktree,
-      pinned,
-      children,
-      empty,
-      sort == "frequent",
-      case needs_reload {
-        Some(True) -> Some(pending)
-        _ -> None
-      },
-      case needs_reload {
-        Some(False) -> pending
-        _ -> []
-      },
-    ),
-  )
+}
+
+fn validate_scope_and_sort(
+  scope: String,
+  sort: String,
+  parent: Option(String),
+  family: Option(String),
+  children: Option(Bool),
+) -> Result(Nil, sdk_http_api.Failure) {
+  let has_relation = parent != None || family != None
+  let bad_relation = parent != None && family != None
+  let bad_scope =
+    !list.contains(["roots", "all"], scope)
+    || { scope == "roots" && { has_relation || children == Some(True) } }
+  let bad_sort = !list.contains(["activity", "frequent"], sort)
+  case bad_relation || bad_scope || bad_sort {
+    True ->
+      Error(sdk_http_api.invalid(
+        "choose roots/all, one parent or family filter, and an activity/frequent sort; children needs all",
+      ))
+    False -> Ok(Nil)
+  }
+}
+
+fn validate_parameter_lengths(
+  parameters: List(#(String, String)),
+) -> Result(Nil, sdk_http_api.Failure) {
+  list.try_each(parameters, fn(parameter) {
+    let maximum = case parameter.0 {
+      "search" -> 256
+      "workspace" -> 4096
+      _ -> 16_384
+    }
+    case sdk_http_api.scalar_prefix(parameter.1, maximum) == parameter.1 {
+      True -> Ok(Nil)
+      False -> Error(sdk_http_api.invalid(parameter.0 <> " is too long"))
+    }
+  })
+}
+
+fn reload_lists(
+  config: Config,
+  host: runtime.Runtime,
+  needs_reload: Option(Bool),
+) -> Result(#(Option(List(String)), List(String)), sdk_http_api.Failure) {
+  case needs_reload {
+    None -> Ok(#(None, []))
+    Some(required) -> {
+      use pending <- result.try(
+        runtime.needs_reload(host, config.home)
+        |> result.map_error(refusal.unavailable),
+      )
+      case required {
+        True -> Ok(#(Some(pending), []))
+        False -> Ok(#(None, pending))
+      }
+    }
+  }
 }
 
 fn collection_key() -> decode.Decoder(session_collection.Key) {
@@ -126,7 +158,6 @@ pub fn read(
   config: Config,
   registry: Subject(Message),
   req: request.Request(BitArray),
-  live: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
     use parameters <- result.try(
@@ -148,66 +179,14 @@ pub fn read(
         "next",
       ]),
     )
-    use watching <- result.try(sdk_http_api.wants_events(req))
-    use _ <- result.try(
-      case
-        watching
-        && list.any(parameters, fn(parameter) {
-          list.contains(["sort", "limit", "next"], parameter.0)
-        })
-      {
-        True ->
-          Error(sdk_http_api.invalid(
-            "collection watch accepts scope filters without sort or pagination",
-          ))
-        False -> Ok(Nil)
-      },
-    )
+    use _ <- result.try(sdk_http_api.accepts_json(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
     use filter <- result.try(collection_filter(config, host, parameters))
-    case watching {
-      True -> watch_collection(config, host, parameters, live, filter)
-      False -> page_collection(config, registry, host, req, parameters, filter)
-    }
+    page_collection(config, registry, host, req, parameters, filter)
   }
   http_api.answer(outcome)
-}
-
-fn watch_collection(
-  config: Config,
-  host: runtime.Runtime,
-  parameters: List(#(String, String)),
-  live: request.Request(mist.Connection),
-  filter: session_collection.Filter,
-) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  use _ <- result.try(
-    session_collection.page(runtime.ledger(host), filter, None, 1)
-    |> result.map_error(refusal.failure),
-  )
-  use _ <- result.try(http_stream.configure(live.body))
-  let coded = http_stream.coded(live)
-  Ok(mist.chunked(
-    live,
-    http_stream.response(live, coded),
-    fn(subject) {
-      process.send(subject, StreamWake)
-      let _timer = albedo_clock.send_after(subject, 5000, StreamTick)
-      CollectionStream(
-        None,
-        fn() {
-          open(config, host, parameters, fn() {
-            process.send(subject, StreamWake)
-          })
-        },
-        subject,
-        http_stream.writer(live, coded),
-        True,
-      )
-    },
-    collection_stream_loop,
-  ))
 }
 
 fn page_collection(
@@ -229,13 +208,14 @@ fn page_collection(
     session_collection.page(runtime.ledger(host), filter, cursor, limit)
     |> result.map_error(refusal.failure),
   )
-  let cost =
-    session_cost.totals(
-      runtime.ledger(host),
-      list.map(page.items, fn(durable) { durable.info.id }),
-    )
+  let ids = list.map(page.items, fn(item) { item.info.id })
+  use workers <- result.try(
+    registry.existing_many(registry, ids) |> result.map_error(refusal.failure),
+  )
+  let now = usage.now()
+  let cost = session_cost.totals(runtime.ledger(host), ids)
   use items <- result.try(
-    list.try_map(page.items, collection_summary(registry, host, cost, _)),
+    list.try_map(page.items, collection_summary(workers, now, cost, _)),
   )
   let next =
     json.nullable(page.next, fn(key) {
@@ -321,18 +301,14 @@ fn parse_collection_cursor(
 }
 
 fn collection_summary(
-  registry: Subject(Message),
-  host: runtime.Runtime,
+  workers: Dict(String, session.Session),
+  now: Int,
   cost: fn(String) -> Option(Float),
-  durable: conversation.CapturedInfo,
+  durable: session_collection.Item,
 ) -> Result(json.Json, sdk_http_api.Failure) {
-  use live <- result.try(
-    registry.existing(registry, durable.info.id)
-    |> result.map_error(refusal.failure),
-  )
-  use live <- result.try(case live {
-    None -> Ok(None)
-    Some(worker) ->
+  use live <- result.try(case dict.get(workers, durable.info.id) {
+    Error(Nil) -> Ok(None)
+    Ok(worker) ->
       case session.summary(worker) {
         Ok(summary) -> Ok(Some(summary))
         Error(reason) ->
@@ -343,35 +319,15 @@ fn collection_summary(
           }
       }
   })
-  Ok(http_wire.summary(
-    durable,
-    live,
-    usage.now(),
-    list.append(
-      http_session_resource.acp_field(runtime.ledger(host), durable.info.id),
-      [
-        #("session_cost_usd", json.nullable(cost(durable.info.id), json.float)),
-        ..moves.moved_field(runtime.ledger(host), durable.info.id)
-      ],
-    ),
-  ))
-}
-
-type StreamMessage {
-  StreamWake
-  StreamTick
-}
-
-type CollectionStream {
-  CollectionStream(
-    /// None until the first message: opening reads every session in scope,
-    /// which can outlast the second mist gives a chunked response to start.
-    follow: Option(Result(Follow, sdk_http_api.Failure)),
-    open: fn() -> Result(Follow, sdk_http_api.Failure),
-    subject: Subject(StreamMessage),
-    writer: http_stream.Writer,
-    initial: Bool,
-  )
+  let acp = case durable.acp {
+    True -> http_acp.state_field(durable.info.id)
+    False -> []
+  }
+  let moved = moves.moved_fields_from(durable.moved, durable.pending_move)
+  let cost = [
+    #("session_cost_usd", json.nullable(cost(durable.info.id), json.float)),
+  ]
+  Ok(http_wire.summary(durable, live, now, list.flatten([acp, cost, moved])))
 }
 
 pub fn overflow_batch() -> String {
@@ -390,12 +346,6 @@ pub fn overflow_batch() -> String {
     ),
   ])
   |> json.to_string
-}
-
-fn collection_overflow(writer: http_stream.Writer) -> mist.ChunkNext(a) {
-  let _sent = http_stream.send(writer, overflow_batch())
-  http_stream.close(writer)
-  mist.ChunkStop
 }
 
 /// A collection subscription owned by the process that opens it.
@@ -500,60 +450,4 @@ pub fn ack(follow: Follow, wake_consumed: Bool) -> Nil {
 
 pub fn close(follow: Follow) -> Nil {
   bus.unsubscribe(follow.subscription)
-}
-
-fn collection_stream_loop(
-  state: CollectionStream,
-  message: StreamMessage,
-  _connection: mist.Connection,
-) -> mist.ChunkNext(CollectionStream) {
-  let opened = option.lazy_unwrap(state.follow, state.open)
-  let state = CollectionStream(..state, follow: Some(opened))
-  let batch = {
-    use follow <- result.try(opened)
-    next(follow, state.initial)
-  }
-  case batch {
-    Error(_) -> {
-      let _closed = result.map(opened, close)
-      collection_overflow(state.writer)
-    }
-    Ok(batch) -> {
-      let sent = case batch, message {
-        Some(encoded), _ -> http_stream.send(state.writer, encoded)
-        None, StreamWake -> Ok(Nil)
-        None, StreamTick -> http_stream.keepalive(state.writer)
-      }
-      case sent {
-        Error(_) -> {
-          let _closed = result.map(opened, close)
-          mist.ChunkStop
-        }
-        Ok(_) -> {
-          finish_collection_step(state, opened, message)
-          mist.ChunkContinue(CollectionStream(..state, initial: False))
-        }
-      }
-    }
-  }
-}
-
-fn finish_collection_step(
-  state: CollectionStream,
-  opened: Result(Follow, sdk_http_api.Failure),
-  message: StreamMessage,
-) -> Nil {
-  case state.initial {
-    True -> process.send(state.subject, StreamWake)
-    False -> {
-      let _acked = result.map(opened, ack(_, message == StreamWake))
-      case message {
-        StreamWake -> Nil
-        StreamTick -> {
-          let _timer = albedo_clock.send_after(state.subject, 5000, StreamTick)
-          Nil
-        }
-      }
-    }
-  }
 }

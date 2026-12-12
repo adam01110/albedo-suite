@@ -185,7 +185,20 @@ fn listed(
     Some(pinned) ->
       list.partition(open, fn(value) { identity(value) == pinned })
   }
-  let others = case rotation {
+  let others = order_unpinned(rotation, others, scope, identity)
+  let limited =
+    list.sort(limited, fn(first, second) { int.compare(first.1, second.1) })
+    |> list.map(fn(entry) { entry.0 })
+  list.flatten([hit, others, limited])
+}
+
+fn order_unpinned(
+  rotation: credential_store.Rotation,
+  others: List(account),
+  scope: String,
+  identity: fn(account) -> String,
+) -> List(account) {
+  case rotation {
     credential_store.Spread ->
       others
       |> list.index_map(fn(value, index) {
@@ -200,10 +213,6 @@ fn listed(
       |> list.map(fn(entry) { entry.0 })
     _ -> others
   }
-  let limited =
-    list.sort(limited, fn(first, second) { int.compare(first.1, second.1) })
-    |> list.map(fn(entry) { entry.0 })
-  list.flatten([hit, others, limited])
 }
 
 /// Whether a raw account is a sign-in that can no longer be used until it is

@@ -322,66 +322,91 @@ func (m *FolderPicker) reach(row folderRow) (note string, style lipgloss.Style, 
 // head column is tagW wide, none when no row has a head, and where takes
 // what the others leave.
 func (m *FolderPicker) row(row folderRow, selected, here bool, width, tagW int, now time.Time) string {
-	glyph, glyphStyle := chrome.Icon.Item+" ", chrome.DefaultStyles.Faint
-	switch {
-	case selected:
-		glyph, glyphStyle = chrome.Icon.ItemSelected+" ", chrome.DefaultStyles.Agent
-	case here:
-		glyph, glyphStyle = chrome.Icon.ItemActive+" ", chrome.DefaultStyles.Success
-	}
-	ageW := 4
-	if here {
-		ageW = len("current")
-	}
-	tail := ageW + 2
-	if tagW > 0 {
-		tail += tagW + 2
-	}
-	nameW, whereW, noteW := min(18, max(4, width-4-tail)), 0, max(tail-2, 18)
-	if (row.recent || row.hostRow) && width >= 48 {
-		nameW = min(18, max(4, width-4-tail-14))
-		whereW = width - 4 - nameW - 2 - tail
-	}
+	glyph, glyphStyle := folderRowGlyph(selected, here)
+	ageW := folderRowAgeWidth(here)
+	note, noteStyle, dim := m.reach(row)
+	nameW, whereW, noteW := folderRowColumns(row, width, tagW, ageW, note != "")
 	bar := " "
 	if selected {
 		bar = chrome.SelectBar()
 	}
-	note, noteStyle, dim := m.reach(row)
-	base := lipgloss.NewStyle()
-	switch {
-	case dim:
-		base = chrome.DefaultStyles.Faint
-	case row.hostRow:
-		base = chrome.HostStyle(row.host).Bold(selected)
-	case selected:
-		base = chrome.DefaultStyles.Bold
-	}
+	base := folderRowNameStyle(row, selected, dim)
 	line := bar + glyphStyle.Render(glyph) + " " + litName(row.name, row.matched, nameW, base)
-	if note != "" {
-		if whereW -= noteW - (tail - 2); whereW < 8 {
-			whereW, noteW = 0, width-6-nameW
-		}
-	}
 	if whereW > 0 {
 		line += "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(m.where(row), whereW, false))
 	}
 	if note != "" {
 		line += "  " + noteStyle.Render(chrome.Cell(note, noteW, false))
-		if selected {
-			return chrome.SelectedLine(line, width)
-		}
-		return line
+		return finishFolderRow(line, selected, width)
 	}
 	if tagW > 0 {
 		line += "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(repoTag(m.repos[row.path]), tagW, false))
 	}
-	age, ageStyle := "", chrome.DefaultStyles.Faint
-	if here {
-		age, ageStyle = "current", chrome.DefaultStyles.Success
-	} else if row.age != nil {
-		age = svCompactAge(row.age, now)
-	}
+	age, ageStyle := folderRowAge(row, here, now)
 	line += "  " + ageStyle.Render(chrome.Cell(age, ageW, true))
+	return finishFolderRow(line, selected, width)
+}
+
+func folderRowGlyph(selected, here bool) (string, lipgloss.Style) {
+	switch {
+	case selected:
+		return chrome.Icon.ItemSelected + " ", chrome.DefaultStyles.Agent
+	case here:
+		return chrome.Icon.ItemActive + " ", chrome.DefaultStyles.Success
+	default:
+		return chrome.Icon.Item + " ", chrome.DefaultStyles.Faint
+	}
+}
+
+func folderRowAgeWidth(here bool) int {
+	if here {
+		return len("current")
+	}
+	return 4
+}
+
+func folderRowColumns(row folderRow, width, tagW, ageW int, hasNote bool) (nameW, whereW, noteW int) {
+	tail := ageW + 2
+	if tagW > 0 {
+		tail += tagW + 2
+	}
+	nameW, noteW = min(18, max(4, width-4-tail)), max(tail-2, 18)
+	if (row.recent || row.hostRow) && width >= 48 {
+		nameW = min(18, max(4, width-4-tail-14))
+		whereW = width - 4 - nameW - 2 - tail
+	}
+	if hasNote {
+		if whereW -= noteW - (tail - 2); whereW < 8 {
+			whereW, noteW = 0, width-6-nameW
+		}
+	}
+	return nameW, whereW, noteW
+}
+
+func folderRowNameStyle(row folderRow, selected, dim bool) lipgloss.Style {
+	switch {
+	case dim:
+		return chrome.DefaultStyles.Faint
+	case row.hostRow:
+		return chrome.HostStyle(row.host).Bold(selected)
+	case selected:
+		return chrome.DefaultStyles.Bold
+	default:
+		return lipgloss.NewStyle()
+	}
+}
+
+func folderRowAge(row folderRow, here bool, now time.Time) (string, lipgloss.Style) {
+	if here {
+		return "current", chrome.DefaultStyles.Success
+	}
+	if row.age != nil {
+		return svCompactAge(row.age, now), chrome.DefaultStyles.Faint
+	}
+	return "", chrome.DefaultStyles.Faint
+}
+
+func finishFolderRow(line string, selected bool, width int) string {
 	if selected {
 		return chrome.SelectedLine(line, width)
 	}

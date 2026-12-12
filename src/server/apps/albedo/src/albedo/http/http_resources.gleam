@@ -1,6 +1,7 @@
 //// Daemon catalogs, workspace browsing, host observations, storage reports,
 //// and usage totals.
 
+import albedo/accounts/quota
 import albedo/composition/selection
 import albedo/http/http_api
 import albedo/http/http_wire
@@ -18,17 +19,27 @@ import albedo/workspace/changes
 import albedo/workspace/folders
 import albedo/workspace/hosts
 import albedo/workspace/ssh
+import albedo_bytes/scalars
 import albedo_bytes/term_codec
 import albedo_clock
 import albedo_model as types
 import albedo_process/within
 import albedo_sdk/cache_ttl
 import albedo_sdk/extension
+import albedo_sdk/hosts as sdk_hosts
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/location
+import albedo_sdk/model_facts
 import albedo_sdk/profiles as configuration
 import albedo_sdk/storage
 import albedo_web/etag
+import albedo_wire/common
+import albedo_wire/hosts as wire_hosts
+import albedo_wire/models
+import albedo_wire/sessions as wire_sessions
+import albedo_wire/storage as wire_storage
+import albedo_wire/usage as wire_usage
+import albedo_wire/workspaces as wire_workspaces
 import gleam/bytes_tree
 import gleam/dict
 import gleam/dynamic/decode
@@ -73,29 +84,54 @@ pub fn hosts(
     let shown = list.drop(targets, offset) |> list.take(limit)
     let next = case offset + list.length(shown) < list.length(targets) {
       True ->
-        http_api.continuation(
+        Some(http_api.continuation_token(
           config.token,
           req,
           parameters,
           revision,
           offset + list.length(shown),
-        )
-      False -> json.null()
+        ))
+      False -> None
     }
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #(
-          "items",
-          json.array(shown, fn(target) {
-            sdk_http_api.host(ssh.observe(target, False))
-          }),
-        ),
-        #("next", next),
-      ]),
+      wire_hosts.encode_host_page(wire_hosts.HostPage(
+        items: list.map(shown, fn(target) {
+          host_observation(ssh.observe(target, False))
+        }),
+        next:,
+      )),
     ))
   }
   http_api.answer(outcome)
+}
+
+fn host_observation(observation: sdk_hosts.Observation) -> common.Host {
+  common.Host(
+    step: option.then(observation.step, fn(step) {
+      common.host_step_from_string(step) |> option.from_result
+    }),
+    target: observation.target,
+    state: common.host_state_from_string(observation.state)
+      |> result.unwrap(common.HostStateUnknown),
+    detail: option.map(observation.detail, fn(detail) {
+      common.SafeReason(
+        code: observation.state,
+        detail: scalars.take(detail, 4096),
+      )
+    }),
+    observed_at: None,
+    os: option.map(observation.host, fn(host) { host.os }),
+    architecture: option.map(observation.host, fn(host) { host.arch }),
+    home: option.map(observation.host, fn(host) { host.home }),
+    authentication: option.map(observation.control, fn(control) {
+      common.HostAuthentication(
+        instructions: "Authenticate this SSH target in a terminal, then start a new probe.",
+        ssh_target: observation.target,
+        control_path: Some(control),
+      )
+    }),
+  )
 }
 
 /// `GET /usage`: what the provider calls used over the last `days` days (7 by
@@ -108,6 +144,111 @@ pub fn hosts(
 /// `scopes`, so a client still learns what it could show. An empty `account` is
 /// a provider without an account pool, and an account needs the provider it
 /// belongs to.
+/// The newest reading of every limit of every account the daemon polls.
+pub fn quota_latest(
+  registry: Subject(Message),
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  http_api.answer({
+    use _ <- result.try(http_api.json_parameters(req, []))
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    use readings <- result.try(
+      quota.latest(runtime.ledger(host))
+      |> result.map_error(refusal.unavailable),
+    )
+    Ok(sdk_http_api.reply(
+      200,
+      wire_usage.encode_quota_latest(wire_usage.QuotaLatest(
+        items: list.take(readings, 200) |> list.map(quota_observation),
+      )),
+    ))
+  })
+}
+
+/// Saved readings newest first, optionally of one limit of one account.
+pub fn quota_history(
+  config: Config,
+  registry: Subject(Message),
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  http_api.answer({
+    use parameters <- result.try(
+      http_api.json_parameters(req, [
+        "limit",
+        "next",
+        "quota_provider",
+        "quota_account",
+        "quota_limit",
+        "quota_since",
+      ]),
+    )
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    use limit <- result.try(http_api.limit_parameter(parameters, 50))
+    use before <- result.try(http_api.page_offset(
+      config.token,
+      req,
+      parameters,
+      "",
+      0,
+    ))
+    use filter <- result.try(
+      quota.filter_from(parameters) |> result.map_error(sdk_http_api.invalid),
+    )
+    use samples <- result.try(
+      quota.history(runtime.ledger(host), filter, before, limit + 1)
+      |> result.map_error(refusal.unavailable),
+    )
+    let shown = list.take(samples, limit)
+    let next = case list.length(samples) > limit, list.last(shown) {
+      True, Ok(last) ->
+        Some(http_api.continuation_token(
+          config.token,
+          req,
+          parameters,
+          "",
+          last.id,
+        ))
+      _, _ -> None
+    }
+    Ok(sdk_http_api.reply(
+      200,
+      wire_usage.encode_quota_page(wire_usage.QuotaPage(
+        items: list.map(shown, quota_observation),
+        next:,
+      )),
+    ))
+  })
+}
+
+fn quota_observation(sample: quota.Sample) -> wire_usage.QuotaObservation {
+  wire_usage.QuotaObservation(
+    sequence: sample.id,
+    provider: sample.provider,
+    account_id: sample.account,
+    limit_id: sample.limit_id,
+    label: sample.label,
+    plan: sample.plan,
+    used_percent: sample.used_percent,
+    window_label: sample.window_label,
+    window_seconds: sample.window_seconds,
+    resets_at: option.map(sample.resets_at, albedo_clock.format_rfc3339),
+    scope: sample.scope,
+    status: sample.status,
+    source: sample.source,
+    error: option.map(sample.error, fn(detail) {
+      common.SafeReason(
+        code: "quota_failed",
+        detail: scalars.take(detail, 4096),
+      )
+    }),
+    observed_at: albedo_clock.format_rfc3339(sample.observed_at),
+  )
+}
+
 pub fn usage_summary(
   registry: Subject(Message),
   req: request.Request(BitArray),
@@ -155,19 +296,66 @@ pub fn usage_summary(
     )
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #("generated_at", json.string(albedo_clock.format_rfc3339(now))),
-        #("utc_offset_minutes", json.int(offset)),
-        #("days", json.array(summary.days, http_wire.usage_day)),
-        #("lines", json.array(summary.lines, http_wire.usage_line)),
-        #("scopes", json.array(summary.scopes, http_wire.usage_scope)),
-        #("lines_truncated", json.bool(summary.lines_truncated)),
-        #("scopes_truncated", json.bool(summary.scopes_truncated)),
-        #("profile", usage_profile.to_json(profile)),
-      ]),
+      wire_usage.encode_usage_summary(wire_usage.UsageSummary(
+        generated_at: albedo_clock.format_rfc3339(now),
+        utc_offset_minutes: offset,
+        days: list.map(summary.days, usage_day),
+        lines: list.map(summary.lines, usage_line),
+        scopes: list.map(summary.scopes, usage_scope),
+        lines_truncated: summary.lines_truncated,
+        scopes_truncated: summary.scopes_truncated,
+        profile: Some(usage_profile.to_wire(profile)),
+      )),
     ))
   }
   http_api.answer(outcome)
+}
+
+fn usage_day(day: usage_hours.Day) -> wire_usage.UsageDay {
+  let total = day.total
+  wire_usage.UsageDay(
+    start: albedo_clock.format_rfc3339(day.start_ms),
+    calls: total.calls,
+    errors: total.errors,
+    input_tokens: total.input_tokens,
+    cached_input_tokens: total.cached_input_tokens,
+    cache_creation_tokens: total.cache_creation_tokens,
+    output_tokens: total.output_tokens,
+    reasoning_tokens: total.reasoning_tokens,
+  )
+}
+
+fn usage_line(line: usage_hours.Line) -> wire_usage.UsageLine {
+  let total = line.total
+  wire_usage.UsageLine(
+    profile: line.profile,
+    provider: line.provider,
+    account: usage_account(line.account),
+    model: line.model,
+    calls: total.calls,
+    errors: total.errors,
+    input_tokens: total.input_tokens,
+    cached_input_tokens: total.cached_input_tokens,
+    cache_creation_tokens: total.cache_creation_tokens,
+    output_tokens: total.output_tokens,
+    reasoning_tokens: total.reasoning_tokens,
+  )
+}
+
+/// One provider and account a usage window saw: what a selector chooses from.
+fn usage_scope(scope: usage_hours.Scope) -> wire_usage.UsageScope {
+  wire_usage.UsageScope(
+    provider: scope.provider,
+    account: usage_account(scope.account),
+  )
+}
+
+/// An empty account is a provider without an account pool, null on the wire.
+fn usage_account(account: String) -> Option(String) {
+  case account {
+    "" -> None
+    account -> Some(account)
+  }
 }
 
 /// What `GET /usage` was asked to count: one provider's rows, and one account of
@@ -229,7 +417,10 @@ pub fn probe(
       |> result.replace(Nil)
       |> result.map_error(sdk_http_api.invalid),
     )
-    Ok(sdk_http_api.reply(202, sdk_http_api.host(ssh.observe(target, True))))
+    Ok(sdk_http_api.reply(
+      202,
+      common.encode_host(host_observation(ssh.observe(target, True))),
+    ))
   }
   http_api.answer(outcome)
 }
@@ -324,35 +515,31 @@ fn recent_workspaces(
   let shown = list.drop(workspaces, offset) |> list.take(limit)
   let next = case offset + list.length(shown) < list.length(workspaces) {
     True ->
-      http_api.continuation(
+      Some(http_api.continuation_token(
         config.token,
         req,
         parameters,
         revision,
         offset + list.length(shown),
-      )
-    False -> json.null()
+      ))
+    False -> None
   }
   Ok(sdk_http_api.reply(
     200,
-    json.object([
-      #(
-        "items",
-        json.array(shown, fn(entry) {
-          json.object([
-            #("location", json.string(entry.location)),
-            #("use_count", json.int(entry.use_count)),
-            #(
-              "activity_at",
-              json.nullable(entry.activity_at, fn(seconds) {
-                http_wire.timestamp(seconds * 1000)
-              }),
-            ),
-          ])
+    wire_workspaces.encode_recent_workspace_page(
+      wire_workspaces.RecentWorkspacePage(
+        items: list.map(shown, fn(entry) {
+          wire_workspaces.RecentWorkspace(
+            location: entry.location,
+            use_count: entry.use_count,
+            activity_at: option.map(entry.activity_at, fn(seconds) {
+              albedo_clock.format_rfc3339(seconds * 1000)
+            }),
+          )
         }),
+        next:,
       ),
-      #("next", next),
-    ]),
+    ),
   ))
 }
 
@@ -540,64 +727,49 @@ fn fitted(found: changes.Changes) -> json.Json {
 }
 
 fn changes_json(found: changes.Changes) -> json.Json {
-  json.object([
-    #(
-      "checkout",
-      json.object([
-        #("kind", json.string(found.kind)),
-        #("root", json.string(found.root)),
-        #("head", json.nullable(found.head, json.string)),
-        #("branch", json.nullable(found.branch, json.string)),
-      ]),
+  wire_sessions.encode_checkout_changes(wire_sessions.CheckoutChanges(
+    checkout: wire_sessions.CheckoutChangesCheckout(
+      kind: wire_sessions.checkout_changes_checkout_kind_from_string(found.kind)
+        |> result.unwrap(wire_sessions.CheckoutChangesCheckoutKindGit),
+      root: found.root,
+      head: found.head,
+      branch: found.branch,
     ),
-    #(
-      "base",
-      json.object([
-        #(
-          "spec",
-          json.string(case found.base {
-            changes.Uncommitted -> "uncommitted"
-            changes.Upstream -> "upstream"
-          }),
-        ),
-        #("label", json.string(found.label)),
-        #("commit", json.nullable(found.commit, json.string)),
-      ]),
+    base: wire_sessions.CheckoutChangesBase(
+      spec: case found.base {
+        changes.Uncommitted -> wire_sessions.CheckoutChangesBaseSpecUncommitted
+        changes.Upstream -> wire_sessions.CheckoutChangesBaseSpecUpstream
+      },
+      label: found.label,
+      commit: found.commit,
     ),
-    #(
-      "files",
-      json.array(found.files, fn(file) {
-        json.object([
-          #("path", json.string(file.path)),
-          #("old_path", json.nullable(file.old_path, json.string)),
-          #(
-            "status",
-            json.string(case file.status {
-              changes.Modified -> "modified"
-              changes.Added -> "added"
-              changes.Deleted -> "deleted"
-              changes.Renamed -> "renamed"
-              changes.Untracked -> "untracked"
-            }),
-          ),
-          #("added", json.int(file.added)),
-          #("removed", json.int(file.removed)),
-          #("binary", json.bool(file.binary)),
-          #("diff", case file.diff {
-            Ok(diff) -> json.string(diff)
-            Error(_) -> json.null()
-          }),
-          #("omitted", case file.diff {
-            Ok(_) -> json.null()
-            Error(changes.Binary) -> json.string("binary")
-            Error(changes.TooLarge) -> json.string("too_large")
-            Error(changes.OverBudget) -> json.string("budget")
-          }),
-        ])
-      }),
-    ),
-    #("truncated", json.bool(found.truncated)),
-  ])
+    files: list.map(found.files, fn(file) {
+      wire_sessions.ChangedFile(
+        path: file.path,
+        old_path: file.old_path,
+        status: case file.status {
+          changes.Modified -> wire_sessions.ChangedFileStatusModified
+          changes.Added -> wire_sessions.ChangedFileStatusAdded
+          changes.Deleted -> wire_sessions.ChangedFileStatusDeleted
+          changes.Renamed -> wire_sessions.ChangedFileStatusRenamed
+          changes.Untracked -> wire_sessions.ChangedFileStatusUntracked
+        },
+        added: file.added,
+        removed: file.removed,
+        binary: file.binary,
+        diff: option.from_result(file.diff),
+        omitted: case file.diff {
+          Ok(_) -> None
+          Error(changes.Binary) -> Some(wire_sessions.ChangedFileOmittedBinary)
+          Error(changes.TooLarge) ->
+            Some(wire_sessions.ChangedFileOmittedTooLarge)
+          Error(changes.OverBudget) ->
+            Some(wire_sessions.ChangedFileOmittedBudget)
+        },
+      )
+    }),
+    truncated: found.truncated,
+  ))
 }
 
 fn changes_failure(failure: changes.Failure) -> sdk_http_api.Failure {
@@ -642,12 +814,12 @@ pub fn file(
       file_failure,
     ))
     let body =
-      json.object([
-        #("path", json.string(file.location)),
-        #("size", json.int(file.size)),
-        #("modified_at", http_wire.timestamp(file.modified * 1000)),
-        #("text", json.string(file.text)),
-      ])
+      wire_sessions.encode_session_file(wire_sessions.SessionFile(
+        path: file.location,
+        size: file.size,
+        modified_at: albedo_clock.format_rfc3339(file.modified * 1000),
+        text: file.text,
+      ))
     // Escaping can carry a file within the read limit past the response one.
     case sdk_http_api.encoded_size(body) > sdk_http_api.response_limit {
       True ->
@@ -744,14 +916,14 @@ fn models_cache_policy(
   let shown = list.drop(table.entries, offset) |> list.take(limit)
   let next = case offset + list.length(shown) < list.length(table.entries) {
     True ->
-      http_api.continuation(
+      Some(http_api.continuation_token(
         config.token,
         req,
         parameters,
         revision,
         offset + list.length(shown),
-      )
-    False -> json.null()
+      ))
+    False -> None
   }
   let matched =
     cache_ttl.lookup(
@@ -761,28 +933,76 @@ fn models_cache_policy(
     )
   Ok(sdk_http_api.reply(
     200,
-    json.object([
-      #("entries", json.array(shown, cache_ttl.entry_json)),
-      #(
-        "layers",
-        json.array(table.layers, fn(layer) {
-          json.object([
-            #("name", json.string(layer.name)),
-            #("path", json.string(layer.path)),
-            #("loaded", json.bool(layer.loaded)),
-            #(
-              "error",
-              json.nullable(layer.error, fn(detail) {
-                sdk_http_api.reason("cache_policy_layer_failed", detail)
-              }),
-            ),
-          ])
-        }),
-      ),
-      #("matched", json.nullable(matched, cache_ttl.entry_json)),
-      #("next", next),
-    ]),
+    models.encode_cache_policy_page(models.CachePolicyPage(
+      entries: list.map(shown, cache_policy_entry),
+      layers: list.map(table.layers, cache_policy_layer),
+      matched: option.map(matched, cache_policy_entry),
+      next:,
+    )),
   ))
+}
+
+// The layer names are the fixed list `model_facts` loads, which the contract
+// enumerates, so the fallbacks below are not reached.
+
+fn cache_policy_layer(layer: model_facts.Layer) -> models.CachePolicyLayer {
+  models.CachePolicyLayer(
+    name: models.cache_policy_layer_name_from_string(layer.name)
+      |> result.unwrap(models.CachePolicyLayerNameLocal),
+    path: layer.path,
+    loaded: layer.loaded,
+    error: option.map(layer.error, fn(detail) {
+      common.SafeReason(
+        code: "cache_policy_layer_failed",
+        detail: scalars.take(detail, 4096),
+      )
+    }),
+  )
+}
+
+fn cache_policy_entry(entry: cache_ttl.Entry) -> models.CachePolicyEntry {
+  let model_facts.Match(extension:, host:, model:) = entry.match
+  models.CachePolicyEntry(
+    id: entry.id,
+    layer: models.cache_policy_layer_name_from_string(entry.layer)
+      |> result.unwrap(models.CachePolicyLayerNameLocal),
+    match: models.CachePolicyEntryMatch(extension:, host:, model:),
+    policy: case entry.policy {
+      cache_ttl.Refresh -> models.CachePolicyEntryPolicyRefresh
+      cache_ttl.Fixed -> models.CachePolicyEntryPolicyFixed
+      cache_ttl.Evict -> models.CachePolicyEntryPolicyEvict
+      cache_ttl.Unknown -> models.CachePolicyEntryPolicyUnknown
+    },
+    clock: case entry.clock {
+      cache_ttl.Request -> models.CachePolicyEntryClockRequest
+      cache_ttl.Response -> models.CachePolicyEntryClockResponse
+    },
+    tiers: option.map(entry.tiers, fn(tiers) {
+      list.map(tiers, fn(tier) {
+        models.CachePolicyEntryTiersItem(
+          seconds: tier.seconds,
+          write: tier.write,
+        )
+      })
+    }),
+    read: entry.read,
+    survival: option.map(entry.survival, fn(survival) {
+      models.CachePolicyEntrySurvival(
+        typical: survival.typical,
+        max: survival.max,
+      )
+    }),
+    evidence: case entry.evidence {
+      cache_ttl.Documented -> models.CachePolicyEntryEvidenceDocumented
+      cache_ttl.Measured -> models.CachePolicyEntryEvidenceMeasured
+      cache_ttl.Implemented -> models.CachePolicyEntryEvidenceImplemented
+      cache_ttl.Folklore -> models.CachePolicyEntryEvidenceFolklore
+      cache_ttl.Unverified -> models.CachePolicyEntryEvidenceUnknown
+    },
+    source: entry.source,
+    checked: entry.checked,
+    note: entry.note,
+  )
 }
 
 fn models_catalogue(
@@ -807,6 +1027,76 @@ fn models_catalogue(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
   use provider <- result.try(catalogue_provider(config.home, parameters))
+  let profile =
+    list.key_find(parameters, "provider_profile") |> option.from_result
+  let listed = catalogue_models(host, config, provider, parameters, profile)
+  let session = list.key_find(parameters, "session") |> result.unwrap("")
+  let initial = list.key_find(parameters, "initial") |> result.unwrap("")
+  use _ <- result.try(validate_catalogue_session(
+    host,
+    initial,
+    session,
+    profile,
+  ))
+  // Resolve the selected account/bearer once: legacy rows trigger at
+  // most one unconditional refresh for this page, not one per model.
+  let catalog = case profile, provider.2 {
+    Some(profile_name), Some(protocol) ->
+      runtime.cyber_catalog(
+        host,
+        session,
+        config.home,
+        profile_name,
+        provider.0,
+        protocol,
+      )
+    _, _ -> None
+  }
+  let catalog =
+    option.map(catalog, fn(snapshot) { result.map(snapshot, dict.from_list) })
+  let items =
+    list.map(listed, fn(model) {
+      catalogue_model(
+        model,
+        provider.0,
+        provider.1,
+        model_cyber_access(catalog, model.id),
+      )
+    })
+  let revision =
+    etag.strong(json.to_string(json.array(items, models.encode_model)))
+  use offset <- result.try(http_api.page_offset(
+    config.token,
+    req,
+    parameters,
+    revision,
+    0,
+  ))
+  let shown = list.drop(items, offset) |> list.take(limit)
+  let next = case offset + list.length(shown) < list.length(items) {
+    True ->
+      Some(http_api.continuation_token(
+        config.token,
+        req,
+        parameters,
+        revision,
+        offset + list.length(shown),
+      ))
+    False -> None
+  }
+  Ok(sdk_http_api.reply(
+    200,
+    models.encode_model_page(models.ModelPage(items: shown, next:)),
+  ))
+}
+
+fn catalogue_models(
+  host: runtime.Runtime,
+  config: Config,
+  provider: #(String, Option(String), Option(types.Protocol)),
+  parameters: List(#(String, String)),
+  profile: Option(String),
+) -> List(runtime.ListedModel) {
   let models = case list.key_find(parameters, "model") {
     Error(_) -> runtime.listed_models(host, provider.0, provider.1)
     Ok(id) -> {
@@ -826,89 +1116,26 @@ fn models_catalogue(
       ]
     }
   }
-  let profile =
-    list.key_find(parameters, "provider_profile") |> option.from_result
-  let models =
-    list.map(models, fn(model) {
-      let override =
-        option.then(profile, fn(profile) {
-          runtime.profile_effort_override(host, config.home, profile, model.id)
-        })
-      case override {
-        Some(efforts) -> runtime.ListedModel(..model, efforts: efforts)
-        None -> model
-      }
-    })
-  let session = list.key_find(parameters, "session") |> result.unwrap("")
-  let initial = list.key_find(parameters, "initial") |> result.unwrap("")
-  use _ <- result.try(validate_catalogue_session(
-    host,
-    initial,
-    session,
-    profile,
-  ))
-  // Resolve the selected account/bearer once: legacy rows trigger at
-  // most one unconditional refresh for this page, not one per model.
-  let catalog = case profile, provider.0 {
-    Some(profile_name), "codex" ->
-      Some(runtime.cyber_catalog(
-        host,
-        session,
-        config.home,
-        profile_name,
-        provider.0,
-        types.Responses,
-      ))
-    _, _ -> None
-  }
-  let catalog =
-    option.map(catalog, fn(snapshot) { result.map(snapshot, dict.from_list) })
-  let blue =
-    list.map(models, fn(model) {
-      #(model, model_cyber_access(catalog, model.id))
-    })
-  let encoded =
-    json.array(blue, fn(pair) {
-      model_json(pair.0, provider.0, provider.1, pair.1)
-    })
-  let revision = etag.strong(json.to_string(encoded))
-  use offset <- result.try(http_api.page_offset(
-    config.token,
-    req,
-    parameters,
-    revision,
-    0,
-  ))
-  let shown = list.drop(blue, offset) |> list.take(limit)
-  let next = case offset + list.length(shown) < list.length(models) {
-    True ->
-      http_api.continuation(
-        config.token,
-        req,
-        parameters,
-        revision,
-        offset + list.length(shown),
-      )
-    False -> json.null()
-  }
-  Ok(sdk_http_api.reply(
-    200,
-    json.object([
-      #(
-        "items",
-        json.array(shown, fn(pair) {
-          model_json(pair.0, provider.0, provider.1, pair.1)
-        }),
-      ),
-      #("next", next),
-    ]),
-  ))
+
+  list.map(models, fn(model) {
+    let override =
+      option.then(profile, fn(profile) {
+        runtime.profile_effort_override(host, config.home, profile, model.id)
+      })
+    case override {
+      Some(efforts) -> runtime.ListedModel(..model, efforts: efforts)
+      None -> model
+    }
+  })
 }
 
 fn catalogue_provider(
   home: String,
   parameters: List(#(String, String)),
-) -> Result(#(String, Option(String)), sdk_http_api.Failure) {
+) -> Result(
+  #(String, Option(String), Option(types.Protocol)),
+  sdk_http_api.Failure,
+) {
   case
     list.key_find(parameters, "provider_profile"),
     list.key_find(parameters, "provider"),
@@ -920,13 +1147,14 @@ fn catalogue_provider(
         #(
           profile.extension,
           session_provider.profile_endpoint(home, profile.name),
+          Some(profile.protocol),
         )
       })
       |> result.map_error(fn(why) {
         refusal.failure(refusal.ProviderUnconfigured(why))
       })
     Error(_), Ok(provider), endpoint ->
-      Ok(#(provider, option.from_result(endpoint)))
+      Ok(#(provider, option.from_result(endpoint), None))
     _, _, _ ->
       Error(sdk_http_api.invalid(
         "choose exactly one of provider_profile or provider; endpoint requires provider",
@@ -974,20 +1202,91 @@ fn model_cyber_access(
         Error(_) -> Ok(False)
         Ok(Some(available)) -> Ok(available)
         Ok(None) ->
-          Error(
-            "ChatGPT account catalog does not advertise cyber-access metadata",
-          )
+          Error("account catalog does not advertise cyber-access metadata")
       })
   }
 }
 
-fn model_json(
+fn catalogue_model(
   model: runtime.ListedModel,
   provider: String,
   endpoint: Option(String),
   access: Option(Result(Bool, String)),
-) -> json.Json {
+) -> models.Model {
   let fact = fn(read) { option.then(model.info, read) }
+  models.Model(
+    cyber_access: Some(cyber_access(access)),
+    id: model.id,
+    label: model_label(model),
+    efforts: list.map(model.efforts, types.effort_name),
+    default_effort_source: Some(
+      case option.map(model.info, fn(info) { info.default_effort_source }) {
+        Some("albedo") -> models.ModelDefaultEffortSourceAlbedo
+        _ -> models.ModelDefaultEffortSourceProvider
+      },
+    ),
+    default_effort: option.then(model.info, fn(info) { info.default_effort })
+      |> option.map(types.effort_name),
+    default_context_tokens: fact(fn(info) { info.context_tokens }),
+    effective_context_tokens: selection.window(model.id, model.info),
+    max_context_tokens: fact(fn(info) { info.max_context_tokens }),
+    max_output_tokens: fact(fn(info) { info.max_output_tokens }),
+    input_modalities: option.map(model.info, fn(info) { info.input_modalities })
+      |> option.unwrap([]),
+    raised: list.contains(selection.raised_caps(), model.id),
+    compact_at: selection.compact_at(model.id),
+    cache_policy: model_cache_policy(provider, endpoint, model),
+    source: option.map(model.info, fn(info) { info.source })
+      |> option.unwrap("unknown"),
+  )
+}
+
+fn cyber_access(
+  access: Option(Result(Bool, String)),
+) -> models.ModelCyberAccess {
+  case access {
+    Some(Ok(True)) ->
+      models.ModelCyberAccess(
+        status: models.ModelCyberAccessStatusSupported,
+        detail: None,
+      )
+    Some(Ok(False)) ->
+      models.ModelCyberAccess(
+        status: models.ModelCyberAccessStatusUnsupported,
+        detail: Some("this account/model does not advertise Daybreak Blue"),
+      )
+    Some(Error(reason)) ->
+      models.ModelCyberAccess(
+        status: models.ModelCyberAccessStatusUnknown,
+        detail: Some(reason),
+      )
+    None ->
+      models.ModelCyberAccess(
+        status: models.ModelCyberAccessStatusUnsupported,
+        detail: Some(
+          "select a Codex profile to inspect account-specific access",
+        ),
+      )
+  }
+}
+
+fn model_label(model: runtime.ListedModel) -> String {
+  option.then(model.info, fn(info) { info.display_name })
+  |> option.map(string.trim)
+  |> option.then(fn(name) {
+    case name {
+      "" -> None
+      _ -> Some(name)
+    }
+  })
+  |> option.unwrap(model.id)
+}
+
+fn model_cache_policy(
+  provider: String,
+  endpoint: Option(String),
+  model: runtime.ListedModel,
+) -> models.ModelCachePolicy {
   let host =
     option.then(endpoint, fn(endpoint) {
       uri.parse(endpoint)
@@ -996,123 +1295,11 @@ fn model_json(
     })
     |> option.unwrap("")
   let policy = cache_ttl.lookup(provider, host, model.id)
-  let ttl =
-    option.then(policy, cache_ttl.clock_tier)
-    |> option.map(fn(tier) { tier.seconds })
-  let cyber = case access {
-    Some(Ok(True)) -> json.object([#("status", json.string("supported"))])
-    Some(Ok(False)) ->
-      json.object([
-        #("status", json.string("unsupported")),
-        #(
-          "detail",
-          json.string("this account/model does not advertise Daybreak Blue"),
-        ),
-      ])
-    Some(Error(reason)) ->
-      json.object([
-        #("status", json.string("unknown")),
-        #("detail", json.string(reason)),
-      ])
-    None ->
-      json.object([
-        #("status", json.string("unsupported")),
-        #(
-          "detail",
-          json.string(
-            "select a Codex profile to inspect account-specific access",
-          ),
-        ),
-      ])
-  }
-  json.object([
-    #("cyber_access", cyber),
-    #("id", json.string(model.id)),
-    #(
-      "label",
-      json.string(
-        option.then(model.info, fn(info) { info.display_name })
-        |> option.map(string.trim)
-        |> option.then(fn(name) {
-          case name {
-            "" -> None
-            _ -> Some(name)
-          }
-        })
-        |> option.unwrap(model.id),
-      ),
-    ),
-    #(
-      "default_effort_source",
-      json.string(
-        option.map(model.info, fn(info) { info.default_effort_source })
-        |> option.unwrap("provider"),
-      ),
-    ),
-    #(
-      "default_effort",
-      json.nullable(
-        option.then(model.info, fn(info) { info.default_effort }),
-        fn(effort) { json.string(types.effort_name(effort)) },
-      ),
-    ),
-    #(
-      "efforts",
-      json.array(model.efforts, fn(effort) {
-        let name = types.effort_name(effort)
-        json.object([#("id", json.string(name)), #("label", json.string(name))])
-      }),
-    ),
-    #(
-      "default_context_tokens",
-      json.nullable(fact(fn(info) { info.context_tokens }), json.int),
-    ),
-    #(
-      "effective_context_tokens",
-      json.nullable(selection.window(model.id, model.info), json.int),
-    ),
-    #(
-      "max_context_tokens",
-      json.nullable(fact(fn(info) { info.max_context_tokens }), json.int),
-    ),
-    #(
-      "max_output_tokens",
-      json.nullable(fact(fn(info) { info.max_output_tokens }), json.int),
-    ),
-    #(
-      "input_modalities",
-      json.array(
-        option.map(model.info, fn(info) { info.input_modalities })
-          |> option.unwrap([]),
-        json.string,
-      ),
-    ),
-    #("image_edge", json.null()),
-    #("raised", json.bool(list.contains(selection.raised_caps(), model.id))),
-    #("compact_at", json.nullable(selection.compact_at(model.id), json.int)),
-    #("cap_key", json.string(model.id)),
-    #(
-      "cache_policy",
-      json.object([
-        #("ttl_seconds", json.nullable(ttl, json.int)),
-        #(
-          "source",
-          json.nullable(
-            option.map(policy, fn(policy) { policy.source }),
-            json.string,
-          ),
-        ),
-      ]),
-    ),
-    #(
-      "source",
-      json.string(
-        option.map(model.info, fn(info) { info.source })
-        |> option.unwrap("unknown"),
-      ),
-    ),
-    #("observed_at", json.null()),
-  ])
+  models.ModelCachePolicy(
+    ttl_seconds: option.then(policy, cache_ttl.clock_tier)
+      |> option.map(fn(tier) { tier.seconds }),
+    source: option.map(policy, fn(policy) { policy.source }),
+  )
 }
 
 /// One page of `items`, which are ordered by `id`: up to `limit` of those
@@ -1153,10 +1340,8 @@ pub fn storage(
       |> result.map_error(refusal.unavailable),
     )
     let base = list.filter(parameters, fn(pair) { pair.0 == "limit" })
-    let session_parameters = case list.key_find(parameters, "sessions_next") {
-      Ok(token) -> [#("next", token), ..base]
-      Error(_) -> base
-    }
+    let session_parameters =
+      storage_page_parameters(parameters, base, "sessions_next")
     // Sessions come ordered by id, so a page resumes after the last id shown:
     // a session written, added or deleted meanwhile cannot void the token.
     use after <- result.try(http_api.page_cursor(
@@ -1169,26 +1354,22 @@ pub fn storage(
     let files = observed.files
     let #(shown, more) =
       page_after(db.sessions, fn(session) { session.id }, after, limit)
-    let next =
-      sdk_http_api.next_page(
-        config.token,
-        http_api.page_binding(req, base) <> "sessions",
-        more,
-        list.last(shown) |> result.map(fn(session) { session.id }),
-      )
+    let next = case more, list.last(shown) {
+      True, Ok(session) ->
+        Some(sdk_http_api.page_token(
+          config.token,
+          http_api.page_binding(req, base) <> "sessions",
+          session.id,
+        ))
+      _, _ -> None
+    }
     let total =
       list.fold(db.sessions, 0, fn(sum, session) { sum + session.bytes })
-    let file_items =
-      list.map(files.old_kernels, fn(file) { #(file, "kernel", "old_kernel") })
-      |> list.append(
-        list.map(files.old_backups, fn(file) { #(file, "backup", "old_backup") }),
-      )
+    let file_items = storage_file_items(files)
     let file_revision =
       etag.strong_bytes(term_codec.encode_deterministic(file_items))
-    let file_parameters = case list.key_find(parameters, "files_next") {
-      Ok(token) -> [#("next", token), ..base]
-      Error(_) -> base
-    }
+    let file_parameters =
+      storage_page_parameters(parameters, base, "files_next")
     use file_offset <- result.try(http_api.page_offset(
       config.token,
       req,
@@ -1201,99 +1382,99 @@ pub fn storage(
       file_offset + list.length(file_shown) < list.length(file_items)
     {
       True ->
-        http_api.continuation(
+        Some(http_api.continuation_token(
           config.token,
           req,
           base,
           "files" <> file_revision,
           file_offset + list.length(file_shown),
-        )
-      False -> json.null()
+        ))
+      False -> None
     }
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #(
-          "database",
-          json.object([
-            #("main_file_bytes", json.int(files.database)),
-            #("wal_bytes", json.int(files.wal)),
-            #("page_size_bytes", json.int(db.page_size)),
-            #("page_count", json.int(db.page_count)),
-            #("free_page_count", json.int(db.free_pages)),
-            #(
-              "used_bytes",
-              json.int({ db.page_count - db.free_pages } * db.page_size),
-            ),
-          ]),
+      wire_storage.encode_storage_report(wire_storage.StorageReport(
+        database: wire_storage.StorageReportDatabase(
+          main_file_bytes: files.database,
+          wal_bytes: files.wal,
+          page_size_bytes: db.page_size,
+          page_count: db.page_count,
+          free_page_count: db.free_pages,
+          used_bytes: { db.page_count - db.free_pages } * db.page_size,
         ),
-        #(
-          "sessions",
-          json.object([
-            #(
-              "items",
-              json.array(shown, fn(session) {
-                json.object([
-                  #("id", json.string(session.id)),
-                  #("title", json.string(session.title)),
-                  #("workspace", json.string(session.workspace)),
-                  #(
-                    "created_at",
-                    json.nullable(session.created_at, http_wire.timestamp),
-                  ),
-                  #(
-                    "activity_at",
-                    json.nullable(session.activity_at, http_wire.timestamp),
-                  ),
-                  #("estimated_content_bytes", json.int(session.bytes)),
-                ])
-              }),
-            ),
-            #("next", next),
-            #("total_count", json.int(list.length(db.sessions))),
-            #("total_estimated_content_bytes", json.int(total)),
-          ]),
+        sessions: wire_storage.StorageSessionPage(
+          items: list.map(shown, fn(session) {
+            wire_storage.StorageSession(
+              id: session.id,
+              title: session.title,
+              workspace: session.workspace,
+              created_at: option.map(
+                session.created_at,
+                albedo_clock.format_rfc3339,
+              ),
+              activity_at: option.map(
+                session.activity_at,
+                albedo_clock.format_rfc3339,
+              ),
+              estimated_content_bytes: session.bytes,
+            )
+          }),
+          next:,
+          total_count: list.length(db.sessions),
+          total_estimated_content_bytes: total,
         ),
-        #(
-          "images",
-          json.object([
-            #("count", json.int(db.image_count)),
-            #("bytes", json.int(db.images)),
-          ]),
+        images: wire_storage.StorageReportImages(
+          count: db.image_count,
+          bytes: db.images,
         ),
-        #(
-          "files",
-          json.object([
-            #(
-              "items",
-              json.array(file_shown, fn(item) {
-                json.object([
-                  #("path", json.string(item.0.path)),
-                  #("category", json.string(item.1)),
-                  #("bytes", json.int(item.0.bytes)),
-                  #("modified_at", json.null()),
-                  #("cleanup_candidate", json.bool(True)),
-                  #("cleanup_reason", json.string(item.2)),
-                ])
-              }),
-            ),
-            #("next", files_next),
-            #(
-              "totals",
-              json.object([
-                #("kernel_bytes", json.int(files.kernels)),
-                #("backup_bytes", json.int(files.backups)),
-                #("other_bytes", json.int(files.other)),
-                #("shell_output_bytes", json.int(files.shell_output)),
-                #("recent_backup_bytes", json.int(files.recent_backups)),
-                #("recent_backup_count", json.int(files.recent_backup_count)),
-              ]),
-            ),
-          ]),
+        files: wire_storage.StorageFilePage(
+          items: list.map(file_shown, fn(item) {
+            wire_storage.StorageFile(
+              path: item.0.path,
+              category: item.1,
+              bytes: item.0.bytes,
+              modified_at: None,
+              cleanup_candidate: True,
+              cleanup_reason: Some(item.2),
+            )
+          }),
+          next: files_next,
+          totals: wire_storage.StorageFilePageTotals(
+            kernel_bytes: files.kernels,
+            backup_bytes: files.backups,
+            other_bytes: files.other,
+            shell_output_bytes: files.shell_output,
+            recent_backup_bytes: files.recent_backups,
+            recent_backup_count: files.recent_backup_count,
+          ),
         ),
-        #("measured_at", http_wire.timestamp(usage.now())),
-      ]),
+        measured_at: albedo_clock.format_rfc3339(usage.now()),
+      )),
     ))
   }
   http_api.answer(outcome)
+}
+
+fn storage_file_items(
+  files: storage_report.Filesystem,
+) -> List(#(storage_report.FileBytes, wire_storage.StorageFileCategory, String)) {
+  list.map(files.old_kernels, fn(file) {
+    #(file, wire_storage.StorageFileCategoryKernel, "old_kernel")
+  })
+  |> list.append(
+    list.map(files.old_backups, fn(file) {
+      #(file, wire_storage.StorageFileCategoryBackup, "old_backup")
+    }),
+  )
+}
+
+fn storage_page_parameters(
+  parameters: List(#(String, String)),
+  base: List(#(String, String)),
+  key: String,
+) -> List(#(String, String)) {
+  case list.key_find(parameters, key) {
+    Ok(token) -> [#("next", token), ..base]
+    Error(_) -> base
+  }
 }

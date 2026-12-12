@@ -295,7 +295,7 @@ func propHistoryJSON(seed uint64) ([]byte, struct {
 		// Without progress, the call ID stands in for it.
 		tool["tool_call_id"] = callID
 	}
-	raw, err := json.Marshal(map[string]any{"id": expected.EntryID, "kind": "tool_result", "position": expected.Position, "content": content, "tool": tool})
+	raw, err := json.Marshal(map[string]any{"id": expected.EntryID, "kind": "tool", "position": expected.Position, "content": content, "tool": tool})
 	return raw, expected, err
 }
 
@@ -359,9 +359,9 @@ func TestPropHistoryEntryDecoding(t *testing.T) {
 func validSessionWire() protocol.Session {
 	generation := protocol.Generation("abcdefghijklmnopqrstuv")
 	text := "streaming"
-	wire := protocol.Session{ID: "session", RootID: "session", Name: "session", Revision: "rev", FamilyRevision: "rev"}
+	wire := protocol.Session{ID: "session", RootID: "session", Name: "session", FamilyRevision: "rev"}
 	wire.Cursor = &protocol.Cursor{Generation: generation, Sequence: 0}
-	wire.ConfigurationResource.ETag = "etag"
+	wire.ConfigurationEtag = "etag"
 	wire.History.Items = []protocol.HistoryEntry{}
 	wire.ActiveOutput = []protocol.ActiveOutput{{MessageID: "message", RunID: "run", Kind: "text", Text: &text, Bytes: int64(len(text))}}
 	wire.Status.Phase = "idle"
@@ -444,7 +444,7 @@ func TestPropSessionValidationRejectsNearValid(t *testing.T) {
 		"short generation":   func(w *protocol.Session) { w.Cursor.Generation = "short" },
 		"bad generation":     func(w *protocol.Session) { w.Cursor.Generation = "abcdefghijklmnopqrstu!" },
 		"negative sequence":  func(w *protocol.Session) { w.Cursor.Sequence = -1 },
-		"no etag":            func(w *protocol.Session) { w.ConfigurationResource.ETag = "" },
+		"no etag":            func(w *protocol.Session) { w.ConfigurationEtag = "" },
 		"no history items":   func(w *protocol.Session) { w.History.Items = nil },
 		"no active output":   func(w *protocol.Session) { w.ActiveOutput = nil },
 		"bad status phase":   func(w *protocol.Session) { w.Status.Phase = "resting" },

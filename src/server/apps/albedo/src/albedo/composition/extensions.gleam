@@ -11,6 +11,7 @@ import albedo_ext_codex
 import albedo_ext_colab
 import albedo_ext_commands
 import albedo_ext_cua
+import albedo_ext_direnv
 import albedo_ext_discord
 import albedo_ext_exa
 import albedo_ext_files
@@ -27,11 +28,14 @@ import albedo_ext_lcm
 import albedo_ext_links
 import albedo_ext_linter
 import albedo_ext_lsp
+import albedo_ext_macos_messages
 import albedo_ext_mail
+import albedo_ext_mbx
 import albedo_ext_mcp
 import albedo_ext_memory
 import albedo_ext_mistral
 import albedo_ext_models
+import albedo_ext_nix
 import albedo_ext_notes
 import albedo_ext_openai
 import albedo_ext_opencode_go
@@ -59,8 +63,6 @@ import albedo_ext_work
 import albedo_ext_worktrees
 import albedo_ext_zed
 import albedo_sdk/extension
-import albedo_sdk/store
-import gleam/json
 import gleam/list
 
 pub type Config {
@@ -81,6 +83,9 @@ pub fn defaults() -> Config {
 pub fn declared() -> Config {
   let installed: List(extension.Extension) = [
     albedo_ext_run.extension(),
+    albedo_ext_direnv.extension(),
+    albedo_ext_nix.extension(),
+    albedo_ext_mbx.extension(),
     albedo_ext_work.extension(),
     albedo_ext_mail.extension(),
     albedo_ext_jj.extension(),
@@ -149,6 +154,7 @@ pub fn declared() -> Config {
     albedo_ext_honcho.extension(),
     albedo_ext_discord.extension(),
     albedo_ext_photon.extension(),
+    albedo_ext_macos_messages.extension(),
     albedo_ext_hooks.extension(),
     albedo_ext_warm.extension(),
     albedo_ext_exa.extension(),
@@ -158,34 +164,14 @@ pub fn declared() -> Config {
     // Packaged extension constructors.
   ]
   let defaults = [
-    "run", "work", "mail", "jj", "git", "worktrees", "agents", "personas",
-    "schedule", "files", "memory", "links", "instructions", "commands", "skills",
-    "paperclips", "questions", "artifacts", "models", "openai", "codex",
-    "opencode-go", "opencode-zen", "bedrock", "claude", "vertex",
-    "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory", "notes",
-    "remote", "browser", "warm", "exa", "perplexity", "mistral",
+    "run", "direnv", "nix", "mbx", "work", "mail", "jj", "git", "worktrees",
+    "agents", "personas", "schedule", "files", "memory", "links", "instructions",
+    "commands", "skills", "paperclips", "questions", "artifacts", "models",
+    "openai", "codex", "opencode-go", "opencode-zen", "bedrock", "claude",
+    "vertex", "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory",
+    "notes", "remote", "browser", "warm", "exa", "perplexity", "mistral",
     "github-copilot", "web-search", "editor-mcp", "anthropic-api", "zed",
   ]
   let names = list.map(installed, fn(item) { item.name })
   Config(installed, list.filter(defaults, list.contains(names, _)))
-}
-
-/// The ACP plan reads retained checklist rows even if the session later
-/// disables the extension. A host without the extension has no checklist.
-pub fn acp_plan(
-  installed: List(extension.Extension),
-  ledger: store.Store,
-  session: String,
-) -> Result(List(json.Json), String) {
-  case extension.named(installed, "checklist") {
-    // nix:begin checklist
-    Ok(owner) ->
-      albedo_ext_checklist.plan(
-        extension.session_storage_of(owner, ledger, session),
-        session,
-      )
-    Error(_) -> Ok([])
-    // nix:otherwise _ -> Ok([])
-    // nix:end
-  }
 }

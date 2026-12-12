@@ -4,15 +4,19 @@ import albedo_ext_mcp/bundle.{type Bundle}
 import albedo_ext_mcp/channels_config
 import albedo_ext_mcp/channels_manager
 import albedo_ext_mcp/channels_rpc
+import albedo_ext_mcp/client
 import albedo_ext_mcp/events_config
 import albedo_ext_mcp/events_manager
 import albedo_ext_mcp/events_rpc
 import albedo_ext_mcp/generated/sql/channels_sql
 import albedo_ext_mcp/generated/sql/events_sql
 import albedo_ext_mcp/generated/sql/extension_sql
+import albedo_ext_mcp/identity
 import albedo_ext_mcp/lazy
 import albedo_ext_mcp/loads
 import albedo_ext_mcp/servers
+import albedo_ext_mcp/settings_patch
+import albedo_ext_mcp/settings_view
 import albedo_ext_mcp/sign_in
 import albedo_ext_mcp/transfer
 import albedo_ext_mcp/watcher
@@ -252,29 +256,35 @@ pub fn configured_extension() -> extension.Extension {
       extension.CleanPlugin(loads.forget),
       extension.SettingsPlugin(settings.declaration(config_section())),
       extension.LoginResolverPlugin(sign_in.resolve, sign_in.keep),
-      extension.McpServersPlugin(extension.McpServers(
-        configured_names,
-        fn(name, definition, secret) {
-          use Nil <- result.try(servers.validate_settings(
-            name,
-            Some(definition),
-            secret,
-          ))
-          use _ <- result.try(
-            lazy.idle_timeout(definition, 0)
+      extension.McpServersPlugin(
+        extension.McpServers(
+          configured_names,
+          fn(name, definition, secret) {
+            use Nil <- result.try(servers.validate_settings(
+              name,
+              Some(definition),
+              secret,
+            ))
+            use _ <- result.try(
+              lazy.idle_timeout(definition, 0)
+              |> result.replace_error(
+                "MCP server idleTimeoutMs must be an integer from 0 to 3600000",
+              ),
+            )
+            lazy.description(definition)
+            |> result.replace(Nil)
             |> result.replace_error(
-              "MCP server idleTimeoutMs must be an integer from 0 to 3600000",
-            ),
-          )
-          lazy.description(definition)
-          |> result.replace(Nil)
-          |> result.replace_error(
-            "MCP server description must be text of at most 1024 bytes",
-          )
-        },
-        bundle.check_candidate,
-        sign_in.signed_out,
-      )),
+              "MCP server description must be text of at most 1024 bytes",
+            )
+          },
+          bundle.check_candidate,
+          settings_view.definitions,
+          settings_view.server,
+          fn(change, prior, secret) {
+            settings_patch.server(change, prior, secret, sign_in.signed_out)
+          },
+        ),
+      ),
       extension.OwnedManagedPlugin(fn(preparation) {
         use config <- result.try(settings.load_section(config_section()))
         use lazy_mode <- result.try(settings.load(
@@ -340,7 +350,12 @@ fn prepare_editor(
   case overlay {
     None -> Ok(None)
     Some(overlay) ->
-      open_editor(preparation.owner, overlay, preparation.workspace)
+      open_editor(
+        preparation.owner,
+        overlay,
+        preparation.workspace,
+        identity.of(preparation.storage, preparation.session),
+      )
       |> result.map(Some)
   }
 }
@@ -357,6 +372,7 @@ fn open_editor(
   owner: extension.PreparationOwner,
   overlay: editor_mcp.Overlay,
   workspace: String,
+  session: Option(client.Identity),
 ) -> Result(extension.Owned, String) {
   use handle <- result.try(bundle.prepare_overlay(
     encode_editor(overlay.servers),
@@ -364,6 +380,7 @@ fn open_editor(
     overlay.lookup,
     overlay.save,
     owner,
+    session,
   ))
   finish_preparation(handle, "editor_mcp", [], fn(_, _) { Nil })
 }
@@ -441,7 +458,7 @@ fn prepare(
   preparation: extension.Preparation,
   config: Config,
 ) -> Result(Option(extension.Owned), String) {
-  let extension.Preparation(owner:, storage: scope, ..) = preparation
+  let extension.Preparation(owner:, storage: scope, session:, ..) = preparation
   use handle <- result.try(bundle.prepare(
     encode_config(config),
     preparation.preferences,
@@ -450,6 +467,7 @@ fn prepare(
       save_catalogue(scope, server, fingerprint, catalogue)
     },
     owner,
+    identity.of(scope, session),
   ))
   let warnings =
     list.append(
@@ -566,74 +584,67 @@ fn route(
   method: String,
   args: Dynamic,
 ) -> Result(json.Json, #(String, String)) {
-  rpc.serve(
-    method,
-    args,
-    fn(method, args) {
-      case string.split_once(method, ".") {
-        Ok(#(_, "list")) -> {
-          use _ <- result.try(
-            rpc.fields(args, [], #("invalid", "list takes no arguments")),
-          )
-          json.parse(lazy.definitions(handle), decode.dynamic)
-          |> result.map(types.encode_value)
-          |> result.replace_error(#("mcp", "MCP catalogue is invalid"))
-        }
-        Ok(#("mcp", "servers")) -> {
-          use _ <- result.try(
-            rpc.fields(args, [], #("invalid", "servers takes no arguments")),
-          )
-          json.parse(lazy.servers(handle), decode.dynamic)
-          |> result.map(types.encode_value)
-          |> result.replace_error(#("mcp", "MCP server list is invalid"))
-        }
-        Ok(#("mcp", "load")) -> {
-          use server <- result.try(
-            rpc.args(
-              args,
-              ["server"],
-              decode.field("server", decode.string, decode.success),
-              #("invalid", "mcp.load needs a server"),
-            ),
-          )
-          use value <- result.try(
-            lazy.load(handle, server)
-            |> result.map_error(fn(message) { #("mcp", message) }),
-          )
-          json.parse(value, decode.dynamic)
-          |> result.map(types.encode_value)
-          |> result.replace_error(#("mcp", "MCP catalogue is invalid"))
-        }
-        Ok(#(_, "call")) -> {
-          let decoder = {
-            use name <- decode.field("name", decode.string)
-            use arguments <- decode.field("arguments", decode.dynamic)
-            decode.success(#(name, arguments))
-          }
-          use #(name, arguments) <- result.try(
-            rpc.args(args, ["name", "arguments"], decoder, #(
-              "invalid",
-              "mcp.call needs name and arguments",
-            )),
-          )
-          use advertised <- result.try(lazy.resolve_name(handle, name))
-          use value <- result.try(
-            lazy.call(
-              handle,
-              advertised,
-              json.to_string(types.encode_value(arguments)),
-            )
-            |> result.map_error(fn(message) { #("mcp", message) }),
-          )
-          json.parse(value, decode.dynamic)
-          |> result.map(types.encode_value)
-          |> result.replace_error(#("mcp", "MCP returned invalid JSON"))
-        }
-        _ -> Error(#("invalid", "unknown MCP host operation"))
+  case string.split_once(method, ".") {
+    Ok(#(_, "list")) -> {
+      use _ <- result.try(
+        rpc.fields(args, [], #("invalid", "list takes no arguments")),
+      )
+      json.parse(lazy.definitions(handle), decode.dynamic)
+      |> result.map(types.encode_value)
+      |> result.replace_error(#("mcp", "MCP catalogue is invalid"))
+    }
+    Ok(#("mcp", "servers")) -> {
+      use _ <- result.try(
+        rpc.fields(args, [], #("invalid", "servers takes no arguments")),
+      )
+      json.parse(lazy.servers(handle), decode.dynamic)
+      |> result.map(types.encode_value)
+      |> result.replace_error(#("mcp", "MCP server list is invalid"))
+    }
+    Ok(#("mcp", "load")) -> {
+      use server <- result.try(
+        rpc.args(
+          args,
+          ["server"],
+          decode.field("server", decode.string, decode.success),
+          #("invalid", "mcp.load needs a server"),
+        ),
+      )
+      use value <- result.try(
+        lazy.load(handle, server)
+        |> result.map_error(fn(message) { #("mcp", message) }),
+      )
+      json.parse(value, decode.dynamic)
+      |> result.map(types.encode_value)
+      |> result.replace_error(#("mcp", "MCP catalogue is invalid"))
+    }
+    Ok(#(_, "call")) -> {
+      let decoder = {
+        use name <- decode.field("name", decode.string)
+        use arguments <- decode.field("arguments", decode.dynamic)
+        decode.success(#(name, arguments))
       }
-    },
-    fn(failure) { failure },
-  )
+      use #(name, arguments) <- result.try(
+        rpc.args(args, ["name", "arguments"], decoder, #(
+          "invalid",
+          "mcp.call needs name and arguments",
+        )),
+      )
+      use advertised <- result.try(lazy.resolve_name(handle, name))
+      use value <- result.try(
+        lazy.call(
+          handle,
+          advertised,
+          json.to_string(types.encode_value(arguments)),
+        )
+        |> result.map_error(fn(message) { #("mcp", message) }),
+      )
+      json.parse(value, decode.dynamic)
+      |> result.map(types.encode_value)
+      |> result.replace_error(#("mcp", "MCP returned invalid JSON"))
+    }
+    _ -> Error(#("invalid", "unknown MCP host operation"))
+  }
 }
 
 fn encode_config(config: Config) -> String {
@@ -729,22 +740,6 @@ fn start_listeners(
   }
   // A closed child or peer takes no more mail, so its subscriptions end. A
   // failed read ends nothing, and a suspended session is asked again later.
-  let ended = fn(session) { family.closed(db, session) == Ok(True) }
-  let deliverable = fn(session) { selection.deliverable(db, session, "mcp") }
-  let events_standing = fn(session) {
-    case ended(session), deliverable(session) {
-      True, _ -> events_manager.Ended
-      False, True -> events_manager.Polling
-      False, False -> events_manager.Suspended
-    }
-  }
-  let channel_standing = fn(session) {
-    case ended(session), deliverable(session) {
-      True, _ -> channels_manager.Ended
-      False, True -> channels_manager.Listening
-      False, False -> channels_manager.Suspended
-    }
-  }
   let events =
     events_manager.Host(
       host.storage,
@@ -757,7 +752,7 @@ fn start_listeners(
       host.storage,
       host.inbox,
       deliverable_in,
-      channel_standing,
+      channel_standing(db, _),
     )
   use _ <- result.map(
     supervisor_owner.start(
@@ -767,7 +762,7 @@ fn start_listeners(
         |> supervisor.restart_tolerance(intensity: 10, period: 60)
         |> supervisor.add(
           supervision.worker(fn() {
-            events_manager.start(events, events_standing)
+            events_manager.start(events, events_standing(db, _))
           })
           |> supervision.timeout(0),
         )
@@ -787,20 +782,52 @@ fn start_listeners(
   )
   [
     extension.StartedTool(
-      instructions: event_instructions,
-      tools: [],
-      python_modules: [],
-      shared_python_modules: ["mcp"],
-      routes: [#("mcp_events", events_rpc.handler(host.inbox, deliverable_in))],
+      extension.ToolContribution(
+        ..extension.empty_tool_contribution,
+        instructions: event_instructions,
+        shared_python_modules: ["mcp"],
+        routes: [
+          #("mcp_events", events_rpc.handler(host.inbox, deliverable_in)),
+        ],
+      ),
     ),
     extension.StartedTool(
-      instructions: channel_instructions,
-      tools: [],
-      python_modules: [],
-      shared_python_modules: ["mcp"],
-      routes: [#("mcp_channels", channels_rpc.handle)],
+      extension.ToolContribution(
+        ..extension.empty_tool_contribution,
+        instructions: channel_instructions,
+        shared_python_modules: ["mcp"],
+        routes: [#("mcp_channels", channels_rpc.handle)],
+      ),
     ),
   ]
+}
+
+fn channel_standing(
+  db: storage.Storage,
+  session: String,
+) -> channels_manager.Standing {
+  case
+    family.closed(db, session) == Ok(True),
+    selection.deliverable(db, session, "mcp")
+  {
+    True, _ -> channels_manager.Ended
+    False, True -> channels_manager.Listening
+    False, False -> channels_manager.Suspended
+  }
+}
+
+fn events_standing(
+  db: storage.Storage,
+  session: String,
+) -> events_manager.Standing {
+  case
+    family.closed(db, session) == Ok(True),
+    selection.deliverable(db, session, "mcp")
+  {
+    True, _ -> events_manager.Ended
+    False, True -> events_manager.Polling
+    False, False -> events_manager.Suspended
+  }
 }
 
 /// The host capabilities configured MCP uses: it posts Events and channel

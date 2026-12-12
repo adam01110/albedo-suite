@@ -62,7 +62,7 @@ pub fn main() -> Nil {
     ]
   let assert Ok(page.Glance("agents", [])) = glance("scout")
   assert sidebar.resource_url("lead", "/work") == "/sessions/lead"
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   io.println(
     "Agents glance: open children in order, working and idle tones, closed and foreign children omitted passed",
   )

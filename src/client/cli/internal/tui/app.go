@@ -260,52 +260,60 @@ func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
 			}
 		}
 	}()
-	if cmd, handled := m.updateAttached(msg); handled {
+	if cmd, handled := m.receiveWorkflowMsgs(msg); handled {
 		return true, cmd
 	}
-	if cmd, handled := m.handleCD(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleCommandInvocation(msg); handled {
-		return true, cmd
-	}
-	if handled, cmd := m.handleLoginOutcome(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleChatLifecycle(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handlePreferences(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleTerms(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleSessionResults(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleCommandResults(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleCoreWorkspaceMsgs(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleSettingsAndOpenMsgs(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleFolderAndCloseMsgs(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleTreeAndPageMsgs(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handlePersonaPickerMsgs(msg); handled {
-		return true, cmd
-	}
-	if cmd, handled := m.handleLoginAndPickerMsgs(msg); handled {
+	if cmd, handled := m.receiveScreenMsgs(msg); handled {
 		return true, cmd
 	}
 	return false, nil
+}
+
+func (m *Workspace) receiveWorkflowMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	if cmd, handled := m.updateAttached(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleCD(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleCommandInvocation(msg); handled {
+		return cmd, true
+	}
+	if handled, cmd := m.handleLoginOutcome(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleChatLifecycle(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handlePreferences(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleTerms(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleSessionResults(msg); handled {
+		return cmd, true
+	}
+	return m.handleCommandResults(msg)
+}
+
+func (m *Workspace) receiveScreenMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	if cmd, handled := m.handleCoreWorkspaceMsgs(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleSettingsAndOpenMsgs(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleFolderAndCloseMsgs(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleTreeAndPageMsgs(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handlePersonaPickerMsgs(msg); handled {
+		return cmd, true
+	}
+	return m.handleLoginAndPickerMsgs(msg)
 }
 
 func (m *Workspace) handleCoreWorkspaceMsgs(msg tea.Msg) (tea.Cmd, bool) {
@@ -316,21 +324,10 @@ func (m *Workspace) handleCoreWorkspaceMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	case tea.BlurMsg:
 		return m.Chat.focus(false), true
 	case tea.ModeReportMsg:
-		// the reply Bubble Tea switches to grapheme widths on
-		if msg.Mode == ansi.ModeUnicodeCore {
-			switch msg.Value {
-			case ansi.ModeReset, ansi.ModeSet, ansi.ModePermanentlySet:
-				m.Graphemes = true
-				m.Chat.graphemes = true
-			case ansi.ModeNotRecognized, ansi.ModePermanentlyReset:
-			}
-		}
+		m.handleModeReportMsg(msg)
 		return nil, true
 	case SessionDeleteMsg:
-		if m.State != AppStateSessionPicker || !m.SessionPicker.ArchiveView || m.ActiveSession != nil && m.ActiveSession.ID == msg.ID {
-			return nil, true
-		}
-		return m.deleteSessionCmd(msg.ID, msg.Condition), true
+		return m.handleSessionDeleteMsg(msg), true
 	case commandCatalogLoadedMsg:
 		m.handleCommandCatalogLoadedMsg(msg)
 		return nil, true
@@ -341,6 +338,32 @@ func (m *Workspace) handleCoreWorkspaceMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return m.openSessions(), true
 	case ChatNewSessionMsg:
 		return m.newSessionCmd(), true
+	}
+	return m.handleModelPickerMsgs(msg)
+}
+
+func (m *Workspace) handleModeReportMsg(msg tea.ModeReportMsg) {
+	// the reply Bubble Tea switches to grapheme widths on
+	if msg.Mode != ansi.ModeUnicodeCore {
+		return
+	}
+	switch msg.Value {
+	case ansi.ModeReset, ansi.ModeSet, ansi.ModePermanentlySet:
+		m.Graphemes = true
+		m.Chat.graphemes = true
+	case ansi.ModeNotRecognized, ansi.ModePermanentlyReset:
+	}
+}
+
+func (m *Workspace) handleSessionDeleteMsg(msg SessionDeleteMsg) tea.Cmd {
+	if m.State != AppStateSessionPicker || !m.SessionPicker.ArchiveView || m.ActiveSession != nil && m.ActiveSession.ID == msg.ID {
+		return nil
+	}
+	return m.deleteSessionCmd(msg.ID, msg.Condition)
+}
+
+func (m *Workspace) handleModelPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
 	case ChatOpenModelPickerMsg:
 		return m.openModelPicker(), true
 	case ModelPickerSelectMsg:
@@ -383,19 +406,14 @@ func (m *Workspace) handleCommandCatalogLoadedMsg(msg commandCatalogLoadedMsg) {
 }
 
 func (m *Workspace) handleSettingsAndOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	if cmd, handled := m.handleSettingsMsgs(msg); handled {
+		return cmd, true
+	}
+	return m.handleExtensionOpenMsgs(msg)
+}
+
+func (m *Workspace) handleSettingsMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
-	case ChatOpenExtensionPickerMsg:
-		return m.openExtensionPicker(), true
-	case ChatOpenWebhooksPageMsg:
-		if m.ActiveSession != nil {
-			m.WebhooksPage = NewWebhooksPageModel(m.Conn, m.ActiveSession.ID)
-			return m.openScreen(AppStateWebhooksPage, &m.WebhooksPage), true
-		}
-	case ChatOpenDiscordPageMsg:
-		if m.ActiveSession != nil {
-			m.DiscordPage = NewDiscordPageModel(m.Conn, m.ActiveSession.ID)
-			return m.openScreen(AppStateDiscordPage, &m.DiscordPage), true
-		}
 	case refreshSettingsPanesMsg:
 		return m.loadSettingsPanes(), true
 	case settingsPanesMsg:
@@ -418,6 +436,24 @@ func (m *Workspace) handleSettingsAndOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return m.openSettingsDestination(msg), true
 	case ChatOpenConfigPageMsg:
 		return m.openConfigPage(), true
+	}
+	return nil, false
+}
+
+func (m *Workspace) handleExtensionOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case ChatOpenExtensionPickerMsg:
+		return m.openExtensionPicker(), true
+	case ChatOpenWebhooksPageMsg:
+		if m.ActiveSession != nil {
+			m.WebhooksPage = NewWebhooksPageModel(m.Conn, m.ActiveSession.ID)
+			return m.openScreen(AppStateWebhooksPage, &m.WebhooksPage), true
+		}
+	case ChatOpenDiscordPageMsg:
+		if m.ActiveSession != nil {
+			m.DiscordPage = NewDiscordPageModel(m.Conn, m.ActiveSession.ID)
+			return m.openScreen(AppStateDiscordPage, &m.DiscordPage), true
+		}
 	case ChatOpenAgentsMsg:
 		if m.ActiveSession != nil {
 			m.Agents.Reopen(m.Conn, m.ActiveSession.ID)
@@ -449,6 +485,13 @@ func (m *Workspace) handleSettingsPanesMsg(msg settingsPanesMsg) {
 }
 
 func (m *Workspace) handleFolderAndCloseMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	if cmd, handled := m.handleFolderMsgs(msg); handled {
+		return cmd, true
+	}
+	return m.handleScreenDoneMsgs(msg)
+}
+
+func (m *Workspace) handleFolderMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case ChatOpenFolderPickerMsg:
 		return m.openFolderPicker(msg.Retry), true
@@ -466,17 +509,18 @@ func (m *Workspace) handleFolderAndCloseMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	case FolderNewSessionMsg:
 		m.FolderPicker.Close()
 		return m.newSessionCmdFor(msg.Workspace), true
+	}
+	return nil, false
+}
+
+func (m *Workspace) handleScreenDoneMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
 	case agents.DoneMsg:
 		m.Agents.Close()
 		m.State = AppStateChat
 		return nil, true
 	case agents.AttachMsg:
-		m.Agents.Close()
-		session := msg.Session
-		if i := slices.IndexFunc(m.Sessions, func(s daemon.Session) bool { return s.ID == session.ID }); i >= 0 {
-			session = m.Sessions[i]
-		}
-		return m.openSession(session), true
+		return m.handleAgentsAttachMsg(msg), true
 	case ModelPickerCancelMsg:
 		m.ModelPicker.Close()
 		m.State = AppStateChat
@@ -512,25 +556,30 @@ func (m *Workspace) handleFolderAndCloseMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
+func (m *Workspace) handleAgentsAttachMsg(msg agents.AttachMsg) tea.Cmd {
+	m.Agents.Close()
+	session := msg.Session
+	if i := slices.IndexFunc(m.Sessions, func(s daemon.Session) bool { return s.ID == session.ID }); i >= 0 {
+		session = m.Sessions[i]
+	}
+	return m.openSession(session)
+}
+
 func (m *Workspace) handleTreeAndPageMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	if cmd, handled := m.handleTreeMsgs(msg); handled {
+		return cmd, true
+	}
+	return m.handlePageAndInspectorMsgs(msg)
+}
+
+func (m *Workspace) handleTreeMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case ChatOpenTreePickerMsg:
 		return m.openTreePicker(false), true
 	case ChatOpenForkPickerMsg:
 		return m.openTreePicker(true), true
-	case ChatOpenQuotaMsg:
-		return m.openQuota(), true
-	case ChatOpenUsageMsg:
-		return m.openUsage(), true
 	case TreeRewindSuccessMsg:
-		if m.State != AppStateTreePicker || msg.Generation != m.TreePicker.Generation || m.ActiveSession == nil {
-			return nil, true
-		}
-		conn, id, outcome, gen := m.Conn, m.ActiveSession.ID, msg.Outcome, msg.Generation
-		return func() tea.Msg {
-			s, err := daemon.GetSession(context.Background(), conn, id)
-			return TreeRewindReloadMsg{Session: s, Outcome: outcome, Generation: gen, Err: err}
-		}, true
+		return m.handleTreeRewindSuccessMsg(msg), true
 	case TreeRewindReloadMsg:
 		return m.handleTreeRewindReloadMsg(msg), true
 	case TreeForkSuccessMsg:
@@ -538,6 +587,27 @@ func (m *Workspace) handleTreeAndPageMsgs(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		return m.setChatSession(msg.Session, true), true
+	}
+	return nil, false
+}
+
+func (m *Workspace) handleTreeRewindSuccessMsg(msg TreeRewindSuccessMsg) tea.Cmd {
+	if m.State != AppStateTreePicker || msg.Generation != m.TreePicker.Generation || m.ActiveSession == nil {
+		return nil
+	}
+	conn, id, outcome, gen := m.Conn, m.ActiveSession.ID, msg.Outcome, msg.Generation
+	return func() tea.Msg {
+		s, err := daemon.GetSession(context.Background(), conn, id)
+		return TreeRewindReloadMsg{Session: s, Outcome: outcome, Generation: gen, Err: err}
+	}
+}
+
+func (m *Workspace) handlePageAndInspectorMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case ChatOpenQuotaMsg:
+		return m.openQuota(), true
+	case ChatOpenUsageMsg:
+		return m.openUsage(), true
 	case ChatSideQuestionOpenMsg:
 		return m.handleSideQuestionOpenMsg(msg), true
 	case ChatOpenContextInspectorMsg:

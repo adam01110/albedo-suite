@@ -64,6 +64,31 @@ func validateModel(value string) (string, error) {
 	return trimmed, nil
 }
 
+func validateAPIKey(key string) error {
+	if strings.ContainsFunc(key, func(r rune) bool { return unicode.IsSpace(r) || r < 0x20 || r == 0x7f }) {
+		return errors.New("API key must not contain spaces or control characters")
+	}
+	return nil
+}
+
+func validateProviderEndpoint(extension, api, baseURL string) (string, error) {
+	if extension == "bedrock" && api != "" && api != "messages" && api != "converse" {
+		return "", errors.New("the Bedrock API must be messages or converse")
+	}
+	var endpoint string
+	if baseURL != "" {
+		var err error
+		endpoint, err = ValidateEndpoint(baseURL)
+		if err != nil {
+			return "", err
+		}
+	}
+	if (extension == "openai" || extension == "anthropic-api") && endpoint == "" {
+		return "", errors.New("provider needs an API base URL")
+	}
+	return endpoint, nil
+}
+
 // Validate checks whether the Settings instance is valid.
 func (s Settings) Validate() (Settings, error) {
 	if s.Protocol != "responses" && s.Protocol != "chat_completions" {
@@ -75,34 +100,23 @@ func (s Settings) Validate() (Settings, error) {
 		return s, err
 	}
 
-	ext := s.Extension
-	if ext == "" {
-		ext = "openai"
+	extension := s.Extension
+	if extension == "" {
+		extension = "openai"
 	}
 
-	if ext == "bedrock" && s.API != "" && s.API != "messages" && s.API != "converse" {
-		return s, errors.New("the Bedrock API must be messages or converse")
+	endpoint, err := validateProviderEndpoint(extension, s.API, s.BaseURL)
+	if err != nil {
+		return s, err
 	}
 
-	var endpoint string
-	if s.BaseURL != "" {
-		endpoint, err = ValidateEndpoint(s.BaseURL)
-		if err != nil {
-			return s, err
-		}
-	}
-
-	if (ext == "openai" || ext == "anthropic-api") && endpoint == "" {
-		return s, errors.New("provider needs an API base URL")
-	}
-
-	if strings.ContainsFunc(s.APIKey, func(r rune) bool { return unicode.IsSpace(r) || r < 0x20 || r == 0x7f }) {
-		return s, errors.New("API key must not contain spaces or control characters")
+	if err := validateAPIKey(s.APIKey); err != nil {
+		return s, err
 	}
 
 	return Settings{
 		ProfileName: s.ProfileName, Enabled: s.Enabled, Effort: s.Effort, ImageEdge: s.ImageEdge, AccountID: s.AccountID, AccountIDs: s.AccountIDs, Rotation: s.Rotation, Project: s.Project, Location: s.Location,
-		Extension: ext,
+		Extension: extension,
 		API:       s.API,
 		BaseURL:   endpoint,
 		APIKey:    s.APIKey,

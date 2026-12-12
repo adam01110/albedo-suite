@@ -185,53 +185,15 @@ fn thinking_config(
   effort: Option(types.Effort),
   limit: Option(Int),
 ) -> List(#(String, Json)) {
-  let model = string.lowercase(model)
-  let levels = Levels([types.Minimal, types.Low, types.Medium, types.High])
-  let pro_levels = Levels([types.Low, types.Medium, types.High])
-  let extra_high = Levels([types.Low, types.Medium, types.High, types.XHigh])
-  let flash = Budget(1024, 8192, 24_576, True)
-  let policy =
-    list.find(
-      [
-        #("gemini-2.5-pro", Budget(1024, 8192, 32_768, False)),
-        #("gemini-2.5-flash-lite", flash),
-        #("gemini-2.5-flash", flash),
-        #("gemini-3-pro", Levels([types.Low, types.High])),
-        #("gemini-3-flash", levels),
-        #("gemini-3.1-pro", pro_levels),
-        #("gemini-3.1-flash-lite", levels),
-        #("gemini-3.5-flash-lite", levels),
-        #("gemini-3.5-flash", levels),
-        #("gemini-3.6-flash", levels),
-        #("gemini-3.7-flash", pro_levels),
-        #("gemini-3.8-flash", pro_levels),
-        #("gemini-4-argon", pro_levels),
-        #("gemini-4-argon-contributor", pro_levels),
-        #("gemini-4-carbon", pro_levels),
-        #("gemini-4-hydrogen", extra_high),
-        #("gemini-4-neon", extra_high),
-      ],
-      fn(entry) {
-        model == entry.0
-        || model == entry.0 <> "-001"
-        || model == entry.0 <> "-preview"
-        || string.starts_with(model, entry.0 <> "-preview-")
-      },
-    )
   let thoughts = [#("includeThoughts", json.bool(True))]
-  case policy, effort {
+  case thinking_policy(model), effort {
     Error(_), _ -> []
     Ok(_), None -> thoughts
-    Ok(#(_, Budget(low, medium, high, disable))), Some(effort) -> {
-      let budget = case effort {
-        types.NoReasoning | types.Minimal if disable -> 0
-        types.NoReasoning | types.Minimal | types.Low -> low
-        types.Medium -> medium
-        types.High | types.XHigh | types.Max -> high
-      }
+    Ok(Budget(low, medium, high, disable)), Some(effort) -> {
+      let budget = effort_budget(effort, low, medium, high, disable)
       [#("thinkingBudget", json.int(answer_room(budget, limit))), ..thoughts]
     }
-    Ok(#(_, Levels(efforts))), Some(effort) ->
+    Ok(Levels(efforts)), Some(effort) ->
       case types.nearest_effort(effort, efforts) {
         Some(level) -> [
           #(
@@ -242,6 +204,59 @@ fn thinking_config(
         ]
         None -> thoughts
       }
+  }
+}
+
+fn thinking_policy(model: String) -> Result(Thinking, Nil) {
+  let model = string.lowercase(model)
+  let levels = Levels([types.Minimal, types.Low, types.Medium, types.High])
+  let pro_levels = Levels([types.Low, types.Medium, types.High])
+  let extra_high = Levels([types.Low, types.Medium, types.High, types.XHigh])
+  let flash = Budget(1024, 8192, 24_576, True)
+  list.find(
+    [
+      #("gemini-2.5-pro", Budget(1024, 8192, 32_768, False)),
+      #("gemini-2.5-flash-lite", flash),
+      #("gemini-2.5-flash", flash),
+      #("gemini-3-pro", Levels([types.Low, types.High])),
+      #("gemini-3-flash", levels),
+      #("gemini-3.1-pro", pro_levels),
+      #("gemini-3.1-flash-lite", levels),
+      #("gemini-3.5-flash-lite", levels),
+      #("gemini-3.5-flash", levels),
+      #("gemini-3.6-flash", levels),
+      #("gemini-3.7-flash", pro_levels),
+      #("gemini-3.8-flash", pro_levels),
+      #("gemini-4-argon", pro_levels),
+      #("gemini-4-argon-contributor", pro_levels),
+      #("gemini-4-carbon", pro_levels),
+      #("gemini-4-hydrogen", extra_high),
+      #("gemini-4-neon", extra_high),
+    ],
+    fn(entry) { matches_model_family(model, entry.0) },
+  )
+  |> result.map(fn(entry) { entry.1 })
+}
+
+fn matches_model_family(model: String, family: String) -> Bool {
+  model == family
+  || model == family <> "-001"
+  || model == family <> "-preview"
+  || string.starts_with(model, family <> "-preview-")
+}
+
+fn effort_budget(
+  effort: types.Effort,
+  low: Int,
+  medium: Int,
+  high: Int,
+  disable: Bool,
+) -> Int {
+  case effort {
+    types.NoReasoning | types.Minimal if disable -> 0
+    types.NoReasoning | types.Minimal | types.Low -> low
+    types.Medium -> medium
+    types.High | types.XHigh | types.Max -> high
   }
 }
 

@@ -442,7 +442,7 @@ pub fn main() -> Nil {
       )
       let creds = creds_json(profiles)
       proptest.write_file(home <> "/creds.json", <<creds:utf8>>, 1_700_000_000)
-      let assert Ok(snapshot) = settings.observe_group(home, "providers", [])
+      let assert Ok(snapshot) = settings.observe_group(home, "providers", [], None)
       let assert Some(etag) = snapshot.etag
       let assert Ok(initial) = json.parse(snapshot.value, decode.dynamic)
 
@@ -477,7 +477,7 @@ pub fn main() -> Nil {
             }
         }
         let assert Ok(disabled) =
-          settings.observe_group(home, "providers", [])
+          settings.observe_group(home, "providers", [], None)
         let assert Ok(disabled_value) =
           json.parse(disabled.value, decode.dynamic)
         case default_profile(disabled_value) == wanted_default {
@@ -610,7 +610,7 @@ fn field_patch_property() -> Nil {
       )
       let creds = creds_json(profiles)
       proptest.write_file(home <> "/creds.json", <<creds:utf8>>, 1_700_000_000)
-      let assert Ok(snapshot) = settings.observe_group(home, "providers", [])
+      let assert Ok(snapshot) = settings.observe_group(home, "providers", [], None)
       let assert Some(etag) = snapshot.etag
       let assert Ok(initial) = json.parse(snapshot.value, decode.dynamic)
       let members =

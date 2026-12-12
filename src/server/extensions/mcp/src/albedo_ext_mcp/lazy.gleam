@@ -11,6 +11,7 @@ import albedo_ext_mcp/client
 import albedo_ext_mcp/connection
 import albedo_ext_mcp/dispatch
 import albedo_ext_mcp/endpoint.{type Endpoint}
+import albedo_ext_mcp/identity
 import albedo_ext_mcp/loads
 import albedo_ext_mcp/secrets
 import albedo_ext_mcp/servers
@@ -29,7 +30,7 @@ import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -89,6 +90,8 @@ type State {
     requests: Subject(Request),
     /// Notes a load for the session's sidebar.
     noted: fn(String, Bool) -> Nil,
+    /// The session each client names to its server.
+    identity: Option(client.Identity),
   )
 }
 
@@ -205,6 +208,7 @@ fn prepare_guarded(
     }),
   )
   let eligible = list.reverse(eligible)
+  let session_identity = identity.of(scope, session)
   let configured = dict.from_list(eligible)
   // The sidebar is history only: a failed write never fails the session.
   let _reset = loads.reset(scope, session)
@@ -218,7 +222,17 @@ fn prepare_guarded(
       5000,
       fn() {
         let requests = process.new_subject()
-        Ok(#(State(configured, dict.new(), idle_ms, requests, noted), requests))
+        Ok(#(
+          State(
+            configured,
+            dict.new(),
+            idle_ms,
+            requests,
+            noted,
+            session_identity,
+          ),
+          requests,
+        ))
       },
       serve,
       close_all,
@@ -590,6 +604,7 @@ fn connect(
       config,
       secrets,
       endpoint.Owner(process.self()),
+      state.identity,
       endpoint.seams(),
     )
     |> result.map_error(fn(refusal) {

@@ -937,7 +937,7 @@ pub fn main() -> Nil {
     case_generator(),
     fn(scenario) { trail(db, scenario) },
   )
-  store.close(db)
+  assert store.close(db) == Ok(Nil)
   proptest.check(
     "quota schedule: the failure backoff doubles up to an hour",
     60,

@@ -235,138 +235,141 @@ pub fn main() -> Nil {
     "availability follows the documented collision and compaction rules",
     200,
     cases,
-    fn(items) {
-      let expected = expected_available(items)
-      proptest.bump(case expected {
-        True -> "available"
-        False -> "fallback"
-      })
-      let found = prompt_docs.available(list.map(items, prepared))
-      case found == expected {
-        True -> Nil
-        False ->
-          panic as {
-            "availability differs from the contract: "
-            <> string.inspect(#(items, found, expected))
-          }
-      }
-    },
+    fn(items) { availability_follows_rules(items) },
   )
 
   proptest.check(
     "the inline block keeps summaries for compacted names and text for the rest",
     200,
     cases,
-    fn(items) {
-      let prepared_items = list.map(items, prepared)
-      let compact = prompt_docs.available(prepared_items)
-      let block = prompt_docs.instructions(prepared_items)
-      let expected = expected_block(items, compact)
-      proptest.bump(case compact {
-        True -> "compacted_block"
-        False -> "inline_block"
-      })
-      case block == expected {
-        True -> Nil
-        False ->
-          panic as {
-            "inline block differs from the contract: "
-            <> string.inspect(#(items, compact, block, expected))
-          }
-      }
-    },
+    fn(items) { inline_block_matches(items) },
   )
 
   proptest.check(
     "every catalog topic reads back the complete documented reference",
     200,
     cases,
-    fn(items) {
-      let prepared_items = list.map(items, prepared)
-      let #(namespace, call) = prompt_docs.route(prepared_items)
-      assert namespace == "api_docs"
-      let context = unused_context(Nil)
-      let found = case call(context, "api_docs.catalog", proptest.undefined()) {
-        Ok(listed) ->
-          json.parse(json.to_string(listed), decode.list(decode.string))
-        Error(reason) ->
-          panic as { "the catalog refused: " <> string.inspect(reason) }
-      }
-      let assert Ok(topics) = found
-      proptest.bump(case prompt_docs.available(prepared_items) {
-        True -> "catalog_compacted"
-        False -> "catalog_plain"
-      })
-      case topics == names_of(items) {
-        True -> Nil
-        False ->
-          panic as {
-            "catalog lists "
-            <> string.inspect(#(topics, names_of(items), items))
-          }
-      }
-      list.each(topics, fn(topic) {
-        let expected = json.to_string(json.string(full_text(items, topic)))
-        case call(context, "api_docs.read", topic_arg(topic)) {
-          Ok(value) ->
-            case json.to_string(value) == expected {
-              True -> Nil
-              False ->
-                panic as {
-                  "topic "
-                  <> topic
-                  <> " read back "
-                  <> string.inspect(#(json.to_string(value), expected))
-                }
-            }
-          Error(reason) ->
-            panic as {
-              "topic " <> topic <> " unreadable: " <> string.inspect(reason)
-            }
-        }
-      })
-      case call(context, "api_docs.read", topic_arg("no-such-topic")) {
-        Ok(_) ->
-          panic as {
-            "an undocumented topic read back: " <> string.inspect(items)
-          }
-        Error(#("unavailable", _)) -> Nil
-        Error(other) ->
-          panic as { "unexpected refusal: " <> string.inspect(other) }
-      }
-    },
+    fn(items) { catalog_reads_back(items) },
   )
 
   proptest.check(
     "appending a duplicate contribution leaves the block unchanged",
     200,
     cases,
-    fn(items) {
-      let prepared_items = list.map(items, prepared)
-      let before = prompt_docs.instructions(prepared_items)
-      case list.last(items) {
-        Error(Nil) -> proptest.bump("empty")
-        Ok(extra) -> {
-          // Only a contribution that brings no capability of its own: a
-          // repeated route namespace is a real conflict, and the collision
-          // check then turns compaction off.
-          let after =
-            prompt_docs.instructions(
-              list.append(prepared_items, [
-                prepared(Item(..extra, module: None, route: None)),
-              ]),
-            )
-          proptest.bump("duplicated")
-          case before == after {
-            True -> Nil
-            False ->
-              panic as {
-                "a repeated contribution changed the block: "
-                <> string.inspect(#(items, before, after))
-              }
-          }
-        }
-      }
-    },
+    fn(items) { duplicate_leaves_block(items) },
   )
+}
+
+fn availability_follows_rules(items: List(Item)) -> Nil {
+  let expected = expected_available(items)
+  proptest.bump(case expected {
+    True -> "available"
+    False -> "fallback"
+  })
+  let found = prompt_docs.available(list.map(items, prepared))
+  case found == expected {
+    True -> Nil
+    False ->
+      panic as {
+        "availability differs from the contract: "
+        <> string.inspect(#(items, found, expected))
+      }
+  }
+}
+
+fn inline_block_matches(items: List(Item)) -> Nil {
+  let prepared_items = list.map(items, prepared)
+  let compact = prompt_docs.available(prepared_items)
+  let block = prompt_docs.instructions(prepared_items)
+  let expected = expected_block(items, compact)
+  proptest.bump(case compact {
+    True -> "compacted_block"
+    False -> "inline_block"
+  })
+  case block == expected {
+    True -> Nil
+    False ->
+      panic as {
+        "inline block differs from the contract: "
+        <> string.inspect(#(items, compact, block, expected))
+      }
+  }
+}
+
+fn catalog_reads_back(items: List(Item)) -> Nil {
+  let prepared_items = list.map(items, prepared)
+  let #(namespace, call) = prompt_docs.route(prepared_items)
+  assert namespace == "api_docs"
+  let context = unused_context(Nil)
+  let found = case call(context, "api_docs.catalog", proptest.undefined()) {
+    Ok(listed) -> json.parse(json.to_string(listed), decode.list(decode.string))
+    Error(reason) ->
+      panic as { "the catalog refused: " <> string.inspect(reason) }
+  }
+  let assert Ok(topics) = found
+  proptest.bump(case prompt_docs.available(prepared_items) {
+    True -> "catalog_compacted"
+    False -> "catalog_plain"
+  })
+  case topics == names_of(items) {
+    True -> Nil
+    False ->
+      panic as {
+        "catalog lists " <> string.inspect(#(topics, names_of(items), items))
+      }
+  }
+  list.each(topics, fn(topic) {
+    let expected = json.to_string(json.string(full_text(items, topic)))
+    case call(context, "api_docs.read", topic_arg(topic)) {
+      Ok(value) ->
+        case json.to_string(value) == expected {
+          True -> Nil
+          False ->
+            panic as {
+              "topic "
+              <> topic
+              <> " read back "
+              <> string.inspect(#(json.to_string(value), expected))
+            }
+        }
+      Error(reason) ->
+        panic as {
+          "topic " <> topic <> " unreadable: " <> string.inspect(reason)
+        }
+    }
+  })
+  case call(context, "api_docs.read", topic_arg("no-such-topic")) {
+    Ok(_) ->
+      panic as { "an undocumented topic read back: " <> string.inspect(items) }
+    Error(#("unavailable", _)) -> Nil
+    Error(other) -> panic as { "unexpected refusal: " <> string.inspect(other) }
+  }
+}
+
+fn duplicate_leaves_block(items: List(Item)) -> Nil {
+  let prepared_items = list.map(items, prepared)
+  let before = prompt_docs.instructions(prepared_items)
+  case list.last(items) {
+    Error(Nil) -> proptest.bump("empty")
+    Ok(extra) -> {
+      // Only a contribution that brings no capability of its own: a
+      // repeated route namespace is a real conflict, and the collision
+      // check then turns compaction off.
+      let after =
+        prompt_docs.instructions(
+          list.append(prepared_items, [
+            prepared(Item(..extra, module: None, route: None)),
+          ]),
+        )
+      proptest.bump("duplicated")
+      case before == after {
+        True -> Nil
+        False ->
+          panic as {
+            "a repeated contribution changed the block: "
+            <> string.inspect(#(items, before, after))
+          }
+      }
+    }
+  }
 }

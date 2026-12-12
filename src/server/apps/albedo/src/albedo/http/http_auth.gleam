@@ -4,6 +4,7 @@ import albedo/composition/capability_catalog
 import albedo/composition/selection
 import albedo/history/conversation
 import albedo/http/http_api
+import albedo/http/http_catalog
 import albedo/observation/bus
 import albedo/refusal
 import albedo/runtime
@@ -67,10 +68,15 @@ pub fn settings(
             config.home,
             group,
             core_settings.all(runtime.installed(host)),
+            extension.mcp_servers(runtime.installed(host)),
           )
           |> result.map_error(http_api.native_failure),
         )
-        let response = sdk_http_api.raw(200, observed.value)
+        use body <- result.try(case group {
+          "extensions" -> extension_settings(host, observed.value)
+          _ -> Ok(observed.value)
+        })
+        let response = sdk_http_api.raw(200, body)
         Ok(case observed.etag {
           None -> response
           Some(etag) -> response |> response.set_header("etag", etag)
@@ -82,51 +88,51 @@ pub fn settings(
   http_api.answer(outcome)
 }
 
+/// The saved defaults beside the installed extensions they resolve to, so a
+/// client reads the rows and the validator for saving them in one answer.
+fn extension_settings(
+  host: runtime.Runtime,
+  value: String,
+) -> Result(String, sdk_http_api.Failure) {
+  use enabled <- result.try(
+    runtime.global(host) |> result.map_error(refusal.unavailable),
+  )
+  use defaults <- result.try(
+    json.parse(value, decode.at(["defaults"], decode.dynamic))
+    |> result.replace_error(refusal.unavailable("extension settings")),
+  )
+  Ok(
+    json.object([
+      #("defaults", albedo_json.to_json(defaults)),
+      #("inventory", http_catalog.global_extensions(host, enabled)),
+    ])
+    |> json.to_string,
+  )
+}
+
 fn patch_settings_group(
   config: Config,
   registry: Subject(Message),
   group: String,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  let allowed = case group {
-    "providers" -> ["default_profile", "profiles", "renames"]
-    "mcp" -> ["definitions", "validate_connection"]
-    "extensions" -> ["defaults"]
-    "extension_settings" -> ["values"]
-    "capabilities" -> ["catalog_session_id", "catalog_revision", "choices"]
-    "models" -> ["raised_caps", "compact_at"]
-    _ -> [
-      "assistant_name",
-      "thinking",
-      "tools",
-      "dismissed_notices",
-      "web_allow",
-      "proxy_allow",
-    ]
-  }
+  let allowed = settings_patch_fields(group)
   use patch <- result.try(sdk_http_api.body(req, allowed, decode.dynamic))
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
   let logins = runtime.logins(host)
-  let providers =
-    runtime.installed(host)
-    |> list.filter(fn(item) {
-      list.any(item.plugins, fn(plugin) {
-        case plugin {
-          extension.ModelProviderPlugin(_) -> True
-          _ -> False
-        }
-      })
-    })
-    |> list.map(fn(item) { item.name })
+  let providers = provider_extensions(host)
   let composes =
     settings.parse_group(group)
     |> result.map(settings.composes)
     |> result.unwrap(False)
   use before <- result.try(case composes {
     True ->
-      composition.composition_revision(config.home)
+      composition.composition_revision(
+        config.home,
+        extension.mcp_servers(runtime.installed(host)),
+      )
       |> result.map(Some)
       |> result.map_error(refusal.unavailable)
     False -> Ok(None)
@@ -140,29 +146,21 @@ fn patch_settings_group(
     "providers" -> follow_renames(registry, host, patch)
     _ -> []
   }
-  use revision <- result.try(
-    composition.composition_revision(config.home)
-    |> result.map_error(refusal.unavailable),
-  )
-  use enabled <- result.try(
-    runtime.global(host) |> result.map_error(refusal.unavailable),
-  )
-  let service_names =
-    list.filter_map(enabled, fn(item) {
-      case extension.service(enabled, item.name) {
-        Ok(_) -> Ok(item.name)
-        Error(_) -> Error(Nil)
-      }
-    })
-  let service_revision =
-    etag.strong(json.array(service_names, json.string) |> json.to_string)
+  use after <- result.try(case composes {
+    True ->
+      composition.composition_revision(
+        config.home,
+        extension.mcp_servers(runtime.installed(host)),
+      )
+      |> result.map(Some)
+      |> result.map_error(refusal.unavailable)
+    False -> Ok(None)
+  })
   let application =
     json.object([
-      #("desired_revision", json.string(revision)),
-      #("active_service_revision", json.string(service_revision)),
       // Which sessions are behind is asked separately, through
       // GET /sessions?needs_reload=true: it observes every loaded one.
-      #("composition_changed", json.bool(composes && before != Some(revision))),
+      #("composition_changed", json.bool(composes && before != after)),
       #(
         "validation",
         list.key_find(fields, "validation")
@@ -186,6 +184,38 @@ fn patch_settings_group(
     200,
     json.object([#("application", application), ..fields]),
   ))
+}
+
+fn provider_extensions(host: runtime.Runtime) -> List(String) {
+  runtime.installed(host)
+  |> list.filter(fn(item) {
+    list.any(item.plugins, fn(plugin) {
+      case plugin {
+        extension.ModelProviderPlugin(_) -> True
+        _ -> False
+      }
+    })
+  })
+  |> list.map(fn(item) { item.name })
+}
+
+fn settings_patch_fields(group: String) -> List(String) {
+  case group {
+    "providers" -> ["default_profile", "profiles", "renames"]
+    "mcp" -> ["definitions", "validate_connection"]
+    "extensions" -> ["defaults"]
+    "extension_settings" -> ["values"]
+    "capabilities" -> ["catalog_session_id", "catalog_revision", "choices"]
+    "models" -> ["raised_caps", "compact_at"]
+    _ -> [
+      "assistant_name",
+      "thinking",
+      "tools",
+      "dismissed_notices",
+      "web_allow",
+      "proxy_allow",
+    ]
+  }
 }
 
 fn apply_settings_patch(
@@ -213,20 +243,7 @@ fn apply_settings_patch(
           current,
           changes,
         )
-        |> result.map_error(fn(error) {
-          case error {
-            selection.ConflictingStrategies -> #(
-              400,
-              "selection_conflict",
-              "choose one compaction strategy in each patch",
-            )
-            selection.InvalidSelection(detail) -> #(
-              400,
-              "selection_invalid",
-              detail,
-            )
-          }
-        })
+        |> result.map_error(selection_patch_error)
       },
       commit_defaults,
       core_settings.all(runtime.installed(host)),
@@ -258,6 +275,19 @@ fn apply_settings_patch(
         })
       })
     _ -> patch_group(fn(_, publish) { publish() })
+  }
+}
+
+fn selection_patch_error(
+  error: selection.SelectionError,
+) -> #(Int, String, String) {
+  case error {
+    selection.ConflictingStrategies -> #(
+      400,
+      "selection_conflict",
+      "choose one compaction strategy in each patch",
+    )
+    selection.InvalidSelection(detail) -> #(400, "selection_invalid", detail)
   }
 }
 
@@ -397,19 +427,9 @@ fn first_profile(
   let keys = runtime.key_environment(host)
   fn() {
     case extension.provider_model_names(installed, provider, None, keys) {
-      [model, ..] -> Some(#(model, sign_in_protocol(provider)))
+      [model, ..] -> Some(#(model, "chat_completions"))
       [] -> None
     }
-  }
-}
-
-/// The wire protocol a sign-in provider's adapter requires: ChatGPT's takes
-/// the Responses API, every other sign-in chat completions. The clients'
-/// sign-in tables hold the same rule.
-fn sign_in_protocol(provider: String) -> String {
-  case provider {
-    "codex" -> "responses"
-    _ -> "chat_completions"
   }
 }
 
@@ -425,74 +445,7 @@ pub fn login(
       registry.logins(registry) |> result.map_error(refusal.unavailable),
     )
     case req.method {
-      Put -> {
-        use submitted <- result.try(
-          sdk_http_api.body(req, ["provider", "flow", "values"], {
-            use provider <- decode.field("provider", decode.string)
-            use flow <- decode.optional_field("flow", "browser", decode.string)
-            use values <- decode.field(
-              "values",
-              decode.dict(decode.string, decode.dynamic),
-            )
-            decode.success(#(provider, flow, values))
-          }),
-        )
-        let #(provider, flow, values) = submitted
-        use _ <- result.try(
-          case
-            list.contains(["browser", "manual"], flow) && dict.size(values) == 0
-          {
-            True -> Ok(Nil)
-            False ->
-              Error(sdk_http_api.invalid(
-                "provider supports browser and manual flows with no form values",
-              ))
-          },
-        )
-        let intent =
-          json.object([
-            #("provider", json.string(provider)),
-            #("flow", json.string(flow)),
-            #("values", json.object([])),
-          ])
-          |> json.to_string
-        use #(login, keep) <- result.try(resolve_login_provider(
-          config,
-          registry,
-          logins,
-          provider,
-        ))
-        use host <- result.try(
-          registry.host(registry) |> result.map_error(refusal.failure),
-        )
-        use created <- result.try(
-          oauth_flows.start_identified(
-            config.oauth,
-            config.home,
-            id,
-            provider,
-            login,
-            keep,
-            intent,
-            first_profile(host, provider),
-          )
-          |> result.map_error(http_api.native_failure),
-        )
-        let response =
-          sdk_http_api.raw(
-            case created.0 {
-              True -> 201
-              False -> 200
-            },
-            created.1,
-          )
-          |> response.set_header("etag", etag.strong(created.1))
-        Ok(case created.0 {
-          True ->
-            response |> response.set_header("location", "/auth/logins/" <> id)
-          False -> response
-        })
-      }
+      Put -> start_login(config, registry, id, req, logins)
       Get -> {
         use value <- result.try(
           oauth_flows.get_identified(config.oauth, config.home, id, logins)
@@ -548,6 +501,78 @@ pub fn login(
     }
   }
   http_api.answer(outcome)
+}
+
+fn start_login(
+  config: Config,
+  registry: Subject(Message),
+  id: String,
+  req: request.Request(BitArray),
+  logins: List(oauth.Login),
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use submitted <- result.try(
+    sdk_http_api.body(req, ["provider", "flow", "values"], {
+      use provider <- decode.field("provider", decode.string)
+      use flow <- decode.optional_field("flow", "browser", decode.string)
+      use values <- decode.field(
+        "values",
+        decode.dict(decode.string, decode.dynamic),
+      )
+      decode.success(#(provider, flow, values))
+    }),
+  )
+  let #(provider, flow, values) = submitted
+  use _ <- result.try(
+    case list.contains(["browser", "manual"], flow) && dict.size(values) == 0 {
+      True -> Ok(Nil)
+      False ->
+        Error(sdk_http_api.invalid(
+          "provider supports browser and manual flows with no form values",
+        ))
+    },
+  )
+  let intent =
+    json.object([
+      #("provider", json.string(provider)),
+      #("flow", json.string(flow)),
+      #("values", json.object([])),
+    ])
+    |> json.to_string
+  use #(login, keep) <- result.try(resolve_login_provider(
+    config,
+    registry,
+    logins,
+    provider,
+  ))
+  use host <- result.try(
+    registry.host(registry) |> result.map_error(refusal.failure),
+  )
+  use created <- result.try(
+    oauth_flows.start_identified(
+      config.oauth,
+      config.home,
+      id,
+      provider,
+      login,
+      keep,
+      intent,
+      first_profile(host, provider),
+    )
+    |> result.map_error(http_api.native_failure),
+  )
+  let response =
+    sdk_http_api.raw(
+      case created.0 {
+        True -> 201
+        False -> 200
+      },
+      created.1,
+    )
+    |> response.set_header("etag", etag.strong(created.1))
+  Ok(case created.0 {
+    True -> response |> response.set_header("location", "/auth/logins/" <> id)
+    False -> response
+  })
 }
 
 fn resolve_login_provider(

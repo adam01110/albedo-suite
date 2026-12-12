@@ -286,30 +286,39 @@ fn encode_input(
   case input {
     User(text) -> Ok(message(protocol, "user", text))
     UserImage(text, images) -> Ok(image_message(protocol, text, images))
-    Assistant(text) if reasoning ->
-      Ok(
-        json.object([
-          #("role", json.string("assistant")),
-          #("content", json.string(text)),
-          #("reasoning_content", json.string("")),
-        ]),
-      )
-    Assistant(text) -> Ok(message(protocol, "assistant", text))
+    Assistant(text) -> Ok(encode_assistant(protocol, reasoning, text))
     ToolOutput(id, text, images) ->
       Ok(encode_tool_output(protocol, id, text, images))
-    Replay(item) -> {
-      let item = replay.repair(item)
-      case types.replay_protocol(item) == protocol {
-        True if reasoning ->
-          Ok(case types.replay_has(item, "reasoning_content") {
-            True -> types.replay_json(item)
-            False ->
-              types.replay_json_with(item, "reasoning_content", json.string(""))
-          })
-        True -> Ok(types.replay_json(item))
-        False -> Error(InvalidRequest("cannot replay output across protocols"))
-      }
-    }
+    Replay(item) -> encode_replay(protocol, reasoning, item)
+  }
+}
+
+fn encode_assistant(protocol: Protocol, reasoning: Bool, text: String) -> Json {
+  case reasoning {
+    True ->
+      json.object([
+        #("role", json.string("assistant")),
+        #("content", json.string(text)),
+        #("reasoning_content", json.string("")),
+      ])
+    False -> message(protocol, "assistant", text)
+  }
+}
+
+fn encode_replay(
+  protocol: Protocol,
+  reasoning: Bool,
+  item: types.ReplayItem,
+) -> Result(Json, Error) {
+  let item = replay.repair(item)
+  use <- bool.guard(
+    when: types.replay_protocol(item) != protocol,
+    return: Error(InvalidRequest("cannot replay output across protocols")),
+  )
+  case reasoning && !types.replay_has(item, "reasoning_content") {
+    True ->
+      Ok(types.replay_json_with(item, "reasoning_content", json.string("")))
+    False -> Ok(types.replay_json(item))
   }
 }
 
@@ -323,7 +332,7 @@ fn encode_tool_output(
     Responses ->
       json.object([
         #("type", json.string("function_call_output")),
-        #("call_id", json.string(id)),
+        #("call_id", json.string(replay.call_id(id))),
         #("output", case images {
           [] -> json.string(text)
           _ -> {
@@ -408,29 +417,52 @@ fn text_part(protocol: Protocol, text: String) -> Json {
   json.object([#("type", json.string(kind)), #("text", json.string(text))])
 }
 
-/// input_audio takes only wav and mp3. other clips become a note here
+/// input_audio takes `types.chat_audio` on Chat Completions and
+/// `types.responses_audio` on Responses. other clips become a note here
 fn image_part(protocol: Protocol, image: types.Image) -> Json {
   let #(mime_type, _, _, _) = types.image_meta(image)
-  case types.media_kind(image), protocol, mime_type {
-    types.Picture, _, _ -> picture_part(protocol, image)
-    _, ChatCompletions, "audio/wav" -> audio_part(image, "wav")
-    _, ChatCompletions, "audio/mpeg" -> audio_part(image, "mp3")
-    _, _, _ ->
+  let audio = case protocol {
+    ChatCompletions -> types.chat_audio
+    Responses -> types.responses_audio
+  }
+  case types.media_kind(image), list.contains(audio, mime_type) {
+    types.Picture, _ -> picture_part(protocol, image)
+    _, True -> audio_part(protocol, image, mime_type)
+    _, False ->
       text_part(protocol, "[" <> mime_type <> " clip omitted: not sent here]")
   }
 }
 
-fn audio_part(image: types.Image, format: String) -> Json {
-  json.object([
-    #("type", json.string("input_audio")),
-    #(
-      "input_audio",
+fn audio_part(
+  protocol: Protocol,
+  image: types.Image,
+  mime_type: String,
+) -> Json {
+  let data = types.image_data(image)
+  case protocol {
+    Responses ->
       json.object([
-        #("data", types.base64_string(types.image_data(image))),
-        #("format", json.string(format)),
-      ]),
-    ),
-  ])
+        #("type", json.string("input_audio")),
+        #("audio_url", data_url(mime_type, data)),
+      ])
+    ChatCompletions ->
+      json.object([
+        #("type", json.string("input_audio")),
+        #(
+          "input_audio",
+          json.object([
+            #("data", types.base64_string(data)),
+            #(
+              "format",
+              json.string(case mime_type {
+                "audio/mpeg" -> "mp3"
+                _ -> "wav"
+              }),
+            ),
+          ]),
+        ),
+      ])
+  }
 }
 
 fn picture_part(protocol: Protocol, image: types.Image) -> Json {

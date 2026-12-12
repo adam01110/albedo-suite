@@ -258,16 +258,21 @@ def credentials(draw):
 @st.composite
 def server_payloads(draw):
     payload = {
-        "protocol": draw(st.sampled_from([4, 4, 4, 3, "4", None])),
+        "protocol": draw(st.sampled_from([5, 5, 5, 4, "5", None])),
         "state": draw(st.sampled_from(["ready", "ready", "draining", None, 7])),
         "instance_id": draw(st.sampled_from(["fixed", "other", None])),
-        "quota": draw(st.lists(readings(), max_size=4)),
     }
-    if draw(st.booleans()):
-        payload["quota"] = draw(values())
     if draw(st.booleans()):
         payload["build"] = draw(st.one_of(st.text(max_size=6), st.none()))
     return payload
+
+
+@st.composite
+def quota_payloads(draw):
+    """GET /usage/quota bodies: a reading list, or any malformed items value."""
+    if draw(st.booleans()):
+        return {"items": draw(values())}
+    return {"items": draw(st.lists(readings(), max_size=4))}
 
 
 @st.composite
@@ -629,7 +634,7 @@ class DiscoverPropertyTests(unittest.TestCase):
             and type(document.get("pid")) is int
             and document["pid"] > 0
             and type(document.get("version")) is int
-            and document["version"] == 4
+            and document["version"] == 5
             and isinstance(document.get("token"), str)
             and 0 < len(document["token"]) <= 4096
             and document["token"].isascii()
@@ -641,7 +646,7 @@ class DiscoverPropertyTests(unittest.TestCase):
             self.assertIsNone(accepted)
 
     def test_file_level_limits_are_enforced(self):
-        base = {"version": 4, "pid": 1, "port": 8080, "token": "t"}
+        base = {"version": 5, "pid": 1, "port": 8080, "token": "t"}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "daemon.json"
             path.write_text(json.dumps(base))
@@ -672,7 +677,8 @@ class SnapshotHarness(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         self.owner = self
-        self.server_value = {"protocol": 4, "state": "ready", "quota": []}
+        self.server_value = {"protocol": 5, "state": "ready"}
+        self.quota_value = {"items": []}
         self.auth_value = {"accounts": []}
         self.sessions_value = {"items": [], "next": None}
         self.pages = None
@@ -690,6 +696,8 @@ class SnapshotHarness(unittest.TestCase):
                     data = json.dumps(owner.server_value).encode()
                 elif self.path == "/auth":
                     data = json.dumps(owner.auth_value).encode()
+                elif self.path == "/usage/quota":
+                    data = json.dumps(owner.quota_value).encode()
                 elif owner.pages is not None:
                     from urllib.parse import parse_qs, urlsplit
 
@@ -715,7 +723,7 @@ class SnapshotHarness(unittest.TestCase):
         (self.home / "daemon.json").write_text(
             json.dumps(
                 {
-                    "version": 4,
+                    "version": 5,
                     "pid": os.getpid(),
                     "port": self.server.server_port,
                     "token": SECRET,
@@ -726,9 +734,15 @@ class SnapshotHarness(unittest.TestCase):
 
 class SnapshotPropertyTests(SnapshotHarness):
     @SETTINGS
-    @given(server=server_payloads(), auth=accounts_inventory(), page=collection_pages())
-    def test_snapshot_is_total_json_safe_and_fixed_code(self, server, auth, page):
+    @given(
+        server=server_payloads(),
+        quota=quota_payloads(),
+        auth=accounts_inventory(),
+        page=collection_pages(),
+    )
+    def test_snapshot_is_total_json_safe_and_fixed_code(self, server, quota, auth, page):
         self.server_value = server
+        self.quota_value = quota
         self.auth_value = auth
         self.sessions_value = page
         snapshot = monitor.snapshot(self.home)
@@ -851,7 +865,7 @@ class PaginationPropertyTests(SnapshotHarness):
 
     def test_the_response_body_cap_is_exactly_eight_mebibytes(self):
         limit = 8 * 1024 * 1024
-        prefix = b'{"protocol":4,"state":"ready","quota":[],"padding":"'
+        prefix = b'{"protocol":5,"state":"ready","padding":"'
         body = prefix + b"a" * (limit - len(prefix) - 2) + b'"}'
         self.assertEqual(len(body), limit)
         self.raw_paths = {"/server": body}

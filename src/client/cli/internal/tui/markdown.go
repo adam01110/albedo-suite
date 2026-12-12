@@ -475,9 +475,13 @@ func fenceAfter(open, line string) string {
 	if len(line)-len(trimmed) > 3 || trimmed == "" {
 		return open
 	}
-	if d, _, closed, ok := openDisplayMath([]byte(trimmed)); open == "" && ok && !closed {
-		return d.close
+	if delim, _, closed, ok := openDisplayMath([]byte(trimmed)); open == "" && ok && !closed {
+		return delim.close
 	}
+	return codeFenceAfter(open, trimmed)
+}
+
+func codeFenceAfter(open, trimmed string) string {
 	if trimmed[0] != '`' && trimmed[0] != '~' {
 		return open
 	}

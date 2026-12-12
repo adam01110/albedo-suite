@@ -396,62 +396,13 @@ fn assert_replay(c: Case) -> Nil {
       }
     })
     |> string.concat
-  case content == answers {
-    True -> Nil
-    False ->
-      panic as {
-        "flat text is not the answers in order: expected "
-        <> string.inspect(answers)
-        <> ", found "
-        <> string.inspect(content)
-      }
-  }
-  case thinking == thoughts {
-    True -> Nil
-    False ->
-      panic as {
-        "flat thinking is not the thoughts in order: expected "
-        <> string.inspect(thoughts)
-        <> ", found "
-        <> string.inspect(thinking)
-      }
-  }
+  same(content, answers, "flat text is not the answers in order")
+  same(thinking, thoughts, "flat thinking is not the thoughts in order")
   // The details are the same parts, in arrival order: the sequence of kinds
   // agrees, and a run of one kind may be one part or many.
-  let expected_kinds =
-    collapse(
-      list.filter_map(all, fn(piece) {
-        case piece {
-          Words("", _, None) -> Error(Nil)
-          Words(_, thought, _) ->
-            Ok(case thought {
-              True -> "k"
-              False -> "t"
-            })
-          Call(..) -> Ok("c")
-        }
-      }),
-    )
-  let kinds =
-    collapse(
-      list.map(details, fn(detail) {
-        case detail {
-          DetailText(_, True, _) -> "k"
-          DetailText(_, False, _) -> "t"
-          DetailCall(..) -> "c"
-        }
-      }),
-    )
-  case kinds == expected_kinds {
-    True -> Nil
-    False ->
-      panic as {
-        "details reordered the stream: expected "
-        <> string.inspect(expected_kinds)
-        <> ", found "
-        <> string.inspect(kinds)
-      }
-  }
+  let expected_kinds = piece_kinds(all)
+  let kinds = detail_kinds(details)
+  same(kinds, expected_kinds, "details reordered the stream")
   // Every thought signature the model sent is replayed once, in order.
   let expected_signatures =
     list.filter_map(all, fn(piece) {
@@ -469,16 +420,7 @@ fn assert_replay(c: Case) -> Nil {
         _ -> Error(Nil)
       }
     })
-  case signatures == expected_signatures {
-    True -> Nil
-    False ->
-      panic as {
-        "replayed thought signatures differ: expected "
-        <> string.inspect(expected_signatures)
-        <> ", found "
-        <> string.inspect(signatures)
-      }
-  }
+  same(signatures, expected_signatures, "replayed thought signatures differ")
   // The published calls are the stream's calls, in order, named as fed.
   let expected_calls =
     list.filter_map(all, fn(piece) {
@@ -488,16 +430,11 @@ fn assert_replay(c: Case) -> Nil {
       }
     })
   let published = list.map(turn.tool_calls, fn(call) { call.name })
-  case published == expected_calls {
-    True -> Nil
-    False ->
-      panic as {
-        "published calls are not the stream's calls in order: expected "
-        <> string.inspect(expected_calls)
-        <> ", found "
-        <> string.inspect(published)
-      }
-  }
+  same(
+    published,
+    expected_calls,
+    "published calls are not the stream's calls in order",
+  )
   let replayed =
     list.filter_map(details, fn(detail) {
       case detail {
@@ -505,16 +442,56 @@ fn assert_replay(c: Case) -> Nil {
         _ -> Error(Nil)
       }
     })
-  case replayed == expected_calls {
+  same(
+    replayed,
+    expected_calls,
+    "replayed calls are not the stream's calls in order",
+  )
+}
+
+/// Fails with both values unless `found` is `expected`.
+fn same(found: a, expected: a, claim: String) -> Nil {
+  case found == expected {
     True -> Nil
     False ->
       panic as {
-        "replayed calls are not the stream's calls in order: expected "
-        <> string.inspect(expected_calls)
+        claim
+        <> ": expected "
+        <> string.inspect(expected)
         <> ", found "
-        <> string.inspect(replayed)
+        <> string.inspect(found)
       }
   }
+}
+
+/// The kinds the stream fed, a run of one kind collapsed: `k` thought, `t`
+/// text, `c` call. An empty piece with no signature makes no part.
+fn piece_kinds(all: List(Piece)) -> List(String) {
+  collapse(
+    list.filter_map(all, fn(piece) {
+      case piece {
+        Words("", _, None) -> Error(Nil)
+        Words(_, thought, _) ->
+          Ok(case thought {
+            True -> "k"
+            False -> "t"
+          })
+        Call(..) -> Ok("c")
+      }
+    }),
+  )
+}
+
+fn detail_kinds(details: List(Detail)) -> List(String) {
+  collapse(
+    list.map(details, fn(detail) {
+      case detail {
+        DetailText(_, True, _) -> "k"
+        DetailText(_, False, _) -> "t"
+        DetailCall(..) -> "c"
+      }
+    }),
+  )
 }
 
 pub fn main() -> Nil {

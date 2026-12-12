@@ -146,7 +146,7 @@ pub fn main() -> Nil {
       False -> "without_output"
     })
     assert tool_count.total(ledger, "s") == Some(expected)
-    store.close(ledger)
+    assert store.close(ledger) == Ok(Nil)
     Nil
   })
 
@@ -175,7 +175,7 @@ pub fn main() -> Nil {
       }
       assert tool_count.total(ledger, "talk") == Some(0)
       assert tool_count.total(ledger, "quiet") == Some(0)
-      store.close(ledger)
+      assert store.close(ledger) == Ok(Nil)
       Nil
     },
   )
@@ -210,7 +210,7 @@ pub fn main() -> Nil {
       let expected = list.fold(batches, 0, fn(sum, count) { sum + count })
       assert tool_count.total(ledger, "one") == Some(expected)
       assert tool_count.total(ledger, "two") == Some(0)
-      store.close(ledger)
+      assert store.close(ledger) == Ok(Nil)
       Nil
     },
   )

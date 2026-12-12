@@ -123,7 +123,7 @@ pub fn main() -> Nil {
   let assert Ok(skewed) = usage_profile.read(ledger, now, 0)
   assert skewed.current_streak_days == 1
   assert skewed.active_days == 6
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   io.println(
     "Usage profile: client days, streaks, future-stamped days, completed turns passed",
   )

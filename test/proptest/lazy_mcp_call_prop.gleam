@@ -52,7 +52,7 @@ pub fn main() -> Nil {
   idle_in_flight_property(home, scope)
   reads_do_not_keep_alive_property(home, scope)
   drift_property(home, scope)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   proptest.remove_tree(home)
   Nil
 }

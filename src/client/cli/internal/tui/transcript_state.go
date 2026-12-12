@@ -114,17 +114,42 @@ func (t *transcriptState) apply(evt daemon.StreamEvent, agentName string) []Hist
 		return nil
 	}
 	thoughtStart := t.markEventTime(evt)
+	if entries, handled := t.applyStreamControlEvent(evt, agentName); handled {
+		return entries
+	}
+	return t.applyStreamContentEvent(evt, agentName, thoughtStart)
+}
+
+func (t *transcriptState) applyStreamControlEvent(evt daemon.StreamEvent, agentName string) ([]HistoryEntry, bool) {
 	switch evt.Type {
 	case daemon.EventReset:
 		t.resetStream()
 		t.thinkingSince, t.thoughtMs = time.Time{}, 0
 		t.turn = nil
-		return nil
+		return nil, true
 	case daemon.EventRetry:
 		t.resetStream()
-		return nil
+		return nil, true
 	case daemon.EventCommitted:
-		return t.applyCommitted(evt)
+		return t.applyCommitted(evt), true
+	case daemon.EventUsage:
+		return t.applyUsage(evt, agentName), true
+	case daemon.EventTurnCompleted:
+		return t.applyTurnCompleted(evt, agentName), true
+	case daemon.EventInterrupted:
+		return t.applyInterrupted(agentName), true
+	case daemon.EventUser, daemon.EventText, daemon.EventThinking, daemon.EventToolProgress,
+		daemon.EventTool, daemon.EventMessage, daemon.EventNote, daemon.EventError,
+		daemon.EventCompacted, daemon.EventTurnMembership, daemon.EventKernel,
+		daemon.EventGlances, daemon.EventInvalidate, daemon.EventShellCommand,
+		daemon.EventSideQuestion:
+		return nil, false
+	}
+	return nil, false
+}
+
+func (t *transcriptState) applyStreamContentEvent(evt daemon.StreamEvent, agentName string, thoughtStart time.Time) []HistoryEntry {
+	switch evt.Type {
 	case daemon.EventUser:
 		return t.applyUser(evt, agentName)
 	case daemon.EventText:
@@ -143,14 +168,10 @@ func (t *transcriptState) apply(evt daemon.StreamEvent, agentName string) []Hist
 		return t.applyError(evt, agentName)
 	case daemon.EventCompacted:
 		return t.applyCompacted(evt, agentName)
-	case daemon.EventUsage:
-		return t.applyUsage(evt, agentName)
-	case daemon.EventTurnCompleted:
-		return t.applyTurnCompleted(evt, agentName)
-	case daemon.EventInterrupted:
-		return t.applyInterrupted(agentName)
-	case daemon.EventTurnMembership, daemon.EventKernel, daemon.EventGlances,
-		daemon.EventInvalidate, daemon.EventShellCommand, daemon.EventSideQuestion:
+	case daemon.EventReset, daemon.EventRetry, daemon.EventCommitted, daemon.EventUsage,
+		daemon.EventTurnCompleted, daemon.EventInterrupted, daemon.EventTurnMembership,
+		daemon.EventKernel, daemon.EventGlances, daemon.EventInvalidate,
+		daemon.EventShellCommand, daemon.EventSideQuestion:
 		return nil
 	}
 	return nil
@@ -512,7 +533,7 @@ func inputSpeaker(evt daemon.StreamEvent) string {
 	case daemon.SourceEvent:
 		// Named by its producer, such as discord.
 		return cmp.Or(evt.Speaker, "event")
-	case daemon.SourceChat, daemon.SourceWebhook, daemon.SourceJob, daemon.SourceContinue:
+	case daemon.SourceChat, daemon.SourceWebhook, daemon.SourceScheduled, daemon.SourceContinue:
 	}
 	if evt.Source.FromPerson() {
 		return "You"

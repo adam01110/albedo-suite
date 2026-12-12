@@ -16,7 +16,6 @@ to command mode -- only rem.run() -- and says so at connect.
 import asyncio
 import base64
 import contextlib
-import enum
 import json
 import os
 import secrets
@@ -51,6 +50,7 @@ from albedo_api import (
 from albedo_capture import MAX_CLIP_BYTES
 from albedo_file_values import refuse_listing
 from albedo_output import JobOutput, plain, read_window
+from albedo_plugins import run_shell
 from albedo_plugins.run import (
     NOTICE_RETRY,
     RETAINED_LIMIT,
@@ -171,11 +171,7 @@ configured: dict[str, str | None] = {}
 connections: list[RemoteConnection] = []
 
 
-class _Unset(enum.Enum):
-    VALUE = "unset"
-
-
-_UNSET = _Unset.VALUE  # a value result that has not settled yet
+_UNSET = sentinel("_UNSET")  # a value result that has not settled yet
 
 
 class RemoteError(RuntimeError):
@@ -238,6 +234,41 @@ def _settings() -> dict[str, str]:
     }
 
 
+def _resolve_host(
+    host: str | None,
+) -> tuple[str, dict[str, str] | None]:
+    if host is not None:
+        return host, None
+    env_host = os.environ.get("ALBEDO_SSH") or None
+    if env_host is not None:
+        return env_host, None
+    settings = _settings()
+    settings_host = settings.get("host")
+    if settings_host is None:
+        raise RemoteError(
+            "no remote target: pass host=, call remote.configure(), "
+            'set $ALBEDO_SSH, or add a "remote" section to extensions.json'
+        )
+    return settings_host, settings
+
+
+def _apply_settings_defaults(
+    target: dict[str, str | None],
+    settings: dict[str, str] | None,
+    *,
+    fill_cwd: bool,
+    python: str | None,
+) -> str | None:
+    if not fill_cwd and python is not None:
+        return python
+    resolved_settings = _settings() if settings is None else settings
+    if fill_cwd:
+        target["remote_cwd"] = resolved_settings.get("remoteCwd")
+    if python is None:
+        return resolved_settings.get("python")
+    return python
+
+
 def resolve(
     host: str | None = None, remote_cwd: str | None = None, python: str | None = None
 ) -> dict[str, str | None]:
@@ -247,28 +278,14 @@ def resolve(
     if use_configured_target:
         target = dict(configured)
     else:
-        if host is None:
-            host = os.environ.get("ALBEDO_SSH") or None
-        if host is None:
-            settings = _settings()
-            host = settings.get("host")
-        if host is None:
-            raise RemoteError(
-                "no remote target: pass host=, call remote.configure(), "
-                'set $ALBEDO_SSH, or add a "remote" section to extensions.json'
-            )
-        target = parse_target(host)
+        resolved_host, settings = _resolve_host(host)
+        target = parse_target(resolved_host)
     if remote_cwd is not None:
         target["remote_cwd"] = remote_cwd
     use_settings_cwd = not use_configured_target and target["remote_cwd"] is None
-    if use_settings_cwd or python is None:
-        if settings is None:
-            settings = _settings()
-        if use_settings_cwd:
-            target["remote_cwd"] = settings.get("remoteCwd")
-        if python is None:
-            python = settings.get("python")
-    target["python"] = python
+    target["python"] = _apply_settings_defaults(
+        target, settings, fill_cwd=use_settings_cwd, python=python
+    )
     return target
 
 
@@ -870,16 +887,16 @@ class RemoteConnection:
         script_path = f"{prepared['bundle']}/albedo_kernel.py"
         # The stamp reaches the remote kernel's plugins, so a finished remote
         # job's wake notice names the machine it ran on.
-        inner = (
-            f"ALBEDO_REMOTE_TARGET={shlex.quote(self.host)} exec "
-            f"{shlex.quote(python)} -E -u {shlex.quote(script_path)} "
-            + shlex.quote(
-                json.dumps(modules if modules is not None else default_modules())
-            )
+        encoded_modules = json.dumps(
+            modules if modules is not None else default_modules()
+        )
+        inner = albedo_shell.sh(
+            t"ALBEDO_REMOTE_TARGET={self.host} exec "
+            t"{python} -E -u {script_path} {encoded_modules}"
         )
         remote_cwd = self.target.get("remote_cwd")
         if remote_cwd:
-            inner = f"CDPATH= cd -- {shlex.quote(remote_cwd)} && {inner}"
+            inner = albedo_shell.sh(t"CDPATH= cd -- {remote_cwd} && {inner:raw}")
         script = in_login_shell(inner)
         self._handshake = loop.create_future()
         self._process = await asyncio.create_subprocess_exec(
@@ -1529,7 +1546,7 @@ class RemoteConnection:
         """A remote file over the control connection, not the kernel: its
         text, or its bytes when it is not UTF-8."""
         remote = _remote_path(self, path)
-        data = await self._ssh(f"cat {shlex.quote(remote)}", timeout)
+        data = await self._ssh(albedo_shell.sh(t"cat {remote}"), timeout)
         try:
             return data.decode()
         except UnicodeDecodeError:
@@ -1561,8 +1578,8 @@ class RemoteConnection:
         if isinstance(source, (bytes, bytearray, memoryview)):
             return bytes(source)
         if isinstance(source, (str, os.PathLike)):
-            remote = shlex.quote(_remote_path(self, os.fspath(source)))
-            return await self._ssh(f"head -c {READ} {remote}", timeout)
+            remote = _remote_path(self, os.fspath(source))
+            return await self._ssh(albedo_shell.sh(t"head -c {READ} {remote}"), timeout)
         raise TypeError(
             f"show_media takes bytes or a remote path, not {type(source).__name__}"
         )
@@ -1608,7 +1625,7 @@ class RemoteConnection:
             body = data if text == shown else str(text).encode()
             remote = _remote_path(self, str(given["file_path"]))
             effective = _transfer_timeout(len(body)) if timeout is None else timeout
-            await self._ssh(f"cat > {shlex.quote(remote)}", effective, body)
+            await self._ssh(albedo_shell.sh(t"cat > {remote}"), effective, body)
 
         arguments: dict[str, object] = {
             "file_path": path,
@@ -1638,10 +1655,10 @@ class RemoteConnection:
             check_timeout(timeout)
             if not (stdin is None or isinstance(stdin, (str, bytes))):
                 raise TypeError("in ssh command mode stdin is text or bytes")
-            argv = albedo_shell.words((program, *args))
+            argv = run_shell.words((program, *args))
             script = albedo_shell.shell_script(argv)
             if script is not None:
-                raise albedo_shell.refusal(f"`{Path(argv[0]).name} -c`", script=script)
+                raise run_shell.refusal(f"`{Path(argv[0]).name} -c`", script=script)
             line = shlex.join(argv)
             hooked = hook.before("run", {"command": line, "host": self.host})
             command = str(hooked.arguments.get("command", line))
@@ -1719,6 +1736,31 @@ class RemoteConnection:
         )
         return f"<remote {self.host} ({state})>"
 
+    async def _stop_process(self) -> None:
+        if self._process is None or self._process.returncode is not None:
+            return
+        try:  # noqa: SIM105
+            await self._send({"type": "shutdown"})
+        except Exception:  # noqa: BLE001, S110
+            pass
+        try:
+            await asyncio.wait_for(self._process.wait(), 1.0)
+        except TimeoutError:
+            self._process.terminate()
+            try:
+                await asyncio.wait_for(self._process.wait(), 1.0)
+            except TimeoutError:
+                self._process.kill()
+                await self._process.wait()
+
+    def _fail_pending(self) -> None:
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(
+                    RemoteLost(f"the connection to {self.host} closed")
+                )
+        self._pending.clear()
+
     async def close(self) -> None:
         """End the kernel and its channel: shutdown frame, then the signal ladder."""
         watch, self._idle_watch = self._idle_watch, None
@@ -1726,30 +1768,12 @@ class RemoteConnection:
             watch.cancel()
         if self.closed and self._process is None:
             return
-        if self._process is not None and self._process.returncode is None:
-            try:  # noqa: SIM105
-                await self._send({"type": "shutdown"})
-            except Exception:  # noqa: BLE001, S110
-                pass
-            try:
-                await asyncio.wait_for(self._process.wait(), 1.0)
-            except TimeoutError:
-                self._process.terminate()
-                try:
-                    await asyncio.wait_for(self._process.wait(), 1.0)
-                except TimeoutError:
-                    self._process.kill()
-                    await self._process.wait()
+        await self._stop_process()
         self.closed = True
         self.lost = self.lost or f"the connection to {self.host} was closed"
         self._live.clear()
         _report_live()
-        for future in self._pending.values():
-            if not future.done():
-                future.set_exception(
-                    RemoteLost(f"the connection to {self.host} closed")
-                )
-        self._pending.clear()
+        self._fail_pending()
         for task in (self._reader, self._drain):
             if task is not None:
                 task.cancel()
@@ -1912,7 +1936,7 @@ class FallbackJob(JobOutput):
         _report_live()
         # the remote login shell reads this line; everything in it is quoted
         steps = [
-            f"cd {shlex.quote(str(where))}"
+            albedo_shell.sh(t"cd {where}")
             for where in (connection.target.get("remote_cwd"), cwd)
             if where
         ]
@@ -2271,7 +2295,7 @@ async def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
         commands = [*_fallback_jobs.values(), *_fallback_done.values()]
         return {
             "ok": True,
-            "jobs": [*map(_fallback_record, commands), *(j for b in books for j in b)],
+            "jobs": [*map(_fallback_record, commands), *[*b for b in books]],
         }
     job_id = request["job"]
     assert isinstance(job_id, str)

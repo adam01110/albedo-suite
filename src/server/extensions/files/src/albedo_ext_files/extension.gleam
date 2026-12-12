@@ -19,7 +19,16 @@ pub fn extension() -> extension.Extension {
     "files",
     "Read, search, and exactly edit workspace files and read uploaded images from Python.",
     [],
-    [extension.ToolPlugin(instructions, [], ["files"], [], [#("files", route)])],
+    [
+      extension.ToolPlugin(
+        extension.ToolContribution(
+          ..extension.empty_tool_contribution,
+          instructions:,
+          python_modules: ["files"],
+          routes: [#("files", route)],
+        ),
+      ),
+    ],
     extension.no_initialise,
     tables: [],
     uses: [],

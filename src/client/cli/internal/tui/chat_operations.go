@@ -20,13 +20,13 @@ func (m *ChatModel) Moved(moved daemon.Session, retry *WorkspaceRetry) tea.Cmd {
 	// a hint from an earlier move names a folder this one did not leave
 	m.Notices = slices.DeleteFunc(m.Notices, func(n Notice) bool { return n.Kind == WorkspaceLinkNotice })
 	m.Notices.add(Notice{Kind: WorkspaceLinkNotice, Message: linkHint(from, workspace, retry)})
-	m.direnvAsk = "" // the question was about the folder it left
-	m.syncViewportHeight()
 	m.Workspace, m.Host, m.hostHome = workspace, sessionHost(moved), ""
+	probe := m.localPrompt.Moved(m.promptContext())
+	m.syncViewportHeight()
 	m.Renderer.Workspace = workspace
 	m.rebuildSettledLines() // settled rows name paths from the old workspace
 	m.refreshViewportContent()
-	return tea.Batch(m.resend(retry), m.direnvCmd())
+	return tea.Batch(m.resend(retry), probe)
 }
 
 const linkHintText = "to share memory and work with the folder you left: /link add "
@@ -251,33 +251,10 @@ func (m *ChatModel) handleTurnSentMsg(msg ChatTurnSentMsg) tea.Cmd {
 func (m *ChatModel) handleTurnSentError(msg ChatTurnSentMsg) tea.Cmd {
 	m.interruptDeferred = false
 	if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err); uncertain {
-		if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) && daemon.IsOperationExpired(msg.Err) {
-			updated, cmd := m.Update(ChatOperationResolvedMsg{SessionID: m.SessionID, Generation: m.Generation, Handle: msg.Handle, Err: msg.Err})
-			*m = updated
-			return cmd
-		}
-		message := "Not sure whether that message was accepted. Checking…"
-		if msg.Continue {
-			message = "Not sure whether the continuation was accepted. Checking…"
-		}
-		m.AddError(message)
-		m.refreshViewportContent()
-		if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) {
-			return m.resolveOperationCmd(msg.Handle)
-		}
-		return nil
+		return m.handleUncertainTurnError(msg)
 	}
 	delete(m.pendingContinuations, msg.OperationID)
-	if !msg.Continue {
-		if i := slices.IndexFunc(m.pendingUsers, func(p PendingUserTurn) bool { return p.OperationID == msg.OperationID }); i >= 0 {
-			m.pendingUsers = slices.Delete(m.pendingUsers, i, i+1)
-		}
-		if m.TextArea.Value() == "" {
-			m.TextArea.SetValue(msg.Prompt)
-			m.Images.restore(unseen(msg.Images))
-			m.Pastes.restore(msg.Pastes)
-		}
-	}
+	m.restoreFailedTurnDraft(msg)
 	var cmds []tea.Cmd
 	if apiErr, ok := errors.AsType[*daemon.APIError](msg.Err); ok && (apiErr.Code == "workspace_invalid" || apiErr.Code == "workspace_unavailable") && m.Workspace != "" {
 		m.Status.Running, m.Status.Idle = false, true
@@ -293,6 +270,38 @@ func (m *ChatModel) handleTurnSentError(msg ChatTurnSentMsg) tea.Cmd {
 	}
 	m.refreshViewportContent()
 	return tea.Batch(cmds...)
+}
+
+func (m *ChatModel) handleUncertainTurnError(msg ChatTurnSentMsg) tea.Cmd {
+	if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) && daemon.IsOperationExpired(msg.Err) {
+		updated, cmd := m.Update(ChatOperationResolvedMsg{SessionID: m.SessionID, Generation: m.Generation, Handle: msg.Handle, Err: msg.Err})
+		*m = updated
+		return cmd
+	}
+	message := "Not sure whether that message was accepted. Checking…"
+	if msg.Continue {
+		message = "Not sure whether the continuation was accepted. Checking…"
+	}
+	m.AddError(message)
+	m.refreshViewportContent()
+	if msg.Handle != nil && m.operationRecoverable(msg.Handle.ID()) {
+		return m.resolveOperationCmd(msg.Handle)
+	}
+	return nil
+}
+
+func (m *ChatModel) restoreFailedTurnDraft(msg ChatTurnSentMsg) {
+	if msg.Continue {
+		return
+	}
+	if i := slices.IndexFunc(m.pendingUsers, func(turn PendingUserTurn) bool { return turn.OperationID == msg.OperationID }); i >= 0 {
+		m.pendingUsers = slices.Delete(m.pendingUsers, i, i+1)
+	}
+	if m.TextArea.Value() == "" {
+		m.TextArea.SetValue(msg.Prompt)
+		m.Images.restore(unseen(msg.Images))
+		m.Pastes.restore(msg.Pastes)
+	}
 }
 
 func (m *ChatModel) handleInterruptMsg(msg ChatInterruptMsg) {

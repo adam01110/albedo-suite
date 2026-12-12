@@ -37,7 +37,7 @@ pub fn main() -> Nil {
     )
   assert tool_count.total(ledger, "busy") == Some(2)
   assert tool_count.total(ledger, "quiet") == Some(0)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   io.println(
     "Tool count: committed results per session, mentions of the tag ignored passed",
   )

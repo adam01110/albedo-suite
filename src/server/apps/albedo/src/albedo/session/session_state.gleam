@@ -3,6 +3,7 @@
 import albedo/commands/shell_commands
 import albedo/composition/selection
 import albedo/history/conversation
+import albedo/model_loop/history_prefix
 import albedo/model_loop/loop
 import albedo/observation/active_output
 import albedo/observation/bus
@@ -92,6 +93,10 @@ pub type State(message) {
     home: String,
     self: Subject(message),
     history: Option(List(transcript.Entry)),
+    /// The rows before the cut of the last turn that read them all, as its
+    /// strategy no longer reads them; a turn under the same cut and rows
+    /// reads only the rows after it.
+    held_prefix: Option(history_prefix.Prefix),
     /// No tool call in the transcript lacks its result: known once a turn
     /// ends cleanly, until the next turn starts. While False, admission scans
     /// the transcript for calls a crash cut off.
@@ -225,8 +230,8 @@ const draft_ms = 1000
 /// first, so the stream keeps its order.
 pub fn emit(state: State(message), event: view.Event) -> State(message) {
   case event {
-    // Internal worker signals never receive public SSE sequence numbers.
-    view.Checkpoint | view.ProviderStarted -> state
+    // Internal worker signals never receive public stream sequence numbers.
+    view.Checkpoint | view.ProviderStarted | view.Responding -> state
     view.Text(..) | view.Thinking(..) -> hold(state, event)
     view.Status(status) ->
       publish(
@@ -464,8 +469,8 @@ pub fn announce_glances(
 const glance_ms = 10_000
 
 /// Keep asking for sidebar reads while a client watches the stream. A timer
-/// already pending is left alone: a stream acknowledges every frame it
-/// delivers, and rearming here would push the read past every keepalive.
+/// already pending is left alone: a follow acknowledges every batch it
+/// delivers, and rearming here would push the read past every batch.
 pub fn watch_glances(state: State(message)) -> State(message) {
   case state.watchers, state.glance_timer {
     [], _ -> unwatch_glances(state)
@@ -536,7 +541,7 @@ pub fn current_status(state: State(message)) -> session_activity.Status {
 
 fn publish(state: State(message), event: view.Event) -> State(message) {
   let seq = state.sequence + 1
-  let encoded = view.encode(state.info.id, seq, event)
+  let encoded = view.encode(seq, event)
   let events = event_buffer.push(state.events, seq, encoded)
   let watchers =
     list.map(state.watchers, fn(watcher) {

@@ -111,6 +111,21 @@ func (r TranscriptRenderer) nameplate(entry HistoryEntry, flags DisplayFlags, be
 	if entry.Kind == EntryUser && entry.Source.FromPerson() {
 		style = chrome.DefaultStyles.You
 	}
+	plate := markChrome + style.Render(nameplateLabel(entry, who, flags))
+	if meta := nameplateMeta(entry, flags, before); len(meta) > 0 {
+		plate += chrome.DefaultStyles.Faint.Render(" · " + strings.Join(meta, " · "))
+	}
+	return plate
+}
+
+func nameplateLabel(entry HistoryEntry, who string, flags DisplayFlags) string {
+	if entry.Kind == EntryAssistant && (entry.Speaker == "" || entry.Speaker == "albedo") && flags.AssistantName != "" {
+		return flags.AssistantName
+	}
+	return strings.ToLower(who)
+}
+
+func nameplateMeta(entry HistoryEntry, flags DisplayFlags, before prior) []string {
 	var meta []string
 	if entry.MailKind != "" {
 		meta = append(meta, entry.MailKind)
@@ -121,24 +136,16 @@ func (r TranscriptRenderer) nameplate(entry HistoryEntry, flags DisplayFlags, be
 	if gap := entry.Timestamp - before.at; entry.Kind == EntryUser && before.at > 0 && gap >= awayMs {
 		meta = append(meta, formatGap(gap))
 	}
-	if entry.Pending == queued {
+	switch entry.Pending {
+	case queued:
 		meta = append(meta, "queued")
-	}
-	if entry.Pending == unresolved {
+	case unresolved:
 		meta = append(meta, "unresolved")
-	}
-	if entry.Pending == editing {
+	case editing:
 		meta = append(meta, "editing")
+	case settled, sending:
 	}
-	label := strings.ToLower(who)
-	if entry.Kind == EntryAssistant && (entry.Speaker == "" || entry.Speaker == "albedo") && flags.AssistantName != "" {
-		label = flags.AssistantName
-	}
-	plate := markChrome + style.Render(label)
-	if len(meta) > 0 {
-		plate += chrome.DefaultStyles.Faint.Render(" · " + strings.Join(meta, " · "))
-	}
-	return plate
+	return meta
 }
 
 // errorRow marks only the label red. Long red text tires the eye, and the
@@ -188,27 +195,27 @@ func (r TranscriptRenderer) signoff(entry HistoryEntry) string {
 
 var diffHunk = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 
-func (r TranscriptRenderer) renderDiffPath(diff, path string, width int) string {
-	if width < 8 {
-		return "…"
-	}
-	clean := func(text string) string {
-		return strings.Map(func(ch rune) rune {
-			if ch == '\t' || ch < 32 || ch == 127 {
-				return ' '
-			}
-			return ch
-		}, text)
-	}
-	type diffRow struct {
-		gutter, content, bg string
-		syntax              bool
-	}
+type diffRow struct {
+	gutter, content, bg string
+	syntax              bool
+}
+
+func cleanDiffText(text string) string {
+	return strings.Map(func(ch rune) rune {
+		if ch == '\t' || ch < 32 || ch == 127 {
+			return ' '
+		}
+		return ch
+	}, text)
+}
+
+func formatDiffGutter(style lipgloss.Style, lineNumber int, sign string) string {
+	return chrome.KeepBackground(style.Render(fmt.Sprintf("%4d %s ", lineNumber, sign)))
+}
+
+func parseDiffRows(diff, displayPath string) []diffRow {
 	panel, add, remove := chrome.DiffPanel(), chrome.DiffAdded(), chrome.DiffRemoved()
-	gutter := func(style lipgloss.Style, n int, sign string) string {
-		return chrome.KeepBackground(style.Render(fmt.Sprintf("%4d %s ", n, sign)))
-	}
-	parsed := []diffRow{{" ", clean(r.named(path)), panel, false}}
+	parsed := []diffRow{{" ", cleanDiffText(displayPath), panel, false}}
 	oldLine, newLine := 0, 0
 	for line := range strings.SplitSeq(diff, "\n") {
 		if line == "" || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
@@ -217,24 +224,32 @@ func (r TranscriptRenderer) renderDiffPath(diff, path string, width int) string 
 		if hunk := diffHunk.FindStringSubmatch(line); hunk != nil {
 			oldLine, _ = strconv.Atoi(hunk[1])
 			newLine, _ = strconv.Atoi(hunk[2])
-			parsed = append(parsed, diffRow{" ⋮ ", clean(line), panel, false})
+			parsed = append(parsed, diffRow{" ⋮ ", cleanDiffText(line), panel, false})
 			continue
 		}
 		switch line[0] {
 		case '+':
-			parsed = append(parsed, diffRow{gutter(chrome.DefaultStyles.Success, newLine, "+"), clean(line[1:]), add, true})
+			parsed = append(parsed, diffRow{formatDiffGutter(chrome.DefaultStyles.Success, newLine, "+"), cleanDiffText(line[1:]), add, true})
 			newLine++
 		case '-':
-			parsed = append(parsed, diffRow{gutter(chrome.DefaultStyles.Error, oldLine, "-"), clean(line[1:]), remove, true})
+			parsed = append(parsed, diffRow{formatDiffGutter(chrome.DefaultStyles.Error, oldLine, "-"), cleanDiffText(line[1:]), remove, true})
 			oldLine++
 		case ' ':
-			parsed = append(parsed, diffRow{gutter(chrome.DefaultStyles.Decor, newLine, " "), clean(line[1:]), panel, true})
+			parsed = append(parsed, diffRow{formatDiffGutter(chrome.DefaultStyles.Decor, newLine, " "), cleanDiffText(line[1:]), panel, true})
 			newLine++
 			oldLine++
 		default:
-			parsed = append(parsed, diffRow{" ⋮ ", clean(line), panel, false})
+			parsed = append(parsed, diffRow{" ⋮ ", cleanDiffText(line), panel, false})
 		}
 	}
+	return parsed
+}
+
+func (r TranscriptRenderer) renderDiffPath(diff, path string, width int) string {
+	if width < 8 {
+		return "…"
+	}
+	parsed := parseDiffRows(diff, r.named(path))
 	// One highlighting pass for the whole diff: chroma rebuilds its theme
 	// table on every call.
 	var code []string
@@ -244,22 +259,27 @@ func (r TranscriptRenderer) renderDiffPath(diff, path string, width int) string 
 		}
 	}
 	code = HighlightLines(code, lexerFor(path), r.highlights)
+	return strings.Join(wrapDiffRows(parsed, code, width), "\n")
+}
+
+func wrapDiffRows(parsed []diffRow, code []string, width int) []string {
 	var rows []string
 	for _, row := range parsed {
 		body := chrome.KeepBackground(chrome.DefaultStyles.Faint.Render(row.content))
 		if row.syntax {
 			body, code = chrome.KeepBackground(code[0]), code[1:]
 		}
-		for i, part := range strings.Split(ansi.Hardwrap(body, max(1, width-ansi.StringWidth(row.gutter)), true), "\n") {
+		gutterWidth := ansi.StringWidth(row.gutter)
+		for i, part := range strings.Split(ansi.Hardwrap(body, max(1, width-gutterWidth), true), "\n") {
 			prefix := row.gutter
 			if i > 0 {
-				prefix = strings.Repeat(" ", ansi.StringWidth(row.gutter))
+				prefix = strings.Repeat(" ", gutterWidth)
 			}
 			cell := prefix + part
 			rows = append(rows, row.bg+cell+strings.Repeat(" ", max(0, width-ansi.StringWidth(cell)))+chrome.AnsiReset)
 		}
 	}
-	return strings.Join(rows, "\n")
+	return rows
 }
 
 // lexersByName holds the lexer chroma matched to each file name: matching tries
@@ -501,53 +521,67 @@ func (r TranscriptRenderer) RenderToolTrace(trace *daemon.ToolTrace, flags Displ
 	if trace == nil {
 		return ""
 	}
-	reads := func(path string) bool {
-		return slices.ContainsFunc(trace.Activities, func(a daemon.ToolActivity) bool { return a.Kind == "read" && a.Target == path })
-	}
-	edits := func(path string) bool {
-		return slices.ContainsFunc(trace.Changes, func(c daemon.FileChange) bool { return c.Path == path })
-	}
 	var rows []string
 	for _, act := range trace.Activities {
-		if act.Kind == "read" && edits(act.Target) {
+		if act.Kind == "read" && traceEditsPath(trace.Changes, act.Target) {
 			continue
 		}
-		switch act.Kind {
-		case "artifact":
-			rows = append(rows, chrome.DefaultStyles.Faint.Render(artifactRow(act, width)))
-			continue
-		case "skill":
-			rows = append(rows, chrome.DefaultStyles.Faint.Render(skillRow(act.Target, width)))
-			continue
-		}
-		rows = append(rows, chrome.DefaultStyles.Faint.Render(r.traceLine(act.Kind, act.Target, isPath(act), width)))
-		if act.Kind == "display" && act.Detail != "" {
-			rows = append(rows, r.renderDisplayRows(act.Target, act.Title, act.Description, act.Detail, width)...)
-		}
+		rows = append(rows, r.renderTraceActivity(act, width)...)
 	}
 	for _, change := range trace.Changes {
-		label := "edited"
-		if reads(change.Path) {
-			label = "read + edited"
-		}
-		counts := ""
-		if change.Kind == "diff" {
-			counts = "  " + r.diffCounts(change)
-		}
-		line := r.traceLine(label, change.Path, true, width-ansi.StringWidth(counts))
-		rows = append(rows, fit(chrome.DefaultStyles.Faint.Render(line), counts, width))
-		if flags.Diffs {
-			if change.Kind == "diff" {
-				rows = append(rows, r.renderDiffPath(change.Diff, change.Path, width))
-			} else {
-				rows = append(rows, chrome.DefaultStyles.Faint.Render(change.Reason))
-			}
-		}
+		wasRead := traceReadsPath(trace.Activities, change.Path)
+		rows = append(rows, r.renderTraceChange(change, wasRead, flags.Diffs, width)...)
 	}
 	if trace.Truncated {
 		rows = append(rows, chrome.DefaultStyles.Faint.Render("some activity was not captured · /v shows what is available"))
 	}
 	return strings.Join(rows, "\n")
+}
+
+func traceReadsPath(activities []daemon.ToolActivity, targetPath string) bool {
+	return slices.ContainsFunc(activities, func(act daemon.ToolActivity) bool {
+		return act.Kind == "read" && act.Target == targetPath
+	})
+}
+
+func traceEditsPath(changes []daemon.FileChange, targetPath string) bool {
+	return slices.ContainsFunc(changes, func(change daemon.FileChange) bool {
+		return change.Path == targetPath
+	})
+}
+
+func (r TranscriptRenderer) renderTraceActivity(act daemon.ToolActivity, width int) []string {
+	switch act.Kind {
+	case "artifact":
+		return []string{chrome.DefaultStyles.Faint.Render(artifactRow(act, width))}
+	case "skill":
+		return []string{chrome.DefaultStyles.Faint.Render(skillRow(act.Target, width))}
+	}
+	rows := []string{chrome.DefaultStyles.Faint.Render(r.traceLine(act.Kind, act.Target, isPath(act), width))}
+	if act.Kind == "display" && act.Detail != "" {
+		rows = append(rows, r.renderDisplayRows(act.Target, act.Title, act.Description, act.Detail, width)...)
+	}
+	return rows
+}
+
+func (r TranscriptRenderer) renderTraceChange(change daemon.FileChange, wasRead, showDiffs bool, width int) []string {
+	label := "edited"
+	if wasRead {
+		label = "read + edited"
+	}
+	counts := ""
+	if change.Kind == "diff" {
+		counts = "  " + r.diffCounts(change)
+	}
+	line := r.traceLine(label, change.Path, true, width-ansi.StringWidth(counts))
+	rows := []string{fit(chrome.DefaultStyles.Faint.Render(line), counts, width)}
+	if !showDiffs {
+		return rows
+	}
+	if change.Kind == "diff" {
+		return append(rows, r.renderDiffPath(change.Diff, change.Path, width))
+	}
+	return append(rows, chrome.DefaultStyles.Faint.Render(change.Reason))
 }
 
 // toolFailed reports the daemon's outcome for the call.

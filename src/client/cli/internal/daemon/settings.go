@@ -106,53 +106,62 @@ func patchSettingsGroup(ctx context.Context, conn *Connection, group, etag strin
 		return err
 	}
 	return executeMutation(ctx, conn, operation{Name: "edit " + group + " settings", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		switch group {
-		case "providers":
-			return protocol.NewPatchProviderSettingsRequestWithBody(base, &protocol.PatchProviderSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-		case "mcp":
-			return protocol.NewPatchMCPSettingsRequestWithBody(base, &protocol.PatchMCPSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-		case "extensions":
-			return protocol.NewPatchExtensionSettingsRequestWithBody(base, &protocol.PatchExtensionSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-		case "extension_settings":
-			return protocol.NewPatchDeclaredSettingsRequestWithBody(base, &protocol.PatchDeclaredSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-		case "capabilities":
-			return protocol.NewPatchCapabilitySettingsRequestWithBody(base, &protocol.PatchCapabilitySettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-		case "models":
-			return protocol.NewPatchModelSettingsRequestWithBody(base, &protocol.PatchModelSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-		case "ui":
-			return protocol.NewPatchUISettingsRequestWithBody(base, &protocol.PatchUISettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-		default:
-			return nil, fieldError("settings group")
-		}
+		return buildSettingsPatchRequest(base, group, etag, body)
 	}, Headers: headers, Body: body, Policy: authRecovery}, []int{200}, func(data []byte, _ int) error {
 		if err := decodeRequired(data, target); err != nil {
 			return err
 		}
-		var savedGroup, savedURL, savedETag string
-		switch change := target.(type) {
-		case *protocol.ProviderSettingsChange:
-			savedGroup, savedURL, savedETag = change.Group, change.Resource.URL, change.Resource.ETag
-		case *protocol.CapabilitySettingsChange:
-			savedGroup, savedURL, savedETag = change.Group, change.Resource.URL, change.Resource.ETag
-		case *protocol.MCPSettingsChange:
-			savedGroup, savedURL, savedETag = change.Group, change.Resource.URL, change.Resource.ETag
-		case *protocol.DeclaredSettingsChange:
-			savedGroup, savedURL, savedETag = change.Group, change.Resource.URL, change.Resource.ETag
-		case *protocol.ExtensionSettingsChange:
-			savedGroup, savedURL, savedETag = change.Group, change.Resource.URL, change.Resource.ETag
-		case *protocol.ModelSettingsChange:
-			savedGroup, savedURL, savedETag = change.Group, change.Resource.URL, change.Resource.ETag
-		case *protocol.UISettingsChange:
-			savedGroup, savedURL, savedETag = change.Group, change.Resource.URL, change.Resource.ETag
-		default:
+		savedGroup, savedURL, savedETag, ok := settingsChangeResource(target)
+		if !ok {
 			return fieldError("settings group")
 		}
-
 		if savedGroup != group || savedETag == "" || savedURL != "/settings/"+group {
 			return fieldError("settings resource")
 		}
 		return nil
 	})
+}
+
+func buildSettingsPatchRequest(base, group, etag string, body io.Reader) (*http.Request, error) {
+	switch group {
+	case "providers":
+		return protocol.NewPatchProviderSettingsRequestWithBody(base, &protocol.PatchProviderSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
+	case "mcp":
+		return protocol.NewPatchMCPSettingsRequestWithBody(base, &protocol.PatchMCPSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
+	case "extensions":
+		return protocol.NewPatchExtensionSettingsRequestWithBody(base, &protocol.PatchExtensionSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
+	case "extension_settings":
+		return protocol.NewPatchDeclaredSettingsRequestWithBody(base, &protocol.PatchDeclaredSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
+	case "capabilities":
+		return protocol.NewPatchCapabilitySettingsRequestWithBody(base, &protocol.PatchCapabilitySettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
+	case "models":
+		return protocol.NewPatchModelSettingsRequestWithBody(base, &protocol.PatchModelSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
+	case "ui":
+		return protocol.NewPatchUISettingsRequestWithBody(base, &protocol.PatchUISettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
+	default:
+		return nil, fieldError("settings group")
+	}
+}
+
+func settingsChangeResource(target any) (string, string, string, bool) {
+	switch change := target.(type) {
+	case *protocol.ProviderSettingsChange:
+		return change.Group, change.Resource.URL, change.Resource.ETag, true
+	case *protocol.CapabilitySettingsChange:
+		return change.Group, change.Resource.URL, change.Resource.ETag, true
+	case *protocol.MCPSettingsChange:
+		return change.Group, change.Resource.URL, change.Resource.ETag, true
+	case *protocol.DeclaredSettingsChange:
+		return change.Group, change.Resource.URL, change.Resource.ETag, true
+	case *protocol.ExtensionSettingsChange:
+		return change.Group, change.Resource.URL, change.Resource.ETag, true
+	case *protocol.ModelSettingsChange:
+		return change.Group, change.Resource.URL, change.Resource.ETag, true
+	case *protocol.UISettingsChange:
+		return change.Group, change.Resource.URL, change.Resource.ETag, true
+	default:
+		return "", "", "", false
+	}
 }
 
 func SaveProvider(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string) error {

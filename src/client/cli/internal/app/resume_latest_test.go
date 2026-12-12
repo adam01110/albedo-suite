@@ -39,7 +39,7 @@ func TestPrepareOpenLatestResumesNewestInWorkspace(t *testing.T) {
 			id := strings.TrimPrefix(r.URL.Path, "/sessions/")
 			for _, session := range sessions {
 				if session["id"] == id {
-					w.Header().Set("ETag", session["configuration_resource"].(map[string]any)["etag"].(string))
+					w.Header().Set("ETag", session["configuration_etag"].(string))
 					_ = json.NewEncoder(w).Encode(session)
 					return
 				}

@@ -124,11 +124,31 @@ pub fn fields(
   ttl: Option(Int),
   detail_tag: Option(String),
 ) -> Result(List(#(String, Json)), Error) {
+  uploaded_fields(request, ttl, detail_tag, inline)
+}
+
+/// The `source` of an image the provider already holds as an uploaded file,
+/// or `Error(Nil)` to send the image inline.
+pub type Uploaded =
+  fn(types.ImageData) -> Result(Json, Nil)
+
+/// Every image inline.
+pub fn inline(_data: types.ImageData) -> Result(Json, Nil) {
+  Error(Nil)
+}
+
+/// `fields`, with each image `uploaded` answers sent by file id.
+pub fn uploaded_fields(
+  request: Request,
+  ttl: Option(Int),
+  detail_tag: Option(String),
+  uploaded: Uploaded,
+) -> Result(List(#(String, Json)), Error) {
   use max_tokens <- result.try(types.required_output_limit(
     request,
     "Anthropic Messages",
   ))
-  prompt_fields(request, ttl, detail_tag, [
+  prompt_fields(request, ttl, detail_tag, uploaded, [
     #("max_tokens", json.int(max_tokens)),
     #("stream", json.bool(True)),
   ])
@@ -140,13 +160,14 @@ pub fn count_fields(
   request: Request,
   detail_tag: Option(String),
 ) -> Result(List(#(String, Json)), Error) {
-  prompt_fields(request, None, detail_tag, [])
+  prompt_fields(request, None, detail_tag, inline, [])
 }
 
 fn prompt_fields(
   request: Request,
   ttl: Option(Int),
   detail_tag: Option(String),
+  uploaded: Uploaded,
   generation: List(#(String, Json)),
 ) -> Result(List(#(String, Json)), Error) {
   let ttl = case request.options.cache {
@@ -173,6 +194,7 @@ fn prompt_fields(
           },
           request.model,
           detail_tag,
+          uploaded,
         )
       },
     ),
@@ -230,8 +252,14 @@ fn add(
   mark: Option(Int),
   model: String,
   detail_tag: Option(String),
+  uploaded: Uploaded,
 ) -> Result(List(Message), Error) {
-  use #(role, blocks) <- result.map(input_blocks(input, model, detail_tag))
+  use #(role, blocks) <- result.map(input_blocks(
+    input,
+    model,
+    detail_tag,
+    uploaded,
+  ))
   push(acc, role, content.mark(blocks, option.map(mark, cache_control)))
 }
 
@@ -240,7 +268,9 @@ fn input_blocks(
   input: Input,
   model: String,
   detail_tag: Option(String),
+  uploaded: Uploaded,
 ) -> Result(#(String, List(content.Block)), Error) {
+  let image_block = image_block(_, uploaded)
   case input {
     User(text) -> Ok(#("user", content.text(text)))
     Assistant(text) -> Ok(#("assistant", content.text(text)))
@@ -347,40 +377,7 @@ fn native_matches(
   calls: List(types.ToolCall),
   wire_name: fn(String) -> String,
 ) -> Bool {
-  let decoder = {
-    use kind <- decode.field("type", decode.string)
-    case kind {
-      "tool_use" -> {
-        use id <- decode.field("id", decode.string)
-        use name <- decode.field("name", decode.string)
-        use input <- decode.field("input", decode.dynamic)
-        case id != "" && name != "" {
-          True -> decode.success(#("", Some(#(id, name, input))))
-          False -> decode.failure(#("", None), "native call with an identity")
-        }
-      }
-      "thinking" -> {
-        use _ <- decode.field("thinking", decode.string)
-        use signature <- decode.field("signature", decode.string)
-        case signature != "" {
-          True -> decode.success(#("", None))
-          False -> decode.failure(#("", None), "signed thinking block")
-        }
-      }
-      "redacted_thinking" -> {
-        use data <- decode.field("data", decode.string)
-        case data != "" {
-          True -> decode.success(#("", None))
-          False -> decode.failure(#("", None), "redacted thinking data")
-        }
-      }
-      "text" -> {
-        use text <- decode.field("text", decode.string)
-        decode.success(#(text, None))
-      }
-      _ -> decode.failure(#("", None), "native Anthropic block")
-    }
-  }
+  let decoder = native_block_decoder()
   let native = list.try_map(blocks, decode.run(_, decoder))
   let portable =
     list.try_map(calls, fn(call) {
@@ -393,6 +390,43 @@ fn native_matches(
       string.concat(texts) == text && option.values(native_calls) == portable
     }
     _, _ -> False
+  }
+}
+
+fn native_block_decoder() -> decode.Decoder(
+  #(String, Option(#(String, String, Dynamic))),
+) {
+  use kind <- decode.field("type", decode.string)
+  case kind {
+    "tool_use" -> {
+      use id <- decode.field("id", decode.string)
+      use name <- decode.field("name", decode.string)
+      use input <- decode.field("input", decode.dynamic)
+      case id != "" && name != "" {
+        True -> decode.success(#("", Some(#(id, name, input))))
+        False -> decode.failure(#("", None), "native call with an identity")
+      }
+    }
+    "thinking" -> {
+      use _ <- decode.field("thinking", decode.string)
+      use signature <- decode.field("signature", decode.string)
+      case signature != "" {
+        True -> decode.success(#("", None))
+        False -> decode.failure(#("", None), "signed thinking block")
+      }
+    }
+    "redacted_thinking" -> {
+      use data <- decode.field("data", decode.string)
+      case data != "" {
+        True -> decode.success(#("", None))
+        False -> decode.failure(#("", None), "redacted thinking data")
+      }
+    }
+    "text" -> {
+      use text <- decode.field("text", decode.string)
+      decode.success(#(text, None))
+    }
+    _ -> decode.failure(#("", None), "native Anthropic block")
   }
 }
 
@@ -463,15 +497,17 @@ fn mark_last(items: List(a), mapper: fn(a, Bool) -> b) -> List(b) {
   }
 }
 
-fn image_block(image: types.Image) -> content.Block {
+fn image_block(image: types.Image, uploaded: Uploaded) -> content.Block {
   let #(mime_type, _, _, _) = types.image_meta(image)
-  content.image(
-    json.object([
-      #("type", json.string("base64")),
-      #("media_type", json.string(mime_type)),
-      #("data", types.base64_string(types.image_data(image))),
-    ]),
-  )
+  content.image(case uploaded(types.image_data(image)) {
+    Ok(source) -> source
+    Error(Nil) ->
+      json.object([
+        #("type", json.string("base64")),
+        #("media_type", json.string(mime_type)),
+        #("data", types.base64_string(types.image_data(image))),
+      ])
+  })
 }
 
 /// Builds a native tool call with the supplied wire name unchanged. Arguments

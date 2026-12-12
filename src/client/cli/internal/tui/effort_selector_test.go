@@ -127,8 +127,8 @@ func TestPickerStartsUnsupportedCarriedEffortAtMediumOrDefault(t *testing.T) {
 	picker := NewModelPickerModel(nil, profiles, "reasoner", "work", "inherit")
 	defer picker.Close()
 	picker, _ = picker.Update(modelCatalogLoadedMsg{Generation: picker.Generation, Profile: "work", Models: []daemon.Model{
-		{ID: "plain", CapKey: "work/plain"},
-		{ID: "reasoner", CapKey: "work/reasoner", DefaultEffort: "medium", Efforts: []string{"low", "medium"}},
+		{ID: "plain", Listed: true},
+		{ID: "reasoner", Listed: true, DefaultEffort: "medium", Efforts: []string{"low", "medium"}},
 	}})
 	for id, want := range map[string]string{"reasoner": "medium", "plain": "default"} {
 		i := slices.IndexFunc(picker.rows, func(r modelRow) bool { return r.model.ID == id })

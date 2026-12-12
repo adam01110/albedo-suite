@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -126,14 +125,9 @@ func decodeHistoryParts(raw []json.RawMessage) ([]historyPart, error) {
 
 func historyEvents(entries []historyEntry) ([]StreamEvent, error) {
 	events := make([]StreamEvent, 0, len(entries))
-	arguments := map[string][]historyPart{}
 	for _, entry := range entries {
-		if entry.wire.Kind == "tool_call" && entry.wire.Tool != nil {
-			arguments[entry.wire.Tool.ToolCallID] = entry.parts
+		if entry.wire.Kind == "tool" && entry.wire.Tool != nil && entry.wire.Tool.Status == "running" {
 			continue
-		}
-		if entry.wire.Kind == "tool_result" && entry.wire.Tool != nil {
-			entry.parts = slices.Concat(arguments[entry.wire.Tool.ToolCallID], entry.parts)
 		}
 		event, err := historyEntryEvent(entry)
 		if err != nil {
@@ -206,36 +200,17 @@ func applyHistoryJSONPart(event *StreamEvent, part historyPart) error {
 		arguments, _ := dynamicValue(part.Value)
 		event.ToolArgs, _ = arguments.(map[string]any)
 	case "result":
-		var str string
-		if json.Unmarshal(part.Value, &str) == nil {
-			event.ToolResult = str
-		} else {
-			event.ToolResult = string(part.Value)
-		}
+		applyHistoryResultPart(event, part.Value)
 	case "elapsed_ms":
 		_ = json.Unmarshal(part.Value, &event.ElapsedMs)
 	case "origin":
-		if err := json.Unmarshal(part.Value, &event.Origin); err != nil {
-			return fieldError("history origin")
-		}
+		return unmarshalHistoryString(part.Value, &event.Origin, "history origin")
 	case "speaker":
-		if err := json.Unmarshal(part.Value, &event.Speaker); err != nil {
-			return fieldError("history speaker")
-		}
+		return unmarshalHistoryString(part.Value, &event.Speaker, "history speaker")
 	case "skill":
-		var load SkillLoad
-		if json.Unmarshal(part.Value, &load) == nil && load.Name != "" {
-			event.Skill = &load
-		}
+		applyHistorySkillPart(event, part.Value)
 	case "shell_command":
-		var command ShellCommand
-		if err := json.Unmarshal(part.Value, &command); err != nil {
-			return fieldError("history shell command")
-		}
-		if err := validShellCommand(command); err != nil {
-			return err
-		}
-		event.ShellCommand = &command
+		return applyHistoryShellCommandPart(event, part.Value)
 	case "strategy":
 		_ = json.Unmarshal(part.Value, &event.Strategy)
 	case "evicted_entries":
@@ -244,42 +219,61 @@ func applyHistoryJSONPart(event *StreamEvent, part historyPart) error {
 	return nil
 }
 
+func applyHistoryResultPart(event *StreamEvent, raw json.RawMessage) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		event.ToolResult = text
+		return
+	}
+	event.ToolResult = string(raw)
+}
+
+func unmarshalHistoryString(raw json.RawMessage, target *string, fieldName string) error {
+	if err := json.Unmarshal(raw, target); err != nil {
+		return fieldError(fieldName)
+	}
+	return nil
+}
+
+func applyHistorySkillPart(event *StreamEvent, raw json.RawMessage) {
+	var load SkillLoad
+	if json.Unmarshal(raw, &load) == nil && load.Name != "" {
+		event.Skill = &load
+	}
+}
+
+func applyHistoryShellCommandPart(event *StreamEvent, raw json.RawMessage) error {
+	var command ShellCommand
+	if err := json.Unmarshal(raw, &command); err != nil {
+		return fieldError("history shell command")
+	}
+	if err := validShellCommand(command); err != nil {
+		return err
+	}
+	event.ShellCommand = &command
+	return nil
+}
+
 func applyHistoryEntryKind(event *StreamEvent, wire protocol.HistoryEntry) (bool, error) {
 	switch wire.Kind {
 	case "shell_command":
-		if event.ShellCommand == nil || event.ShellCommand.HistorySeq == nil || *event.ShellCommand.HistorySeq != wire.Position {
-			return false, fieldError("history shell command identity")
+		if err := applyHistoryShellCommandKind(event, wire.Position); err != nil {
+			return false, err
 		}
-		event.Type = EventShellCommand
 	case "user":
 		event.Type = EventUser
 		event.Source = historyTurnSource(event.TurnType)
 	case "assistant":
 		event.Type = EventMessage
 	case "thinking":
-		event.Type = EventThinking
-		if wire.ThinkingDurationMs != nil {
-			event.ElapsedMs = *wire.ThinkingDurationMs
-			event.ElapsedObserved = true
+		applyHistoryThinkingKind(event, wire.ThinkingDurationMs)
+	case "tool":
+		if wire.Tool != nil && wire.Tool.Status == "running" {
+			return false, nil
 		}
-	case "tool_call":
-		return false, nil
-	case "tool_result":
-		event.Type = EventTool
-		if wire.Tool == nil {
-			return false, fieldError("history tool")
+		if err := applyHistoryToolResultKind(event, wire); err != nil {
+			return false, err
 		}
-		event.ToolStatus = wire.Tool.Status
-		event.ToolName = wire.Tool.Name
-		event.ProgressCallID = value(wire.Tool.ProgressCallID)
-		if event.ProgressCallID == "" {
-			event.ProgressCallID = wire.Tool.ToolCallID
-		}
-		event.ToolTitle = value(wire.Tool.Title)
-		if event.ToolResult == "" {
-			event.ToolResult = event.Text
-		}
-		event.Text = ""
 	case "note", "image_fit":
 		event.Type = EventNote
 	case "compaction":
@@ -291,6 +285,41 @@ func applyHistoryEntryKind(event *StreamEvent, wire protocol.HistoryEntry) (bool
 	return true, nil
 }
 
+func applyHistoryShellCommandKind(event *StreamEvent, position int64) error {
+	if event.ShellCommand == nil || event.ShellCommand.HistorySeq == nil || *event.ShellCommand.HistorySeq != position {
+		return fieldError("history shell command identity")
+	}
+	event.Type = EventShellCommand
+	return nil
+}
+
+func applyHistoryThinkingKind(event *StreamEvent, durationMs *int64) {
+	event.Type = EventThinking
+	if durationMs != nil {
+		event.ElapsedMs = *durationMs
+		event.ElapsedObserved = true
+	}
+}
+
+func applyHistoryToolResultKind(event *StreamEvent, wire protocol.HistoryEntry) error {
+	event.Type = EventTool
+	if wire.Tool == nil {
+		return fieldError("history tool")
+	}
+	event.ToolStatus = wire.Tool.Status
+	event.ToolName = wire.Tool.Name
+	event.ProgressCallID = value(wire.Tool.ProgressCallID)
+	if event.ProgressCallID == "" {
+		event.ProgressCallID = wire.Tool.ToolCallID
+	}
+	event.ToolTitle = value(wire.Tool.Title)
+	if event.ToolResult == "" {
+		event.ToolResult = event.Text
+	}
+	event.Text = ""
+	return nil
+}
+
 func historyTurnSource(turnType string) InputSource {
 	switch turnType {
 	case "agent":
@@ -300,21 +329,12 @@ func historyTurnSource(turnType string) InputSource {
 	case "event":
 		return SourceEvent
 	case "scheduled":
-		return SourceJob
+		return SourceScheduled
 	case "continue":
 		return SourceContinue
 	default:
 		return SourceChat
 	}
-}
-
-// ReadEntryContent reconstructs complete stored fields with verified byte offsets.
-func ReadEntryContent(ctx context.Context, conn *Connection, session, entry string) (map[string][]byte, error) {
-	fields, err := readEntryContents(ctx, conn, session, []string{entry})
-	if err != nil {
-		return nil, err
-	}
-	return fields[entry], nil
 }
 
 // The batched content route names at most 200 entries of at most 128
@@ -327,91 +347,121 @@ const (
 // readEntryContents reconstructs the stored text fields of several entries,
 // walking the batched content route until every field it serves is complete.
 func readEntryContents(ctx context.Context, conn *Connection, session string, entries []string) (map[string]map[string][]byte, error) {
-	if len(entries) > contentBatchEntries {
-		return nil, fieldError("content entries")
-	}
-	requested := make(map[string]bool, len(entries))
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry == "" || len(entry) > contentEntryIDBytes {
-			return nil, fieldError("content entries")
-		}
-		if requested[entry] {
-			continue
-		}
-		requested[entry] = true
-		names = append(names, entry)
-	}
-	params := protocol.GetHistoryContentBatchParams{Entries: strings.Join(names, ",")}
-	fields := map[string]map[string][]byte{}
-	complete := map[string]map[string]bool{}
-	total := 0
-	err := walkPages(func(next *string) (protocol.EntryContentBatch, *string, error) {
-		params.Next = next
-		var page protocol.EntryContentBatch
-		pageErr := executeRead(ctx, conn, operation{Name: "read history content", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewGetHistoryContentBatchRequest(base, session, &params)
-		}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &page) })
-		return page, page.Next, pageErr
-	}, func(page protocol.EntryContentBatch) error {
-		if page.Parts == nil {
-			return fieldError("content parts")
-		}
-		for _, part := range page.Parts {
-			if part.Field == "" || part.Encoding != "utf8" || !requested[part.EntryID] {
-				return fieldError("content part")
-			}
-			if fields[part.EntryID] == nil {
-				fields[part.EntryID] = map[string][]byte{}
-				complete[part.EntryID] = map[string]bool{}
-			}
-			if complete[part.EntryID][part.Field] || part.OffsetBytes != int64(len(fields[part.EntryID][part.Field])) {
-				return fieldError("content byte offset")
-			}
-			data := []byte(part.Text)
-			if !utf8.Valid(data) {
-				return fieldError("content UTF-8")
-			}
-			total += len(data)
-			if total > 50*1024*1024 {
-				return errors.New("entry content exceeds the client display limit")
-			}
-			fields[part.EntryID][part.Field] = append(fields[part.EntryID][part.Field], data...)
-			complete[part.EntryID][part.Field] = part.Complete
-		}
-		return nil
-	}, "repeated content page")
+	names, requested, err := normalizeContentEntries(entries)
 	if err != nil {
 		return nil, err
 	}
-	for entry := range complete {
-		for _, done := range complete[entry] {
+	params := protocol.GetHistoryContentBatchParams{Entries: strings.Join(names, ",")}
+	collector := &contentBatchCollector{
+		requested: requested,
+		fields:    map[string]map[string][]byte{},
+		complete:  map[string]map[string]bool{},
+	}
+	err = walkPages(func(next *string) (protocol.EntryContentBatch, *string, error) {
+		params.Next = next
+		return fetchContentBatchPage(ctx, conn, session, &params)
+	}, collector.consumePage, "repeated content page")
+	if err != nil {
+		return nil, err
+	}
+	if err := collector.verifyComplete(); err != nil {
+		return nil, err
+	}
+	return collector.fields, nil
+}
+
+func normalizeContentEntries(entries []string) ([]string, map[string]bool, error) {
+	if len(entries) > contentBatchEntries {
+		return nil, nil, fieldError("content entries")
+	}
+	seen := make(map[string]bool, len(entries))
+	requested := make(map[string]bool, len(entries))
+	names := make([]string, 0, len(entries))
+	for _, spec := range entries {
+		entryID, field, hasField := strings.Cut(spec, ":")
+		if entryID == "" || len(entryID) > contentEntryIDBytes || (hasField && (field == "" || len(field) > contentEntryIDBytes)) {
+			return nil, nil, fieldError("content entries")
+		}
+		if seen[spec] {
+			continue
+		}
+		seen[spec] = true
+		requested[entryID] = true
+		names = append(names, spec)
+	}
+	return names, requested, nil
+}
+
+func fetchContentBatchPage(ctx context.Context, conn *Connection, session string, params *protocol.GetHistoryContentBatchParams) (protocol.EntryContentBatch, *string, error) {
+	var page protocol.EntryContentBatch
+	err := executeRead(ctx, conn, operation{Name: "read history content", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetHistoryContentBatchRequest(base, session, params)
+	}, Policy: readRecovery}, func(data []byte) error {
+		return decodeRequired(data, &page)
+	})
+	return page, page.Next, err
+}
+
+type contentBatchCollector struct {
+	requested map[string]bool
+	fields    map[string]map[string][]byte
+	complete  map[string]map[string]bool
+	total     int
+}
+
+func (collector *contentBatchCollector) consumePage(page protocol.EntryContentBatch) error {
+	if page.Parts == nil {
+		return fieldError("content parts")
+	}
+	for _, part := range page.Parts {
+		if err := collector.consumePart(part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (collector *contentBatchCollector) consumePart(part protocol.EntryContentBatchPart) error {
+	if part.Field == "" || part.Encoding != "utf8" || !collector.requested[part.EntryID] {
+		return fieldError("content part")
+	}
+	if collector.fields[part.EntryID] == nil {
+		collector.fields[part.EntryID] = map[string][]byte{}
+		collector.complete[part.EntryID] = map[string]bool{}
+	}
+	entryFields := collector.fields[part.EntryID]
+	entryComplete := collector.complete[part.EntryID]
+	if entryComplete[part.Field] || part.OffsetBytes != int64(len(entryFields[part.Field])) {
+		return fieldError("content byte offset")
+	}
+	data := []byte(part.Text)
+	if !utf8.Valid(data) {
+		return fieldError("content UTF-8")
+	}
+	collector.total += len(data)
+	if collector.total > 50*1024*1024 {
+		return errors.New("entry content exceeds the client display limit")
+	}
+	entryFields[part.Field] = append(entryFields[part.Field], data...)
+	entryComplete[part.Field] = part.Complete
+	return nil
+}
+
+func (collector *contentBatchCollector) verifyComplete() error {
+	for _, entryComplete := range collector.complete {
+		for _, done := range entryComplete {
 			if !done {
-				return nil, fieldError("incomplete content field")
+				return fieldError("incomplete content field")
 			}
 		}
 	}
-	return fields, nil
+	return nil
 }
 
 // hydrateHistory resolves every content reference of a page in one walk of the
 // batch content route and expands it in place of the reference.
 func hydrateHistory(ctx context.Context, conn *Connection, session string, entries []historyEntry) ([]historyEntry, error) {
-	needed := []string{}
-	references := map[string][]string{}
-	for _, entry := range entries {
-		names := []string{}
-		for _, part := range entry.parts {
-			if part.Kind == "reference" && !strings.HasPrefix(part.Reference.Field, "image-") {
-				names = append(names, part.Reference.Field)
-			}
-		}
-		if len(names) == 0 {
-			continue
-		}
-		needed = append(needed, entry.wire.ID)
-		references[entry.wire.ID] = names
-	}
+	needed, references := collectHistoryReferences(entries)
 	if len(needed) == 0 {
 		return entries, nil
 	}
@@ -425,26 +475,64 @@ func hydrateHistory(ctx context.Context, conn *Connection, session string, entri
 		if !referenced {
 			continue
 		}
-		fields := content[entry.wire.ID]
-		for _, name := range names {
-			if _, served := fields[name]; !served {
-				return nil, fieldError("referenced content size")
-			}
+		hydrated, err := hydrateHistoryEntry(entry, names, content[entry.wire.ID])
+		if err != nil {
+			return nil, err
 		}
-		parts := slices.Clone(entry.parts)
-		for j, part := range parts {
-			if part.Kind != "reference" || strings.HasPrefix(part.Reference.Field, "image-") {
-				continue
-			}
-			expanded, err := expandReference(part, fields)
-			if err != nil {
-				return nil, err
-			}
-			parts[j] = expanded
-		}
-		result[i].parts = parts
+		result[i] = hydrated
 	}
 	return result, nil
+}
+
+func collectHistoryReferences(entries []historyEntry) ([]string, map[string][]string) {
+	needed := []string{}
+	references := map[string][]string{}
+	for _, entry := range entries {
+		names := entryReferenceFields(entry.parts)
+		if len(names) == 0 {
+			continue
+		}
+		for _, name := range names {
+			needed = append(needed, entry.wire.ID+":"+name)
+		}
+		references[entry.wire.ID] = names
+	}
+	return needed, references
+}
+
+func entryReferenceFields(parts []historyPart) []string {
+	var names []string
+	for _, part := range parts {
+		if isHydratableReference(part) {
+			names = append(names, part.Reference.Field)
+		}
+	}
+	return names
+}
+
+func isHydratableReference(part historyPart) bool {
+	return part.Kind == "reference" && !strings.HasPrefix(part.Reference.Field, "image-")
+}
+
+func hydrateHistoryEntry(entry historyEntry, names []string, fields map[string][]byte) (historyEntry, error) {
+	for _, name := range names {
+		if _, served := fields[name]; !served {
+			return historyEntry{}, fieldError("referenced content size")
+		}
+	}
+	parts := slices.Clone(entry.parts)
+	for i, part := range parts {
+		if !isHydratableReference(part) {
+			continue
+		}
+		expanded, err := expandReference(part, fields)
+		if err != nil {
+			return historyEntry{}, err
+		}
+		parts[i] = expanded
+	}
+	entry.parts = parts
+	return entry, nil
 }
 
 // expandReference turns a content reference into the part it stands for, with
@@ -468,65 +556,4 @@ func expandReference(part historyPart, fields map[string][]byte) (historyPart, e
 		}
 		return historyPart{Kind: "json", Field: part.Reference.Field, Value: content}, nil
 	}
-}
-
-// Live summaries read the same durable content resources as history pages.
-type eventContentReader struct {
-	ctx     context.Context
-	conn    *Connection
-	session string
-}
-
-func (reader *eventContentReader) hydrateTool(data *toolEventData) error {
-	reference := data.Reference
-	if reference == nil {
-		if !data.ContentComplete {
-			return fieldError("incomplete tool content")
-		}
-		return nil
-	}
-	parsed, err := url.Parse(reference.URL)
-	if err != nil {
-		return err
-	}
-	prefix := "/sessions/" + url.PathEscape(reader.session) + "/history/"
-	if parsed.IsAbs() || parsed.RawQuery != "" || !strings.HasPrefix(parsed.Path, prefix) {
-		return fieldError("tool content reference")
-	}
-	entry := strings.TrimPrefix(parsed.Path, prefix)
-	if entry == "" || strings.Contains(entry, "/") {
-		return fieldError("tool content reference")
-	}
-	fields, err := ReadEntryContent(reader.ctx, reader.conn, reader.session, entry)
-	if err != nil {
-		return err
-	}
-	content, ok := fields[reference.Field]
-	if !ok || int64(len(content)) != reference.Bytes {
-		return fieldError("tool content size")
-	}
-	if reference.Field != "arguments" && reference.Field != "result" && reference.Field != "trace" {
-		return fieldError("tool content field")
-	}
-	if !json.Valid(content) {
-		return fieldError("tool content JSON")
-	}
-	for _, field := range []string{"arguments", "result", "trace"} {
-		if full, present := fields[field]; present {
-			if !json.Valid(full) {
-				return fieldError("tool content JSON")
-			}
-			switch field {
-			case "arguments":
-				data.Arguments = json.RawMessage(full)
-			case "result":
-				data.Result = json.RawMessage(full)
-			case "trace":
-				data.Trace = json.RawMessage(full)
-			}
-		}
-	}
-	data.Reference = nil
-	data.ContentComplete = true
-	return nil
 }

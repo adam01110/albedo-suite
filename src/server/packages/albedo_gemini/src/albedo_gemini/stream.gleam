@@ -205,25 +205,12 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
     // Even a nonempty body can be truncated midway through a function call.
     None -> Error(types.UnexpectedEnd)
     Some(reason) -> {
-      let finish = case reason {
-        "STOP" ->
-          case calls(state.blocks) {
-            [] -> types.Complete
-            _ -> types.ToolCalls
-          }
-        "MAX_TOKENS" -> types.LengthLimit
-        "SAFETY"
-        | "RECITATION"
-        | "PROHIBITED_CONTENT"
-        | "BLOCKLIST"
-        | "SPII"
-        | "IMAGE_SAFETY" -> types.ContentFiltered
-        other -> types.OtherFinish(other)
-      }
+      let all_calls = calls(state.blocks)
+      let finish = finish_reason(reason, all_calls)
       // The loop executes any nonempty tool_calls regardless of finish.
       // Never publish calls from a limited, filtered or failed completion.
       let calls = case finish {
-        types.ToolCalls -> calls(state.blocks)
+        types.ToolCalls -> all_calls
         _ -> []
       }
       let joined = fn(pick) { blocks |> list.filter_map(pick) |> string.concat }
@@ -262,6 +249,24 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
         list.index_map(calls, fn(call, index) { #(call.id, index) })
       types.Turn(None, [item], calls, state.usage, finish, None, call_indices)
     }
+  }
+}
+
+fn finish_reason(reason: String, calls: List(types.ToolCall)) -> types.Finish {
+  case reason {
+    "STOP" ->
+      case calls {
+        [] -> types.Complete
+        _ -> types.ToolCalls
+      }
+    "MAX_TOKENS" -> types.LengthLimit
+    "SAFETY"
+    | "RECITATION"
+    | "PROHIBITED_CONTENT"
+    | "BLOCKLIST"
+    | "SPII"
+    | "IMAGE_SAFETY" -> types.ContentFiltered
+    other -> types.OtherFinish(other)
   }
 }
 

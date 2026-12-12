@@ -1,6 +1,6 @@
 {
  "harness.py": {
-  "sha256": "14b171eb19a776d07ab7e069393c3898f881abee5fca8db674fc47fc77d71e45",
+  "sha256": "198e966841f080de7c58ae5f937da7ba8ca215c13857f2cbeb34d8327b8df562",
   "replacements": [
    [
     "def prompt_text(request: dict[str, Any]) -> str:",
@@ -25,7 +25,7 @@
   ]
  },
  "kernel_detach_test.py": {
-  "sha256": "d0eead3784e7233d02771431e0331b0aeb64964599719df8025a055ef4f154cc",
+  "sha256": "ea75f1dde902db19fa451ab1dd96003eb1a57d9116c5725e6520b6dec62a7415",
   "replacements": [
    [
     "item[\"content\"] for item in request[\"input\"] if item.get(\"role\") == \"user\"",

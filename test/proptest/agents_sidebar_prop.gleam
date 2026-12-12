@@ -155,7 +155,7 @@ fn glance(children: List(Child)) -> Nil {
       origins: worktree.origins(),
       storage: extension.session_storage_of(agents, ledger, "lead"),
     ))
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   proptest.bump(case children {
     [] -> "no_children"
     _ -> "children"

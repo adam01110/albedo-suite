@@ -54,7 +54,7 @@ pub fn main() -> Nil {
   idle_cleanup_reconnects_and_refuses_drift(home, scope)
   dead_idle_transport_refuses_calls(home, scope)
   owner_death_ends_the_manager(scope)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   let _ = del_dir_r(home)
   io.println(
     "Lazy MCP: load order, validation, startup, adoption, single load, no replay, sidebar, per-server idle, drift, dropped transport and owner death passed",
@@ -94,7 +94,7 @@ fn assert_reused_home_starts_clean(home: String) -> Nil {
     storage.query(stale_scope, fn(db) {
       albedo_sqlite.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY);", on: db)
     })
-  store.close(stale)
+  assert store.close(stale) == Ok(Nil)
   prepare_home(home)
   let assert Ok(ledger) =
     store.start(
@@ -107,7 +107,7 @@ fn assert_reused_home_starts_clean(home: String) -> Nil {
     storage.query(scope, fn(db) {
       albedo_sqlite.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY);", on: db)
     })
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   prepare_home(home)
 }
 

@@ -293,28 +293,11 @@ func (m *PageViewModel) beginAction(act PageAction, fresh bool) tea.Cmd {
 func (m *PageViewModel) Update(msg tea.Msg) (PageViewModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case pageLoadedMsg:
-		if !m.settle(msg.Gen, msg.Err, &m.Busy) {
-			return *m, nil
-		}
-		m.setDoc(msg.Doc)
-		m.Error = ""
-		return *m, m.RefreshTickCmd()
+		return m.handlePageLoaded(msg)
 	case pageRefreshTickMsg:
-		if msg.Gen != m.Generation || msg.TickGen != m.refreshTickGen || m.Conn == nil {
-			return *m, nil
-		}
-		if m.Mode != modeBrowse || m.Busy || m.Confirming() {
-			return *m, m.RefreshTickCmd()
-		}
-		return *m, m.silentRefreshCmd(m.Generation)
+		return m.handlePageRefreshTick(msg)
 	case pageRefreshedMsg:
-		if msg.Gen != m.Generation {
-			return *m, nil
-		}
-		if msg.Err == nil && msg.Doc != nil && m.Mode == modeBrowse && !m.Busy && !m.Confirming() {
-			m.setDoc(msg.Doc)
-		}
-		return *m, m.RefreshTickCmd()
+		return m.handlePageRefreshed(msg)
 	case pageShortcutPreparedMsg:
 		return m.handleShortcutPrepared(msg)
 	case pageActionExecutedMsg:
@@ -329,6 +312,35 @@ func (m *PageViewModel) Update(msg tea.Msg) (PageViewModel, tea.Cmd) {
 	}
 	cmd := m.update(msg)
 	return *m, cmd
+}
+
+func (m *PageViewModel) handlePageLoaded(msg pageLoadedMsg) (PageViewModel, tea.Cmd) {
+	if !m.settle(msg.Gen, msg.Err, &m.Busy) {
+		return *m, nil
+	}
+	m.setDoc(msg.Doc)
+	m.Error = ""
+	return *m, m.RefreshTickCmd()
+}
+
+func (m *PageViewModel) handlePageRefreshTick(msg pageRefreshTickMsg) (PageViewModel, tea.Cmd) {
+	if msg.Gen != m.Generation || msg.TickGen != m.refreshTickGen || m.Conn == nil {
+		return *m, nil
+	}
+	if m.Mode != modeBrowse || m.Busy || m.Confirming() {
+		return *m, m.RefreshTickCmd()
+	}
+	return *m, m.silentRefreshCmd(m.Generation)
+}
+
+func (m *PageViewModel) handlePageRefreshed(msg pageRefreshedMsg) (PageViewModel, tea.Cmd) {
+	if msg.Gen != m.Generation {
+		return *m, nil
+	}
+	if msg.Err == nil && msg.Doc != nil && m.Mode == modeBrowse && !m.Busy && !m.Confirming() {
+		m.setDoc(msg.Doc)
+	}
+	return *m, m.RefreshTickCmd()
 }
 
 func (m *PageViewModel) handleShortcutPrepared(msg pageShortcutPreparedMsg) (PageViewModel, tea.Cmd) {

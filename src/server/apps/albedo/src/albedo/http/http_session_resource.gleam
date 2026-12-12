@@ -12,7 +12,6 @@ import albedo/http/http_transcript
 import albedo/http/http_wire
 import albedo/observation/events
 import albedo/refusal
-import albedo/runtime
 import albedo/session
 import albedo/session/side_question
 import albedo/session/turn
@@ -23,18 +22,13 @@ import albedo_sdk/history
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/storage
 import albedo_sdk/store
-import gleam/dict
-import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 
 /// ACP attachment state is read only for sessions with a durable ACP marker.
-pub fn acp_field(
-  ledger: store.Store,
-  id: String,
-) -> List(#(String, json.Json)) {
+fn acp_field(ledger: store.Store, id: String) -> List(#(String, json.Json)) {
   case history.acp_marker(storage.host(ledger), id) {
     Ok(Some(_)) -> http_acp.state_field(id)
     _ -> []
@@ -97,37 +91,6 @@ fn pending_input(input: operations.Pending) -> json.Json {
         "input_blocked",
         _,
       )),
-    ),
-  ])
-}
-
-fn composition_value(observed: runtime.CompositionObservation) -> json.Json {
-  json.object([
-    #("desired_revision", json.string(observed.desired_revision)),
-    #("loaded_revision", json.nullable(observed.loaded_revision, json.string)),
-    #("needs_reload", json.bool(observed.needs_reload)),
-    #(
-      "dependencies",
-      json.object(
-        dict.to_list(observed.dependencies)
-        |> list.map(fn(item) { #(item.0, json.array(item.1, json.string)) }),
-      ),
-    ),
-    #(
-      "quarantine",
-      json.array(list.take(observed.quarantine, 200), fn(item) {
-        json.object([
-          #("id", json.string(item.name)),
-          #("reason", sdk_http_api.reason("extension_unavailable", item.reason)),
-        ])
-      }),
-    ),
-    #(
-      "availability",
-      json.object(
-        dict.to_list(observed.availability)
-        |> list.map(fn(item) { #(item.0, json.bool(item.1)) }),
-      ),
     ),
   ])
 }
@@ -198,6 +161,7 @@ pub fn encode(
             },
           ),
           #("newer", json.null()),
+          #("turn_outcomes", json.object([])),
         ]),
       )
     _ ->
@@ -239,71 +203,40 @@ pub fn encode(
         ),
         #("creation", creation),
         #(
-          "revision",
-          json.string(http_configuration.revision(capture.configuration)),
-        ),
-        #(
           "family_revision",
           json.string(http_configuration.family_revision(capture.configuration)),
         ),
         #(
-          "configuration_resource",
-          http_configuration.resource(capture.configuration),
+          "context_window",
+          json.nullable(capture.configuration.context_window, json.int),
         ),
         #(
-          "workspace_change",
-          json.nullable(capture.workspace_change, fn(change) {
-            json.object([
-              #("active", json.string(change.active)),
-              #("desired", json.string(change.desired)),
-              #(
-                "revision",
-                json.string("workspace-" <> int.to_string(change.revision)),
-              ),
-              #("state", json.string("deferred")),
-            ])
-          }),
-        ),
-        #(
-          "selection",
-          json.object([
-            #(
-              "overrides",
-              http_configuration.selection(capture.configuration.selection),
+          "effective_selection",
+          json.object(
+            list.map(
+              [
+                #("extensions", "extension"),
+                #("skills", "skill"),
+                #("instructions", "instruction"),
+                #("mcp", "mcp"),
+              ],
+              fn(kind) {
+                #(
+                  kind.0,
+                  json.object(
+                    capture.composition.discovery.candidates
+                    |> list.filter(fn(candidate) {
+                      capability_catalog.kind_name(candidate.kind) == kind.1
+                    })
+                    |> list.map(fn(candidate) {
+                      #(candidate.id, json.bool(candidate.effective_enabled))
+                    }),
+                  ),
+                )
+              },
             ),
-            #(
-              "effective",
-              json.object(
-                list.map(
-                  [
-                    #("extensions", "extension"),
-                    #("skills", "skill"),
-                    #("instructions", "instruction"),
-                    #("mcp", "mcp"),
-                  ],
-                  fn(kind) {
-                    #(
-                      kind.0,
-                      json.object(
-                        capture.composition.discovery.candidates
-                        |> list.filter(fn(candidate) {
-                          capability_catalog.kind_name(candidate.kind) == kind.1
-                        })
-                        |> list.map(fn(candidate) {
-                          #(
-                            candidate.id,
-                            json.bool(candidate.effective_enabled),
-                          )
-                        }),
-                      ),
-                    )
-                  },
-                ),
-              ),
-            ),
-          ]),
+          ),
         ),
-        #("composition", composition_value(capture.composition)),
         #("kernel", http_wire.kernel(capture.kernel)),
         #(
           "side_question",

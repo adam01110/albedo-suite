@@ -12,6 +12,7 @@ import (
 	"albedo/cli/internal/daemon"
 
 	"albedo/cli/internal/tui/chrome"
+	"albedo/cli/internal/tui/localprompt"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -89,10 +90,9 @@ type burstRowsKey struct {
 // liveRowsKey is what the cached rows of the reply streaming in were
 // rendered for: the same transcript end as a burst, and the reply itself.
 type liveRowsKey struct {
-	burstRowsKey
-
-	text string
-	kind EntryKind
+	text         string
+	kind         EntryKind
+	burstRowsKey burstRowsKey
 }
 
 // liveFrame is the shortest wait between two renderings of a growing reply.
@@ -179,10 +179,8 @@ type ChatModel struct {
 	effortDefaultSource string
 	effortDefaultChoice string
 	effortProfile       string
-	// direnvAsk is the blocked .envrc the question above the composer offers
-	// to allow; empty when nothing asks.
-	direnvAsk string
-	movedNote string
+	localPrompt         localprompt.Model
+	movedNote           string
 	// moveStatus is a move to another daemon whose box was put away.
 	moveStatus    string
 	progressOrder []string
@@ -422,20 +420,16 @@ func (m *ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 	return *m, m.updateComposer(msg, nil)
 }
 
+func (m *ChatModel) isCurrentSession(sessionID string, generation int64) bool {
+	return sessionID == m.SessionID && generation == m.Generation
+}
+
 func (m *ChatModel) handleSessionEventMsg(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case artifactOpenResult:
-		switch {
-		case msg.Err != nil:
-			m.AddError(msg.Err.Error())
-		case msg.Copied != "":
-			return m.copied(msg.Copied), true
-		case msg.Notice != "":
-			m.AddNotice(msg.Notice)
-		}
-		return nil, true
+		return m.handleArtifactOpenResult(msg), true
 	case ChatStatusPollMsg:
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || msg.Poll != m.statusPoll || m.streamStopped {
+		if !m.isCurrentSession(msg.SessionID, msg.Generation) || msg.Poll != m.statusPoll || m.streamStopped {
 			return nil, true
 		}
 		return m.statusCmd(), true
@@ -446,10 +440,10 @@ func (m *ChatModel) handleSessionEventMsg(msg tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	case ChatQuestionsSettledMsg:
 		return m.handleQuestionsSettledMsg(msg), true
-	case ChatDirenvMsg:
-		return m.direnvAnswered(msg), true
+	case localprompt.Result:
+		return m.promptAnswered(msg), true
 	case ChatHostMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Workspace == m.Workspace && msg.Err == nil {
+		if m.isCurrentSession(msg.SessionID, msg.Generation) && msg.Workspace == m.Workspace && msg.Err == nil {
 			_, m.hostHome = daemon.SplitLocation(msg.Status.Home)
 		}
 		return nil, true
@@ -457,6 +451,18 @@ func (m *ChatModel) handleSessionEventMsg(msg tea.Msg) (tea.Cmd, bool) {
 		return m.handleStreamEventMsg(msg), true
 	}
 	return nil, false
+}
+
+func (m *ChatModel) handleArtifactOpenResult(msg artifactOpenResult) tea.Cmd {
+	switch {
+	case msg.Err != nil:
+		m.AddError(msg.Err.Error())
+	case msg.Copied != "":
+		return m.copied(msg.Copied)
+	case msg.Notice != "":
+		m.AddNotice(msg.Notice)
+	}
+	return nil
 }
 
 func (m *ChatModel) handleQuestionsLoadedMsg(msg ChatQuestionsLoadedMsg) {
@@ -485,38 +491,51 @@ func (m *ChatModel) handleQuestionsSettledMsg(msg ChatQuestionsSettledMsg) tea.C
 }
 
 func (m *ChatModel) handleStatusMsg(msg ChatStatusMsg) tea.Cmd {
-	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
+	if !m.isCurrentSession(msg.SessionID, msg.Generation) || m.streamStopped {
 		return nil
 	}
 	if msg.Err == nil && msg.Status != nil && msg.Revision == m.statusRevision {
-		previousHeight := m.chatLayout().transcriptHeight
-		m.Status = *msg.Status
-		m.Glances = msg.Glances
-		if m.sidebarWidth() != m.layoutSidebar {
-			m.SetSize(m.Width, m.Height)
-		} else if m.chatLayout().transcriptHeight != previousHeight {
-			m.syncViewportHeight()
-		}
-		defer m.reseedMood()
-		// most polls find the session idle with nothing live to settle
-		live := m.latestProgress() != nil || m.settledToolLabel != "" || m.ThoughtProgressText != "" || m.transcript.activeKind != StreamKindNone || m.transcript.turn != nil && m.transcript.turn.begun()
-		if live && (!m.Status.Running || m.Status.Idle) {
-			m.settleActiveStream()
-			m.observeActivity(daemon.StreamEvent{Type: daemon.EventTurnCompleted})
-			m.clearAction()
-			if m.transcript.turn != nil && m.transcript.turn.begun() {
-				ends := m.transcript.closeTurn(false)
-				for _, entry := range ends {
-					m.appendSettledEntry(entry)
-				}
-				m.queueTurnNotification(ends)
-			}
-			m.refreshViewportContent()
-		}
-		m.reconcileStopped()
+		m.applyStatusUpdate(msg)
 	}
 	home := m.hostHomeCmd()
 	return tea.Batch(m.startAnimation(), m.statusPollCmd(), home, m.takeTurnNotification())
+}
+
+func (m *ChatModel) applyStatusUpdate(msg ChatStatusMsg) {
+	previousHeight := m.chatLayout().transcriptHeight
+	m.Status = *msg.Status
+	m.Glances = msg.Glances
+	if m.sidebarWidth() != m.layoutSidebar {
+		m.SetSize(m.Width, m.Height)
+	} else if m.chatLayout().transcriptHeight != previousHeight {
+		m.syncViewportHeight()
+	}
+	defer m.reseedMood()
+	if (!m.Status.Running || m.Status.Idle) && m.hasLiveStatusActivity() {
+		m.settleIdleStatus()
+	}
+	m.reconcileStopped()
+}
+
+func (m *ChatModel) hasLiveStatusActivity() bool {
+	// most polls find the session idle with nothing live to settle
+	return m.latestProgress() != nil || m.settledToolLabel != "" || m.ThoughtProgressText != "" ||
+		m.transcript.activeKind != StreamKindNone ||
+		m.transcript.turn != nil && m.transcript.turn.begun()
+}
+
+func (m *ChatModel) settleIdleStatus() {
+	m.settleActiveStream()
+	m.observeActivity(daemon.StreamEvent{Type: daemon.EventTurnCompleted})
+	m.clearAction()
+	if m.transcript.turn != nil && m.transcript.turn.begun() {
+		ends := m.transcript.closeTurn(false)
+		for _, entry := range ends {
+			m.appendSettledEntry(entry)
+		}
+		m.queueTurnNotification(ends)
+	}
+	m.refreshViewportContent()
 }
 
 func (m *ChatModel) handleStreamEventMsg(msg ChatStreamEventMsg) tea.Cmd {
@@ -580,6 +599,9 @@ func (m *ChatModel) streamReconcileCmds(evt daemon.StreamEvent) []tea.Cmd {
 	}
 	if evt.Type == daemon.EventReset {
 		reconcile = append(reconcile, m.loadQuestionsCmd(false))
+		if evt.Snapshot != nil {
+			reconcile = append(reconcile, m.syncLocalPrompt(evt.Snapshot.ExtensionEnabled))
+		}
 		for _, pending := range m.pendingUsers {
 			if pending.Handle != nil && !pending.Expired {
 				reconcile = append(reconcile, m.queryOperationCmd(pending.Handle))
@@ -623,40 +645,53 @@ func (m *ChatModel) handleStreamStateMsg(msg tea.Msg) (tea.Cmd, bool) {
 func (m *ChatModel) handleChatMetadataMsg(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case ChatLiveDrawMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation {
+		if m.isCurrentSession(msg.SessionID, msg.Generation) {
 			m.liveDue = false
 			m.refreshViewportContent()
 		}
 		return nil, true
 	case ChatWindowMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Err == nil {
+		if m.isCurrentSession(msg.SessionID, msg.Generation) && msg.Err == nil {
 			m.window, m.windowModel = msg.Tokens, &msg.Model
 		}
 		return nil, true
 	case chatModelNameMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Model == m.Model && msg.Profile == m.Provider && msg.Err == nil {
-			m.modelName, m.modelNameID, m.modelNameProfile = msg.Label, msg.Model, msg.Profile
-			m.effortDefault, m.effortDefaultSource, m.effortProfile = msg.DefaultEffort, msg.DefaultEffortSource, msg.ProfileEffort
-		}
+		m.applyModelNameMsg(msg)
 		return nil, true
 	case ChatCacheFadeMsg:
-		// newer usage has its own countdown
-		if msg.SessionID != m.SessionID || msg.Generation != m.Generation || msg.Usage != m.Usage {
-			return nil, true
-		}
-		return m.cacheFadeCmd(), true
+		return m.handleCacheFadeMsg(msg), true
 	case FileOpenResultMsg:
-		if msg.SessionID == m.SessionID && msg.Err != nil {
-			m.AddError(fmt.Sprintf("could not open %s: %v", filepath.Base(msg.Target.Path), msg.Err))
-		}
+		m.handleFileOpenResultMsg(msg)
 		return nil, true
 	case ChatClearCopyStatusMsg:
-		if msg.SessionID == m.SessionID && msg.Generation == m.Generation && msg.Revision == m.copyStatusRevision {
+		if m.isCurrentSession(msg.SessionID, msg.Generation) && msg.Revision == m.copyStatusRevision {
 			m.CopyStatus = ""
 		}
 		return nil, true
 	}
 	return nil, false
+}
+
+func (m *ChatModel) handleCacheFadeMsg(msg ChatCacheFadeMsg) tea.Cmd {
+	// newer usage has its own countdown
+	if !m.isCurrentSession(msg.SessionID, msg.Generation) || msg.Usage != m.Usage {
+		return nil
+	}
+	return m.cacheFadeCmd()
+}
+
+func (m *ChatModel) handleFileOpenResultMsg(msg FileOpenResultMsg) {
+	if msg.SessionID == m.SessionID && msg.Err != nil {
+		m.AddError(fmt.Sprintf("could not open %s: %v", filepath.Base(msg.Target.Path), msg.Err))
+	}
+}
+
+func (m *ChatModel) applyModelNameMsg(msg chatModelNameMsg) {
+	if !m.isCurrentSession(msg.SessionID, msg.Generation) || msg.Model != m.Model || msg.Profile != m.Provider || msg.Err != nil {
+		return
+	}
+	m.modelName, m.modelNameID, m.modelNameProfile = msg.Label, msg.Model, msg.Profile
+	m.effortDefault, m.effortDefaultSource, m.effortProfile = msg.DefaultEffort, msg.DefaultEffortSource, msg.ProfileEffort
 }
 
 func (m *ChatModel) handleProgressTickMsg(msg ChatProgressTickMsg) tea.Cmd {

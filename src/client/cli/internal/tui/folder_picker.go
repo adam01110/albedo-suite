@@ -389,14 +389,7 @@ func (m *FolderPicker) handleHostsMsg(msg hostsMsg) (FolderPicker, tea.Cmd) {
 func (m *FolderPicker) handleAsyncMsg(msg tea.Msg) (FolderPicker, tea.Cmd) {
 	switch msg := msg.(type) {
 	case hostPollMsg:
-		if msg.Gen != m.sessionsGeneration || m.probe(msg.Host).State != "warming" {
-			return *m, nil
-		}
-		src, ctx, gen, h := m.src, m.readCtx, m.sessionsGeneration, msg.Host
-		return *m, func() tea.Msg {
-			status, err := src.Host(ctx, h)
-			return hostStatusMsg{Gen: gen, Host: h, Status: status, Err: err}
-		}
+		return m.handleHostPollMsg(msg)
 	case hostStatusMsg:
 		if msg.Gen != m.sessionsGeneration {
 			return *m, nil
@@ -410,47 +403,74 @@ func (m *FolderPicker) handleAsyncMsg(msg tea.Msg) (FolderPicker, tea.Cmd) {
 		m.frame++
 		return *m, m.tick()
 	case hostSignedInMsg:
-		if msg.Gen != m.sessionsGeneration {
-			return *m, nil
-		}
-		if msg.Err != nil {
-			m.notice = "Signing in to " + m.labelOf(msg.Host) + " failed: " + msg.Err.Error()
-			return *m, nil
-		}
-		m.warmed[msg.Host], m.warmed[m.canonical(msg.Host)] = false, false
-		return *m, m.warm(msg.Host)
+		return m.handleHostSignedInMsg(msg)
 	case folderListMsg:
-		if msg.Gen != m.sessionsGeneration {
-			return *m, nil
-		}
-		m.listings[msg.Path] = &msg
-		if msg.Err == nil {
-			m.learnHome(msg.Path, msg.List)
-		}
-		if msg.Path == m.listed {
-			m.rebuild()
-		}
-		return *m, m.follow()
+		return m.handleFolderListMsg(msg)
 	case folderRepoMsg:
-		if msg.Gen != m.sessionsGeneration {
-			return *m, nil
+		if msg.Gen == m.sessionsGeneration {
+			m.repos[msg.Path] = msg.Repo
 		}
-		m.repos[msg.Path] = msg.Repo
 	case folderPreviewMsg:
-		if msg.Gen != m.sessionsGeneration {
-			return *m, nil
-		}
-		if c := m.previews[msg.Path]; c != nil {
-			c.loading, c.err = false, msg.Err != nil
-			c.FolderPreview = msg.Preview
-		}
+		m.handleFolderPreviewMsg(msg)
 	case folderPreviewTickMsg:
-		if msg.Gen != m.sessionsGeneration {
-			return *m, nil
-		}
-		if row, ok := m.highlighted(); ok && row.path == msg.Path {
-			return *m, m.fetchPreview(msg.Path)
-		}
+		return m.handleFolderPreviewTickMsg(msg)
+	}
+	return *m, nil
+}
+
+func (m *FolderPicker) handleHostPollMsg(msg hostPollMsg) (FolderPicker, tea.Cmd) {
+	if msg.Gen != m.sessionsGeneration || m.probe(msg.Host).State != "warming" {
+		return *m, nil
+	}
+	src, ctx, gen, host := m.src, m.readCtx, m.sessionsGeneration, msg.Host
+	return *m, func() tea.Msg {
+		status, err := src.Host(ctx, host)
+		return hostStatusMsg{Gen: gen, Host: host, Status: status, Err: err}
+	}
+}
+
+func (m *FolderPicker) handleHostSignedInMsg(msg hostSignedInMsg) (FolderPicker, tea.Cmd) {
+	if msg.Gen != m.sessionsGeneration {
+		return *m, nil
+	}
+	if msg.Err != nil {
+		m.notice = "Signing in to " + m.labelOf(msg.Host) + " failed: " + msg.Err.Error()
+		return *m, nil
+	}
+	m.warmed[msg.Host], m.warmed[m.canonical(msg.Host)] = false, false
+	return *m, m.warm(msg.Host)
+}
+
+func (m *FolderPicker) handleFolderListMsg(msg folderListMsg) (FolderPicker, tea.Cmd) {
+	if msg.Gen != m.sessionsGeneration {
+		return *m, nil
+	}
+	m.listings[msg.Path] = &msg
+	if msg.Err == nil {
+		m.learnHome(msg.Path, msg.List)
+	}
+	if msg.Path == m.listed {
+		m.rebuild()
+	}
+	return *m, m.follow()
+}
+
+func (m *FolderPicker) handleFolderPreviewMsg(msg folderPreviewMsg) {
+	if msg.Gen != m.sessionsGeneration {
+		return
+	}
+	if cached := m.previews[msg.Path]; cached != nil {
+		cached.loading, cached.err = false, msg.Err != nil
+		cached.FolderPreview = msg.Preview
+	}
+}
+
+func (m *FolderPicker) handleFolderPreviewTickMsg(msg folderPreviewTickMsg) (FolderPicker, tea.Cmd) {
+	if msg.Gen != m.sessionsGeneration {
+		return *m, nil
+	}
+	if row, ok := m.highlighted(); ok && row.path == msg.Path {
+		return *m, m.fetchPreview(msg.Path)
 	}
 	return *m, nil
 }
@@ -460,11 +480,7 @@ func (m *FolderPicker) handleKey(msg tea.KeyPressMsg) (FolderPicker, tea.Cmd) {
 		return *m, nil
 	}
 	if msg.String() == "ctrl+r" && m.sessionsError != "" {
-		if m.sessionsLoading {
-			return *m, nil
-		}
-		m.sessionsLoading = true
-		return *m, m.loadSessionsCmd()
+		return m.retrySessions()
 	}
 	if m.inSessions {
 		if cmd, done := m.sessionKey(msg); done {
@@ -474,6 +490,20 @@ func (m *FolderPicker) handleKey(msg tea.KeyPressMsg) (FolderPicker, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "ctrl+c", "ctrl+d":
 		return *m, func() tea.Msg { return FolderPickerCancelMsg{} }
+	}
+	return m.handleListKey(msg)
+}
+
+func (m *FolderPicker) retrySessions() (FolderPicker, tea.Cmd) {
+	if m.sessionsLoading {
+		return *m, nil
+	}
+	m.sessionsLoading = true
+	return *m, m.loadSessionsCmd()
+}
+
+func (m *FolderPicker) handleListKey(msg tea.KeyPressMsg) (FolderPicker, tea.Cmd) {
+	switch msg.String() {
 	case "ctrl+l":
 		if row, ok := m.highlighted(); ok && m.probe(row.hostKey).State == "needs_auth" {
 			return *m, m.signIn(row.hostKey)
@@ -483,29 +513,46 @@ func (m *FolderPicker) handleKey(msg tea.KeyPressMsg) (FolderPicker, tea.Cmd) {
 	case "down", "ctrl+n":
 		m.cursor = max(0, min(len(m.rows)-1, m.cursor+1))
 	case "tab":
-		if row, ok := m.highlighted(); ok && row.hostRow {
-			m.setQuery(row.path)
-		} else if ok {
-			m.setQuery(m.homed(row.path) + "/")
-		}
+		m.completeHighlightedRow()
 	case "shift+tab":
 		m.setQuery(m.parentQuery())
 	case "right":
-		row, _ := m.highlighted()
-		if m.input.Position() < len([]rune(m.input.Value())) || len(m.sessionsFor(row)) == 0 {
-			return m.typed(msg)
-		}
-		m.inSessions, m.sessionCursor = true, 0
+		return m.enterSessionsOrType(msg)
 	case "enter":
-		if row, ok := m.highlighted(); ok && row.hostRow {
-			m.setQuery(row.path)
-			break
-		}
-		return *m, m.move()
+		return m.activateHighlightedRow()
 	default:
 		return m.typed(msg)
 	}
 	return *m, m.follow()
+}
+
+func (m *FolderPicker) completeHighlightedRow() {
+	row, ok := m.highlighted()
+	if !ok {
+		return
+	}
+	if row.hostRow {
+		m.setQuery(row.path)
+		return
+	}
+	m.setQuery(m.homed(row.path) + "/")
+}
+
+func (m *FolderPicker) enterSessionsOrType(msg tea.KeyPressMsg) (FolderPicker, tea.Cmd) {
+	row, _ := m.highlighted()
+	if m.input.Position() < len([]rune(m.input.Value())) || len(m.sessionsFor(row)) == 0 {
+		return m.typed(msg)
+	}
+	m.inSessions, m.sessionCursor = true, 0
+	return *m, m.follow()
+}
+
+func (m *FolderPicker) activateHighlightedRow() (FolderPicker, tea.Cmd) {
+	if row, ok := m.highlighted(); ok && row.hostRow {
+		m.setQuery(row.path)
+		return *m, m.follow()
+	}
+	return *m, m.move()
 }
 
 // follow asks for what the list now shows: the listing, repositories and

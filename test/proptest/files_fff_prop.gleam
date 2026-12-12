@@ -217,11 +217,7 @@ pub fn main() -> Nil {
     "a worker value passes through unchanged",
     100,
     value(3),
-    fn(v) {
-      proptest.bump("value")
-      let body = mode("value", [#("v", v)])
-      matches(call(argv, body), v, body)
-    },
+    fn(v) { value_passes(argv, v) },
   )
 
   // The payload the worker reads is the caller's, without the routing hint
@@ -230,17 +226,7 @@ pub fn main() -> Nil {
     "the worker reads the caller's payload",
     100,
     request(),
-    fn(fields) {
-      proptest.bump("payload")
-      let body = json.object(dict.to_list(fields))
-      let expected =
-        fields
-        |> dict.delete("_fff_target")
-        |> dict.insert("protocol", json.int(1))
-        |> dict.to_list
-        |> json.object
-      matches(call(argv, body), expected, body)
-    },
+    fn(fields) { payload_read(argv, fields) },
   )
 
   // An error the worker reports is the search's error, verbatim.
@@ -248,20 +234,7 @@ pub fn main() -> Nil {
     "a worker error is the search's error",
     100,
     text(),
-    fn(message) {
-      proptest.bump("error")
-      let body = mode("error", [#("e", json.string(message))])
-      case call(argv, body) == Error(message) {
-        True -> Nil
-        False ->
-          panic as {
-            "got "
-            <> string.inspect(call(argv, body))
-            <> " want "
-            <> string.inspect(Error(message))
-          }
-      }
-    },
+    fn(message) { error_verbatim(argv, message) },
   )
 
   // Anything that is not an object is refused before a worker is asked.
@@ -269,78 +242,22 @@ pub fn main() -> Nil {
     "a request that is not an object is refused",
     50,
     value(2),
-    fn(v) {
-      proptest.bump("not_object")
-      let text = json.to_string(v)
-      case string.starts_with(text, "{") {
-        True -> Nil
-        False ->
-          case search("local", argv, None, to_dynamic(v)) {
-            Ok(encoded) -> panic as { "answered " <> encoded <> " for " <> text }
-            Error(message) ->
-              case message == "invalid FFF arguments" {
-                True -> Nil
-                False ->
-                  panic as {
-                    "refused with "
-                    <> string.inspect(message)
-                    <> " for "
-                    <> text
-                  }
-              }
-          }
-      }
-    },
+    fn(v) { non_object_refused(argv, v) },
   )
 
   // A reply that is not JSON is refused with the documented text.
   proptest.check("a reply that is not JSON is refused", 50, text(), fn(junk) {
-    proptest.bump("not_json")
-    let raw = "not json " <> junk
-    let body = mode("raw", [#("raw", json.string(raw))])
-    case call(argv, body) {
-      Ok(encoded) ->
-        panic as { "answered " <> encoded <> " for " <> string.inspect(raw) }
-      Error(message) ->
-        case message == "FFF worker returned invalid JSON" {
-          True -> Nil
-          False ->
-            panic as {
-              "refused with "
-              <> string.inspect(message)
-              <> " for "
-              <> string.inspect(raw)
-            }
-        }
-    }
+    non_json_refused(argv, junk)
   })
 
   // A foreign protocol number is a mismatch, whatever else the reply holds.
   proptest.check("a foreign protocol is a mismatch", 20, value(1), fn(_) {
-    proptest.bump("protocol")
-    let body = mode("proto", [])
-    case call(argv, body) {
-      Ok(encoded) -> panic as { "answered " <> encoded }
-      Error(message) ->
-        case message == "FFF protocol mismatch" {
-          True -> Nil
-          False -> panic as { "refused with " <> string.inspect(message) }
-        }
-    }
+    foreign_protocol(argv)
   })
 
   // A worker that dies answers rather than hanging.
   proptest.check("a dying worker is reported", 10, value(1), fn(_) {
-    proptest.bump("died")
-    let body = mode("die", [])
-    case call(argv, body) {
-      Ok(encoded) -> panic as { "answered " <> encoded }
-      Error(message) ->
-        case message == "FFF worker died" {
-          True -> Nil
-          False -> panic as { "refused with " <> string.inspect(message) }
-        }
-    }
+    dying_worker(argv)
   })
 
   // One worker answers search after search, in any order of replies.
@@ -351,63 +268,7 @@ pub fn main() -> Nil {
       pick(["echo", "error", "value", "proto", "raw"]),
       qcheck.bounded_int(1, 5),
     ),
-    fn(modes) {
-      proptest.bump("history")
-      list.each(modes, fn(name) {
-        let body = case name {
-          "error" -> mode("error", [#("e", json.string(name))])
-          "value" -> mode("value", [#("v", json.int(7))])
-          "proto" -> mode("proto", [])
-          "raw" -> mode("raw", [#("raw", json.string("}"))])
-          _ -> mode("echo", [])
-        }
-        let got = call(argv, body)
-        case name {
-          "error" ->
-            case got == Error("error") {
-              True -> Nil
-              False -> panic as { "got " <> string.inspect(got) }
-            }
-          "value" ->
-            case got == Ok("7") {
-              True -> Nil
-              False -> panic as { "got " <> string.inspect(got) }
-            }
-          "proto" ->
-            case got == Error("FFF protocol mismatch") {
-              True -> Nil
-              False -> panic as { "got " <> string.inspect(got) }
-            }
-          "raw" ->
-            case got == Error("FFF worker returned invalid JSON") {
-              True -> Nil
-              False -> panic as { "got " <> string.inspect(got) }
-            }
-          _ ->
-            case got {
-              Error(message) -> panic as { "refused with " <> message }
-              Ok(encoded) -> {
-                let expected =
-                  body
-                  |> json.to_string
-                  |> string.drop_end(1)
-                  |> fn(prefix) { prefix <> ",\"protocol\":1}" }
-                case decoded(encoded), decoded(expected) {
-                  Ok(found), Ok(want) ->
-                    case found == want {
-                      True -> Nil
-                      False ->
-                        panic as {
-                          "echo gave " <> encoded <> " want " <> expected
-                        }
-                    }
-                  _, _ -> panic as { "the echo was not JSON: " <> encoded }
-                }
-              }
-            }
-        }
-      })
-    },
+    fn(modes) { worker_history(argv, modes) },
   )
 
   // The reply bound holds exactly at 8 MiB.
@@ -502,4 +363,159 @@ pub fn main() -> Nil {
   }
 
   proptest.remove_tree(worker_path)
+}
+
+fn value_passes(argv: List(String), v: json.Json) -> Nil {
+  proptest.bump("value")
+  let body = mode("value", [#("v", v)])
+  matches(call(argv, body), v, body)
+}
+
+fn payload_read(argv: List(String), fields: Dict(String, json.Json)) -> Nil {
+  proptest.bump("payload")
+  let body = json.object(dict.to_list(fields))
+  let expected =
+    fields
+    |> dict.delete("_fff_target")
+    |> dict.insert("protocol", json.int(1))
+    |> dict.to_list
+    |> json.object
+  matches(call(argv, body), expected, body)
+}
+
+fn error_verbatim(argv: List(String), message: String) -> Nil {
+  proptest.bump("error")
+  let body = mode("error", [#("e", json.string(message))])
+  case call(argv, body) == Error(message) {
+    True -> Nil
+    False ->
+      panic as {
+        "got "
+        <> string.inspect(call(argv, body))
+        <> " want "
+        <> string.inspect(Error(message))
+      }
+  }
+}
+
+fn non_object_refused(argv: List(String), v: json.Json) -> Nil {
+  proptest.bump("not_object")
+  let text = json.to_string(v)
+  case string.starts_with(text, "{") {
+    True -> Nil
+    False ->
+      case search("local", argv, None, to_dynamic(v)) {
+        Ok(encoded) -> panic as { "answered " <> encoded <> " for " <> text }
+        Error(message) ->
+          case message == "invalid FFF arguments" {
+            True -> Nil
+            False ->
+              panic as {
+                "refused with " <> string.inspect(message) <> " for " <> text
+              }
+          }
+      }
+  }
+}
+
+fn non_json_refused(argv: List(String), junk: String) -> Nil {
+  proptest.bump("not_json")
+  let raw = "not json " <> junk
+  let body = mode("raw", [#("raw", json.string(raw))])
+  case call(argv, body) {
+    Ok(encoded) ->
+      panic as { "answered " <> encoded <> " for " <> string.inspect(raw) }
+    Error(message) ->
+      case message == "FFF worker returned invalid JSON" {
+        True -> Nil
+        False ->
+          panic as {
+            "refused with "
+            <> string.inspect(message)
+            <> " for "
+            <> string.inspect(raw)
+          }
+      }
+  }
+}
+
+fn foreign_protocol(argv: List(String)) -> Nil {
+  proptest.bump("protocol")
+  let body = mode("proto", [])
+  case call(argv, body) {
+    Ok(encoded) -> panic as { "answered " <> encoded }
+    Error(message) ->
+      case message == "FFF protocol mismatch" {
+        True -> Nil
+        False -> panic as { "refused with " <> string.inspect(message) }
+      }
+  }
+}
+
+fn dying_worker(argv: List(String)) -> Nil {
+  proptest.bump("died")
+  let body = mode("die", [])
+  case call(argv, body) {
+    Ok(encoded) -> panic as { "answered " <> encoded }
+    Error(message) ->
+      case message == "FFF worker died" {
+        True -> Nil
+        False -> panic as { "refused with " <> string.inspect(message) }
+      }
+  }
+}
+
+fn worker_history(argv: List(String), modes: List(String)) -> Nil {
+  proptest.bump("history")
+  list.each(modes, fn(name) {
+    let body = case name {
+      "error" -> mode("error", [#("e", json.string(name))])
+      "value" -> mode("value", [#("v", json.int(7))])
+      "proto" -> mode("proto", [])
+      "raw" -> mode("raw", [#("raw", json.string("}"))])
+      _ -> mode("echo", [])
+    }
+    let got = call(argv, body)
+    case fixed_reply(name) {
+      Ok(want) ->
+        case got == want {
+          True -> Nil
+          False -> panic as { "got " <> string.inspect(got) }
+        }
+      Error(Nil) -> check_echo(body, got)
+    }
+  })
+}
+
+/// The answer each fixed mode must give; echo has none.
+fn fixed_reply(name: String) -> Result(Result(String, String), Nil) {
+  case name {
+    "error" -> Ok(Error("error"))
+    "value" -> Ok(Ok("7"))
+    "proto" -> Ok(Error("FFF protocol mismatch"))
+    "raw" -> Ok(Error("FFF worker returned invalid JSON"))
+    _ -> Error(Nil)
+  }
+}
+
+/// An echo answers the request it read, with the protocol stamped on it.
+fn check_echo(body: json.Json, got: Result(String, String)) -> Nil {
+  case got {
+    Error(message) -> panic as { "refused with " <> message }
+    Ok(encoded) -> {
+      let expected =
+        body
+        |> json.to_string
+        |> string.drop_end(1)
+        |> fn(prefix) { prefix <> ",\"protocol\":1}" }
+      case decoded(encoded), decoded(expected) {
+        Ok(found), Ok(want) ->
+          case found == want {
+            True -> Nil
+            False -> panic as { "echo gave " <> encoded <> " want " <> expected }
+          }
+        _, _ -> panic as { "the echo was not JSON: " <> encoded }
+      }
+    }
+  }
 }

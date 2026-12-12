@@ -13,6 +13,9 @@ type wireChatEvent struct {
 	StreamEvent
 
 	CallID string
+	// Notice marks a message or tool event that names its history entry by
+	// EntryID and Position; the batch decoder replaces it with that entry.
+	Notice bool
 }
 
 var errIgnoredEvent = errors.New("ignored event")
@@ -28,10 +31,10 @@ func decodeChatEvent(raw json.RawMessage) (*wireChatEvent, bool, error) {
 	if err := decodeRequired(raw, &envelope, "type", "data"); err != nil {
 		return nil, false, err
 	}
-	return decodeChatEnvelope(envelope, len(raw), nil)
+	return decodeChatEnvelope(envelope, len(raw))
 }
 
-type chatEventDecoder func(sessionEventEnvelope, int, *eventContentReader) (*wireChatEvent, error)
+type chatEventDecoder func(sessionEventEnvelope, int) (*wireChatEvent, error)
 
 var chatEventDecoders = map[string]chatEventDecoder{
 	"reset":          decodeResetEvent,
@@ -54,12 +57,12 @@ var chatEventDecoders = map[string]chatEventDecoder{
 	"compacted":      decodeCompactedEvent,
 	"error":          decodeErrorEvent,
 	"invalidate":     decodeInvalidateEvent,
-	"failure": func(sessionEventEnvelope, int, *eventContentReader) (*wireChatEvent, error) {
+	"failure": func(sessionEventEnvelope, int) (*wireChatEvent, error) {
 		return nil, errors.New("failure must be a terminal batch")
 	},
 }
 
-func decodeChatEnvelope(envelope sessionEventEnvelope, wireBytes int, content *eventContentReader) (*wireChatEvent, bool, error) {
+func decodeChatEnvelope(envelope sessionEventEnvelope, wireBytes int) (*wireChatEvent, bool, error) {
 	if envelope.Type == "" || envelope.Data == nil || string(envelope.Data) == "null" {
 		return nil, false, fieldError("event")
 	}
@@ -70,7 +73,7 @@ func decodeChatEnvelope(envelope sessionEventEnvelope, wireBytes int, content *e
 	if !ok {
 		return nil, false, nil
 	}
-	result, err := decode(envelope, wireBytes, content)
+	result, err := decode(envelope, wireBytes)
 	if errors.Is(err, errIgnoredEvent) {
 		return nil, false, nil
 	}
@@ -81,7 +84,7 @@ func decodeChatEnvelope(envelope sessionEventEnvelope, wireBytes int, content *e
 	return result, true, nil
 }
 
-func decodeResetEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeResetEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		Reason ResetReason `json:"reason"`
 	}
@@ -96,7 +99,7 @@ func decodeResetEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReade
 	}
 }
 
-func decodeStatusEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeStatusEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data protocol.SessionStatus
 	if err := decodeRequired(envelope.Data, &data); err != nil {
 		return nil, err
@@ -108,7 +111,7 @@ func decodeStatusEvent(envelope sessionEventEnvelope, _ int, _ *eventContentRead
 	return &wireChatEvent{Type: EventType(envelope.Type), Status: &status}, nil
 }
 
-func decodeInputEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeInputEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		Input protocol.Input `json:"input"`
 	}
@@ -128,7 +131,7 @@ func decodeInputEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReade
 	return &wireChatEvent{StreamEvent: event}, nil
 }
 
-func decodeLiveTextEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeLiveTextEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		RunID     string `json:"run_id"`
 		MessageID string `json:"message_id"`
@@ -149,49 +152,43 @@ func decodeLiveTextEvent(envelope sessionEventEnvelope, _ int, _ *eventContentRe
 	return &wireChatEvent{StreamEvent: event}, nil
 }
 
-func decodeMessageEvent(envelope sessionEventEnvelope, _ int, content *eventContentReader) (*wireChatEvent, error) {
+func decodeMessageEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
-		Entry           protocol.HistoryEntry `json:"entry"`
-		ReplacesLiveIDs []string              `json:"replaces_live_ids"`
+		EntryID         string   `json:"entry_id"`
+		Position        *int64   `json:"position"`
+		Kind            string   `json:"kind"`
+		ReplacesLiveIDs []string `json:"replaces_live_ids"`
 	}
-	if err := decodeRequired(envelope.Data, &data, "entry"); err != nil {
+	if err := decodeRequired(envelope.Data, &data, "entry_id", "position", "kind", "replaces_live_ids"); err != nil {
 		return nil, err
 	}
-	decoded, err := decodeHistoryEntries([]protocol.HistoryEntry{data.Entry})
-	if err != nil {
-		return nil, err
+	if data.EntryID == "" || data.Position == nil || *data.Position < 1 || data.Kind == "" || data.ReplacesLiveIDs == nil {
+		return nil, fieldError("message event")
 	}
-	if content != nil {
-		decoded, err = hydrateHistory(content.ctx, content.conn, content.session, decoded)
-		if err != nil {
-			return nil, classifyStreamFailure(err)
-		}
-	}
-	entry, err := historyEntryEvent(decoded[0])
-	if err != nil {
-		return nil, err
-	}
-	if entry.Type == "" {
+	if data.Kind == "continuation" {
 		return nil, errIgnoredEvent
 	}
-	entry.ReplacesLiveIDs = data.ReplacesLiveIDs
-	return &wireChatEvent{StreamEvent: entry}, nil
+	return &wireChatEvent{
+		Type:            EventMessage,
+		EntryID:         data.EntryID,
+		Position:        *data.Position,
+		ReplacesLiveIDs: data.ReplacesLiveIDs,
+		Notice:          true,
+	}, nil
 }
 
-func decodeNoteEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeNoteEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
-		Text    string                 `json:"text"`
-		EntryID string                 `json:"entry_id"`
-		Origin  string                 `json:"origin"`
-		Mail    *protocol.MailMetadata `json:"mail"`
+		Text   string `json:"text"`
+		Origin string `json:"origin"`
 	}
-	if err := decodeRequired(envelope.Data, &data, "entry_id", "origin", "text", "mail"); err != nil {
+	if err := decodeRequired(envelope.Data, &data, "origin", "text"); err != nil {
 		return nil, err
 	}
 	return &wireChatEvent{Type: EventType(envelope.Type), Text: data.Text, Origin: data.Origin}, nil
 }
 
-func decodeShellCommandEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeShellCommandEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		ShellCommand ShellCommand `json:"shell_command"`
 	}
@@ -204,7 +201,7 @@ func decodeShellCommandEvent(envelope sessionEventEnvelope, _ int, _ *eventConte
 	return &wireChatEvent{Type: EventShellCommand, ShellCommand: &data.ShellCommand}, nil
 }
 
-func decodeSideQuestionEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeSideQuestionEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		SideQuestion SideQuestion `json:"side_question"`
 	}
@@ -217,7 +214,7 @@ func decodeSideQuestionEvent(envelope sessionEventEnvelope, _ int, _ *eventConte
 	return &wireChatEvent{Type: EventSideQuestion, SideQuestion: &data.SideQuestion}, nil
 }
 
-func decodeToolProgressEvent(envelope sessionEventEnvelope, wireBytes int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeToolProgressEvent(envelope sessionEventEnvelope, wireBytes int) (*wireChatEvent, error) {
 	if wireBytes > 8192 {
 		return nil, errors.New("tool_progress exceeds 8 KiB")
 	}
@@ -234,41 +231,38 @@ func decodeToolProgressEvent(envelope sessionEventEnvelope, wireBytes int, _ *ev
 	return &wireChatEvent{Type: EventType(envelope.Type), Progress: progress}, nil
 }
 
-func decodeToolEvent(envelope sessionEventEnvelope, _ int, content *eventContentReader) (*wireChatEvent, error) {
-	var data toolEventData
-	if err := decodeRequired(envelope.Data, &data, "tool_call_id", "progress_call_id", "name", "arguments", "result", "trace", "content_complete", "reference"); err != nil {
+func decodeToolEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
+	var data struct {
+		EntryID        string `json:"entry_id"`
+		Position       *int64 `json:"position"`
+		ToolCallID     string `json:"tool_call_id"`
+		ProgressCallID string `json:"progress_call_id"`
+		Status         string `json:"status"`
+		// SessionToolCalls is the suite's session tool result count.
+		SessionToolCalls *int64 `json:"session_tool_calls"`
+	}
+	if err := decodeRequired(envelope.Data, &data, "entry_id", "position", "tool_call_id", "progress_call_id", "status"); err != nil {
 		return nil, err
 	}
-	if data.ToolCallID == "" || data.ProgressCallID == "" || data.Name == "" {
+	if data.EntryID == "" || data.Position == nil || *data.Position < 1 || data.ToolCallID == "" || data.ProgressCallID == "" {
 		return nil, fieldError("tool identity")
 	}
-	if content != nil {
-		if err := content.hydrateTool(&data); err != nil {
-			return nil, classifyStreamFailure(err)
-		}
+	if data.Status != "completed" && data.Status != "failed" {
+		return nil, fieldError("tool status")
 	}
-	event := StreamEvent{
-		Type:             EventType(envelope.Type),
-		ToolName:         data.Name,
+	return &wireChatEvent{
+		Type:             EventTool,
+		EntryID:          data.EntryID,
+		Position:         *data.Position,
 		ProgressCallID:   data.ProgressCallID,
 		ToolStatus:       data.Status,
-		ToolTitle:        value(data.Title),
-		ToolTrace:        ParseToolTrace(data.Trace),
-		EntryID:          data.EntryID,
+		CallID:           data.ToolCallID,
+		Notice:           true,
 		SessionToolCalls: intPointer(data.SessionToolCalls),
-	}
-	for _, image := range data.Images {
-		event.Images = append(event.Images, ImageMetadata{MimeType: ImageMimeType(image.MimeType), Width: int(image.Width), Height: int(image.Height), Bytes: int(image.OriginalBytes), Reference: image.Reference.URL})
-	}
-	arguments, _ := dynamicValue(data.Arguments)
-	event.ToolArgs, _ = arguments.(map[string]any)
-	if json.Unmarshal(data.Result, &event.ToolResult) != nil {
-		event.ToolResult = string(data.Result)
-	}
-	return &wireChatEvent{CallID: data.ToolCallID, StreamEvent: event}, nil
+	}, nil
 }
 
-func decodeUsageEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeUsageEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data protocol.Usage
 	if err := decodeRequired(envelope.Data, &data); err != nil {
 		return nil, err
@@ -276,7 +270,7 @@ func decodeUsageEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReade
 	return &wireChatEvent{Type: EventType(envelope.Type), Usage: usageValue(data)}, nil
 }
 
-func decodeKernelEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeKernelEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		Kernel protocol.Kernel `json:"kernel"`
 	}
@@ -286,7 +280,7 @@ func decodeKernelEvent(envelope sessionEventEnvelope, _ int, _ *eventContentRead
 	return &wireChatEvent{Type: EventType(envelope.Type), Kernel: &data.Kernel}, nil
 }
 
-func decodeGlancesEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeGlancesEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		Glances []protocol.Glance `json:"glances"`
 	}
@@ -299,7 +293,7 @@ func decodeGlancesEvent(envelope sessionEventEnvelope, _ int, _ *eventContentRea
 	return &wireChatEvent{Type: EventType(envelope.Type), Glances: glancesValue(data.Glances)}, nil
 }
 
-func decodeCommittedEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeCommittedEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		HighWater       int64    `json:"high_water"`
 		ReplacesLiveIDs []string `json:"replaces_live_ids"`
@@ -325,13 +319,14 @@ func decodeCommittedEvent(envelope sessionEventEnvelope, _ int, _ *eventContentR
 	}, nil
 }
 
-func decodeTurnCompletedEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeTurnCompletedEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
-		RunID      string   `json:"run_id"`
-		State      string   `json:"state"`
-		InputIDs   []string `json:"input_ids"`
-		InputCount int64    `json:"input_count"`
-		Truncated  bool     `json:"truncated"`
+		RunID      string               `json:"run_id"`
+		State      string               `json:"state"`
+		InputIDs   []string             `json:"input_ids"`
+		InputCount int64                `json:"input_count"`
+		Truncated  bool                 `json:"truncated"`
+		Outcome    *protocol.SafeReason `json:"outcome"`
 	}
 	if err := decodeRequired(envelope.Data, &data, "run_id", "state", "input_ids", "input_count", "truncated"); err != nil {
 		return nil, err
@@ -340,6 +335,10 @@ func decodeTurnCompletedEvent(envelope sessionEventEnvelope, _ int, _ *eventCont
 		return nil, fieldError("turn completion")
 	}
 	event := StreamEvent{Type: EventType(envelope.Type), TurnID: data.RunID, SubmissionIDs: data.InputIDs}
+	if data.Outcome != nil {
+		event.Code = data.Outcome.Code
+		event.Text = data.Outcome.Detail
+	}
 	switch data.State {
 	case "completed":
 		event.Outcome = OutcomeCompleted
@@ -353,7 +352,7 @@ func decodeTurnCompletedEvent(envelope sessionEventEnvelope, _ int, _ *eventCont
 	return &wireChatEvent{StreamEvent: event}, nil
 }
 
-func decodeRetryEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeRetryEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		RunID  string              `json:"run_id"`
 		Reason protocol.SafeReason `json:"reason"`
@@ -364,7 +363,7 @@ func decodeRetryEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReade
 	return &wireChatEvent{Type: EventType(envelope.Type), TurnID: data.RunID, Text: data.Reason.Detail}, nil
 }
 
-func decodeCompactedEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeCompactedEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data protocol.CompactionObservation
 	if err := json.Unmarshal(envelope.Data, &data); err != nil {
 		return nil, err
@@ -377,7 +376,7 @@ func decodeCompactedEvent(envelope sessionEventEnvelope, _ int, _ *eventContentR
 	}, nil
 }
 
-func decodeErrorEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeErrorEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		RunID   *string `json:"run_id"`
 		Code    string  `json:"code"`
@@ -392,7 +391,7 @@ func decodeErrorEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReade
 	return &wireChatEvent{Type: EventType(envelope.Type), Text: data.Message, TurnID: value(data.RunID), Code: data.Code}, nil
 }
 
-func decodeInvalidateEvent(envelope sessionEventEnvelope, _ int, _ *eventContentReader) (*wireChatEvent, error) {
+func decodeInvalidateEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, error) {
 	var data struct {
 		Kind string `json:"kind"`
 		URL  string `json:"url"`
@@ -412,6 +411,8 @@ func decodeInvalidateEvent(envelope sessionEventEnvelope, _ int, _ *eventContent
 		resources.Context = true
 	case "extension":
 		resources.Extension = true
+	case "compaction":
+		resources.Compaction = true
 	default:
 		return nil, fieldError("invalidation kind")
 	}
@@ -419,20 +420,4 @@ func decodeInvalidateEvent(envelope sessionEventEnvelope, _ int, _ *eventContent
 		return nil, fieldError("invalidation URL")
 	}
 	return &wireChatEvent{Type: EventType(envelope.Type), Invalidation: &resources}, nil
-}
-
-type toolEventData struct {
-	EntryID          string                     `json:"entry_id"`
-	Images           []protocol.ImageMetadata   `json:"images"`
-	Status           string                     `json:"status"`
-	Reference        *protocol.ContentReference `json:"reference"`
-	ToolCallID       string                     `json:"tool_call_id"`
-	ProgressCallID   string                     `json:"progress_call_id"`
-	Name             string                     `json:"name"`
-	Title            *string                    `json:"title,omitempty"`
-	Arguments        json.RawMessage            `json:"arguments"`
-	Result           json.RawMessage            `json:"result"`
-	Trace            json.RawMessage            `json:"trace"`
-	ContentComplete  bool                       `json:"content_complete"`
-	SessionToolCalls *int64                     `json:"session_tool_calls"`
 }

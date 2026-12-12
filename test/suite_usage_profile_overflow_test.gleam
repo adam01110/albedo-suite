@@ -62,7 +62,7 @@ pub fn main() -> Nil {
   assert profile.lifetime_calls == 3
   assert profile.active_days == 1
   assert profile.peak_day_ms == Some(9 * day)
-  store.close(full)
+  assert store.close(full) == Ok(Nil)
 
   // Two days of half the range each: both fit, the lifetime saturates, and the
   // peak is the exact larger day.
@@ -77,7 +77,7 @@ pub fn main() -> Nil {
   assert profile.peak_day_tokens == max / 2 + 10
   assert profile.peak_day_ms == Some(8 * day)
   assert profile.current_streak_days == 3
-  store.close(halves)
+  assert store.close(halves) == Ok(Nil)
 
   // An hour the upstream trigger already summed past int64 holds a REAL.
   let real =
@@ -91,7 +91,7 @@ pub fn main() -> Nil {
   assert profile.peak_day_ms == Some(7 * day)
   assert profile.lifetime_calls == 5
   assert profile.active_days == 2
-  store.close(real)
+  assert store.close(real) == Ok(Nil)
 
   // A completed turn whose span leaves int64 saturates too.
   let turns = ledger([])
@@ -105,6 +105,6 @@ pub fn main() -> Nil {
     })
   let assert Ok(profile) = usage_profile.read(turns, now, 0)
   assert profile.longest_turn_ms == Some(max)
-  store.close(turns)
+  assert store.close(turns) == Ok(Nil)
   io.println("Usage profile: totals past int64 saturate passed")
 }

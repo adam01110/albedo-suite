@@ -75,6 +75,20 @@ def _validate_server(raw: object, ids: set[object]) -> Config:
     if item["id"] in ids:
         raise ValueError("duplicate LSP server id")
     ids.add(item["id"])
+    _validate_lists(item)
+    _validate_scalars(item)
+    for key in ("initializationOptions", "settings", "languageIdByExtension"):
+        _json(_object(item.setdefault(key, {}), f"{key} must be an object"))
+    if not all(
+        _string(k) and k.startswith(".") and _string(v)
+        for k, v in item["languageIdByExtension"].items()
+    ):
+        raise ValueError("invalid languageIdByExtension")
+    return item
+
+
+def _validate_lists(item: dict[str, Any]) -> None:  # noqa: AL021
+    """The string lists of a server entry, defaulted in place."""
     for key, default in (("args", []), ("include", ["**/*"]), ("rootMarkers", [])):
         value = item.setdefault(key, default)
         if (
@@ -85,6 +99,10 @@ def _validate_server(raw: object, ids: set[object]) -> Config:
             raise ValueError(f"invalid LSP {key}")
     if any(Path(v).is_absolute() or ".." in Path(v).parts for v in item["rootMarkers"]):
         raise ValueError("rootMarkers must be relative without traversal")
+
+
+def _validate_scalars(item: dict[str, Any]) -> None:  # noqa: AL021
+    """The flags, cwd and timeouts of a server entry, defaulted in place."""
     if type(item.setdefault("enabled", True)) is not bool:
         raise ValueError("enabled must be boolean")
     if not _string(item.setdefault("cwd", "{root}")):
@@ -97,14 +115,6 @@ def _validate_server(raw: object, ids: set[object]) -> Config:
         value = item.setdefault(key, default)
         if type(value) is not int or not 1 <= value <= maximum:
             raise ValueError(f"invalid {key}")
-    for key in ("initializationOptions", "settings", "languageIdByExtension"):
-        _json(_object(item.setdefault(key, {}), f"{key} must be an object"))
-    if not all(
-        _string(k) and k.startswith(".") and _string(v)
-        for k, v in item["languageIdByExtension"].items()
-    ):
-        raise ValueError("invalid languageIdByExtension")
-    return item
 
 
 def validate(config: object) -> list[Config]:

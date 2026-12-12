@@ -46,7 +46,7 @@ fn files_route() -> routes.Handle {
   let found =
     list.flat_map(plugins, fn(plugin) {
       case plugin {
-        extension.ToolPlugin(_, _, _, _, declared) -> declared
+        extension.ToolPlugin(contribution) -> contribution.routes
         _ -> []
       }
     })
@@ -909,7 +909,7 @@ pub fn main() -> Nil {
   paging_properties(ledger, route)
   fff_properties(ledger, route, home)
   remote_properties(ledger, route)
-  store.close(ledger)
+  assert store.close(ledger) == Ok(Nil)
   let _ = del_dir_r(home)
   Nil
 }
