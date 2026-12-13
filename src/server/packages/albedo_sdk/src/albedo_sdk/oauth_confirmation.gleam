@@ -3,6 +3,7 @@
 //// flow process for the person to type `confirm`, and the record field that
 //// marks a pending confirmation.
 
+import albedo_clock
 import albedo_sdk/oauth
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
@@ -46,7 +47,7 @@ pub fn awaited(answer: Result(Result(Int, Nil), Nil)) -> Result(Nil, String) {
       // process before the reply, so it is dropped: only input sent to
       // the confirming state confirms.
       drain_input()
-      await_confirmation(remaining)
+      await_confirmation(albedo_clock.monotonic_ms() + remaining)
     }
     Ok(Error(Nil)) -> Error("Sign-in ended")
     Error(Nil) -> Error("Confirmation unavailable")
@@ -64,15 +65,19 @@ fn drain_input() -> Nil {
   }
 }
 
-/// Wait at most `remaining` ms, the time the sign-in has left.
-fn await_confirmation(remaining: Int) -> Result(Nil, String) {
+/// Wait until `deadline` (monotonic ms), when the sign-in expires. Other
+/// input does not extend it.
+fn await_confirmation(deadline: Int) -> Result(Nil, String) {
   case
     process.new_selector()
     |> oauth.select_input(fn(text) { text })
-    |> process.selector_receive(int.max(remaining, 0))
+    |> process.selector_receive(int.max(
+      deadline - albedo_clock.monotonic_ms(),
+      0,
+    ))
   {
     Ok("confirm") -> Ok(Nil)
-    Ok(_) -> await_confirmation(remaining)
+    Ok(_) -> await_confirmation(deadline)
     Error(Nil) -> Error("Confirmation expired")
   }
 }

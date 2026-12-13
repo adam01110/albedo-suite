@@ -11,6 +11,13 @@ not an invoice or account balance; subscription, promotional, negotiated and
 provider-specific billing may differ. Positive amounts below one cent display
 as `$<0.01`.
 
+A request whose provider reported its cost counts that figure instead of an
+estimate: upstream records it in the ledger's `cost` column and shows it as
+`usage.spent`, preferring the charged amount, then a plan's counted amount, then
+a list price. Every other request is estimated at catalog rates, so
+`session_cost_usd` and `total_cost` are the best-known cost, `null` (or left out
+of `total_cost` as partial) only for a request that has neither.
+
 The estimate uses the durable request ledger, including tool-loop calls,
 compaction summaries, background warmups and metered failed attempts. Failed
 attempts the provider rejected without reporting usage, such as 429 and 5xx
@@ -18,7 +25,9 @@ responses, cost nothing and leave the total known. It survives
 resume and includes requests from earlier models and providers in the session.
 It excludes child sessions, which have their own totals.
 
-Prices come from the existing models.dev cache. Cached reads, cache writes and
+Prices come from the existing models.dev cache, read through
+`albedo_models_dev` when the daemon includes it; a daemon built without that
+package prices nothing, so unreported requests stay unknown. Cached reads, cache writes and
 long-context tiers are priced separately. Each request is priced by its profile
 name, then by the catalog provider serving its endpoint (Anthropic, OpenAI,
 OpenRouter, OpenCode Zen or OpenCode Go), then by the model vendor's public API,
@@ -47,9 +56,9 @@ that lost requests is priced again from its first request. The first page of
 every `GET /sessions` listing also carries `total_cost` (`usd` and `partial`),
 computed over the whole ledger regardless of the listing's filters.
 
-The footer shows only this estimate; `usage.spent` remains unchanged in the
-HTTP API and events. `test/proptest/events_delta_prop.gleam` checks that the
-costed usage event encodes as upstream's usage event plus the estimate.
+`usage.spent` remains unchanged in the HTTP API and events.
+`test/proptest/events_delta_prop.gleam` checks that the costed usage event
+encodes as upstream's usage event plus the estimate.
 
 ## Display currency
 

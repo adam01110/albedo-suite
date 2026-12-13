@@ -212,7 +212,7 @@ type Account struct {
 	// Email The sign-in's email when the provider reports one; null for keys, environment accounts, and sign-ins that carry no email. New sign-ins take it as their label until renamed.
 	Email *string `json:"email" nullable:"true"`
 
-	// Enabled False when the account was switched off through `patchAccount`; rotation and account selection skip it until it is switched on again. Absent means enabled.
+	// Enabled False when the account was switched off through `patchAccount`; rotation and account selection skip it until it is switched on again. Absent means enabled (albedo-suite).
 	Enabled *bool `json:"enabled,omitempty"`
 
 	// Endpoint The base url a key account sends to; null for sign-in accounts.
@@ -249,7 +249,7 @@ type Account struct {
 
 // AccountPatch defines model for AccountPatch.
 type AccountPatch struct {
-	// Enabled False keeps the saved account but takes it out of every rotation and pin until it is enabled again. Tool sign-ins cannot be disabled.
+	// Enabled False keeps the saved account but takes it out of every rotation and pin until it is enabled again. Tool sign-ins cannot be disabled (albedo-suite).
 	Enabled PatchField[bool]   `json:"enabled,omitempty"`
 	Label   PatchField[string] `json:"label,omitempty"`
 }
@@ -2993,7 +2993,7 @@ type ProviderProfile struct {
 	// Effort Profile reasoning override. A supported level overrides the model default for inheriting sessions. Null, inherit, or default leaves the model default in control.
 	Effort *string `json:"effort" nullable:"true"`
 
-	// Enabled Whether this saved profile participates in model discovery and selection.
+	// Enabled Whether this saved profile participates in model discovery and selection (albedo-suite).
 	Enabled  *bool   `json:"enabled,omitempty"`
 	Endpoint *string `json:"endpoint" nullable:"true"`
 
@@ -3026,7 +3026,7 @@ type ProviderProfilePatch struct {
 	// Effort Profile reasoning override. A supported level overrides the model default for inheriting sessions. Null, inherit, or default leaves the model default in control.
 	Effort NullablePatchField[string] `json:"effort,omitempty" nullable:"true"`
 
-	// Enabled Temporarily disable or restore a saved profile without deleting credentials.
+	// Enabled Temporarily disable or restore a saved profile without deleting credentials (albedo-suite).
 	Enabled  PatchField[bool]           `json:"enabled,omitempty"`
 	Endpoint NullablePatchField[string] `json:"endpoint,omitempty" nullable:"true"`
 
@@ -3859,10 +3859,10 @@ type Session struct {
 	// RootID Opaque identity. Never infer a resource type or route from its contents.
 	RootID ID `json:"root_id"`
 
-	// SessionCostUsd Session-wide estimated USD at catalog rates, excluding child sessions; null when any request is unpriced or unmetered.
+	// SessionCostUsd Session-wide USD, excluding child sessions. Each request counts the cost its provider reported (as `spent` selects it), otherwise an estimate at catalog rates; null when any request has neither (albedo-suite).
 	SessionCostUsd *float64 `json:"session_cost_usd,omitempty" nullable:"true"`
 
-	// SessionToolCalls Committed tool results in the whole session, including history outside any loaded page; null when the ledger could not be read.
+	// SessionToolCalls Committed tool results in the whole session, including history outside any loaded page; null when the ledger could not be read (albedo-suite).
 	SessionToolCalls *int64         `json:"session_tool_calls,omitempty" nullable:"true"`
 	ShellCommands    []ShellCommand `json:"shell_commands"`
 	SideQuestion     *SideQuestion  `json:"side_question,omitempty" nullable:"true"`
@@ -4135,7 +4135,7 @@ type SessionPage struct {
 	Items []SessionSummary `json:"items"`
 	Next  *PageToken       `json:"next" nullable:"true"`
 
-	// TotalCost First page only. Estimated USD at catalog rates across every stored session, including archived and child sessions regardless of filters; partial is true when sessions with an unpriced or unmetered request are left out. Null when the ledger or price catalog cannot be read.
+	// TotalCost First page only. USD across every stored session, including archived and child sessions regardless of filters, with each request counted as in `session_cost_usd` (its reported cost, otherwise a catalog estimate). partial is true when sessions with a request that has neither are left out. Null when the ledger cannot be read (albedo-suite).
 	TotalCost *struct {
 		Partial bool    `json:"partial"`
 		Usd     float64 `json:"usd"`
@@ -4310,10 +4310,10 @@ type SessionSummary struct {
 	// RootID Opaque identity. Never infer a resource type or route from its contents.
 	RootID ID `json:"root_id"`
 
-	// SessionCostUsd Session-wide estimated USD at catalog rates, excluding child sessions; null when any request is unpriced or unmetered.
+	// SessionCostUsd Session-wide USD, excluding child sessions. Each request counts the cost its provider reported (as `spent` selects it), otherwise an estimate at catalog rates; null when any request has neither (albedo-suite).
 	SessionCostUsd *float64 `json:"session_cost_usd,omitempty" nullable:"true"`
 
-	// SessionToolCalls Committed tool results in the whole session, including history outside any loaded page; null when the ledger could not be read.
+	// SessionToolCalls Committed tool results in the whole session, including history outside any loaded page; null when the ledger could not be read (albedo-suite).
 	SessionToolCalls *int64        `json:"session_tool_calls,omitempty" nullable:"true"`
 	Status           SessionStatus `json:"status"`
 
@@ -4363,7 +4363,7 @@ type SessionToolEvent struct {
 		// ProgressCallID Opaque identity. Never infer a resource type or route from its contents.
 		ProgressCallID ID `json:"progress_call_id"`
 
-		// SessionToolCalls Committed tool results in the session, this one included; null when the ledger could not be read.
+		// SessionToolCalls Committed tool results in the session, this one included; null when the ledger could not be read (albedo-suite).
 		SessionToolCalls *int64 `json:"session_tool_calls,omitempty" nullable:"true"`
 
 		// Status Outcome of the whole call. progress_call_id equals the call_id of any progress for this call, is unique within the session, and exists even when no progress was sent.
@@ -5101,7 +5101,7 @@ type Usage struct {
 	ObservedAt         *Timestamp `json:"observed_at" nullable:"true"`
 	PromptTokens       *Counter   `json:"prompt_tokens" nullable:"true"`
 
-	// SessionCostUsd Session-wide estimated USD at catalog rates; null when any request is unpriced or unmetered.
+	// SessionCostUsd Session-wide USD, each request at the cost its provider reported or else a catalog estimate; null when any request has neither (albedo-suite).
 	SessionCostUsd *float64 `json:"session_cost_usd,omitempty" nullable:"true"`
 
 	// Size Set when the token counts are a strategy's size for a request no call has measured yet, such as after a compaction, rather than one call's own report; its parts say how much was measured and how much estimated.
@@ -5141,7 +5141,7 @@ type UsageLine struct {
 	ReasoningTokens     Counter `json:"reasoning_tokens"`
 }
 
-// UsageProfile Every recorded provider call regardless of `days`, `provider` and `account`, counted in the client's days. Tokens are input plus output.
+// UsageProfile Every recorded provider call regardless of `days`, `provider` and `account`, counted in the client's days. Tokens are input plus output (albedo-suite).
 type UsageProfile struct {
 	ActiveDays        Counter `json:"active_days"`
 	CurrentStreakDays Counter `json:"current_streak_days"`
@@ -5181,7 +5181,7 @@ type UsageSummary struct {
 	// LinesTruncated Whether more profile, account and model lines matched than `lines` lists.
 	LinesTruncated bool `json:"lines_truncated"`
 
-	// Profile Every recorded provider call regardless of `days`, `provider` and `account`, counted in the client's days. Tokens are input plus output.
+	// Profile Every recorded provider call regardless of `days`, `provider` and `account`, counted in the client's days. Tokens are input plus output (albedo-suite).
 	Profile *UsageProfile `json:"profile,omitempty"`
 
 	// Scopes Every provider and account with use in the window, before `provider` and `account` narrow the totals, so a client can offer what it is not showing. At most 200, sorted by provider then account.

@@ -242,7 +242,7 @@ pub fn encode_usage_summary(value: UsageSummary) -> json.Json {
   ])
 }
 
-/// Every recorded provider call regardless of `days`, `provider` and `account`, counted in the client's days. Tokens are input plus output.
+/// Every recorded provider call regardless of `days`, `provider` and `account`, counted in the client's days. Tokens are input plus output (albedo-suite).
 ///
 /// The `UsageProfile` schema.
 pub type UsageProfile {

@@ -476,8 +476,8 @@ fn retick(state: State, settings: Settings) -> actor.Next(State, Message) {
 }
 
 /// In-flight work has its own deadline, not an overdue idle-poll deadline:
-/// the soonest idle account or due discovery, at least 250 and at most the
-/// ordinary cadence.
+/// upstream's `quota_schedule.delay` over the idle accounts, with discovery
+/// counted from now while one runs.
 pub fn next_delay(
   config: Settings,
   now: Int,
@@ -485,27 +485,21 @@ pub fn next_delay(
   enumerating: Bool,
   accounts: List(#(Int, Bool)),
 ) -> Int {
-  case config.enabled {
-    False -> config.poll_seconds * 1000
-    True -> {
-      let idle =
-        list.filter_map(accounts, fn(account) {
-          case account.1 {
-            True -> Error(Nil)
-            False -> Ok(account.0)
-          }
-        })
-      let due = case enumerating {
-        True -> idle
-        False -> [last_enumerated + config.poll_seconds * 1000, ..idle]
-      }
-      let delay = case list.reduce(due, int.min) {
-        Error(Nil) -> config.poll_seconds * 1000
-        Ok(when) -> when - now
-      }
-      int.clamp(delay, 250, config.poll_seconds * 1000)
-    }
+  let idle =
+    list.filter(accounts, fn(account) { !account.1 })
+    |> list.index_map(fn(account, index) {
+      #(int.to_string(index), schedule.Slot(account.0, 0, False, True))
+    })
+    |> dict.from_list
+  let last_enumerated = case enumerating {
+    True -> now
+    False -> last_enumerated
   }
+  schedule.delay(
+    schedule.Schedule(idle, enumerating, last_enumerated),
+    config,
+    now,
+  )
 }
 
 /// Seconds until an account's next poll; see `quota_schedule.wait_seconds`.

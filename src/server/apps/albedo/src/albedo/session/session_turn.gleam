@@ -168,7 +168,7 @@ pub fn start_queued(
     Some(_) -> state
     None ->
       case
-        state.kernel_blocked
+        state.suite.awaiting_person
         || session_state.retry_pending(
           state.blocked_until,
           albedo_clock.monotonic_ms(),
@@ -347,7 +347,7 @@ fn prepare_turn_pipeline(
       ..state,
       active_submissions: submissions,
       blocked_until: 0,
-      kernel_blocked: False,
+      suite: session_state.Suite(..state.suite, awaiting_person: False),
       safety_halted: None,
     )
   Ok(#(
@@ -478,7 +478,7 @@ pub fn blocked_queued(
   retry_at: Option(Int),
 ) -> State(message) {
   let told =
-    { state.blocked_until != 0 || state.kernel_blocked }
+    { state.blocked_until != 0 || state.suite.awaiting_person }
     && state.blocking == Some(error)
   let state = session_state.State(..state, active_submissions: [])
   let waiting =
@@ -491,7 +491,10 @@ pub fn blocked_queued(
       session_state.State(
         ..state,
         blocked_until: option.unwrap(retry_at, 0),
-        kernel_blocked: retry_at == None,
+        suite: session_state.Suite(
+          ..state.suite,
+          awaiting_person: retry_at == None,
+        ),
         blocking: Some(error),
       ),
       view.error("waiting inputs are blocked: " <> error),
@@ -854,59 +857,7 @@ fn finished_turn(
         _, _, _, _ -> state.results_settled
       },
     )
-  let state = emit_outcome(state, run, outcome, persisted)
-  let state = case run.cancelled, outcome {
-    False, Ok(_) -> state
-    _, _ ->
-      session_state.emit(
-        state,
-        session_shared.usage_event(state, state.latest_usage, state.spent),
-      )
-  }
-  let state = hooks.on_report_compaction(state, run, outcome, persisted)
-  let state = case run.work, persisted {
-    turn.Turn(..), Ok(_) -> {
-      let ids = turn.operations(state.active_submissions)
-      let turn_outcome = case run.cancelled, outcome {
-        False, Error(error) -> Some(#("turn_failed", error))
-        _, _ -> None
-      }
-      state
-      |> session_submission.refresh_ids(ids)
-      |> session_state.emit(view.TurnCompleted(
-        run.id,
-        turn_state(run, outcome),
-        ids,
-        turn_outcome,
-      ))
-    }
-    _, _ -> state
-  }
   let state = case run.work, run.cancelled, outcome, persisted {
-    turn.Compaction(_, _, turn.CompactionReport(observation: Some(_), ..)),
-      False,
-      Ok(_),
-      Ok(_)
-    -> session_state.State(..state, safety_halted: None)
-    _, _, _, _ -> state
-  }
-  let state =
-    session_state.State(..state, active_submissions: [])
-    |> session_state.announce
-  report_end(state, run, hooks.signals)
-  process.send(state.self, hooks.signals.collect)
-  start_queued(state, hooks)
-  |> session_kernel_ops.request_resting_release(hooks.release)
-}
-
-/// Reports how the run ended: a failure, or a compaction's fresh estimate.
-fn emit_outcome(
-  state: State(message),
-  run: turn.Run,
-  outcome: Result(Nil, String),
-  persisted: Result(Int, String),
-) -> State(message) {
-  case run.work, run.cancelled, outcome, persisted {
     _, _, _, Error(error) ->
       session_state.emit(
         state,
@@ -951,6 +902,58 @@ fn emit_outcome(
       }
     }
     _, _, _, _ -> state
+  }
+  let state = unanswered_usage(state, run, outcome)
+  let state = hooks.on_report_compaction(state, run, outcome, persisted)
+  let state = case run.work, persisted {
+    turn.Turn(..), Ok(_) -> {
+      let ids = turn.operations(state.active_submissions)
+      let turn_outcome = case run.cancelled, outcome {
+        False, Error(error) -> Some(#("turn_failed", error))
+        _, _ -> None
+      }
+      state
+      |> session_submission.refresh_ids(ids)
+      |> session_state.emit(view.TurnCompleted(
+        run.id,
+        turn_state(run, outcome),
+        ids,
+        turn_outcome,
+      ))
+    }
+    _, _ -> state
+  }
+  let state = case run.work, run.cancelled, outcome, persisted {
+    turn.Compaction(_, _, turn.CompactionReport(observation: Some(_), ..)),
+      False,
+      Ok(_),
+      Ok(_)
+    -> session_state.State(..state, safety_halted: None)
+    _, _, _, _ -> state
+  }
+  let state =
+    session_state.State(..state, active_submissions: [])
+    |> session_state.announce
+  report_end(state, run, hooks.signals)
+  process.send(state.self, hooks.signals.collect)
+  start_queued(state, hooks)
+  |> session_kernel_ops.request_resting_release(hooks.release)
+}
+
+/// A failed or stopped run commits no response, so the suite's session cost
+/// is published here (albedo-suite).
+fn unanswered_usage(
+  state: State(message),
+  run: turn.Run,
+  outcome: Result(Nil, String),
+) -> State(message) {
+  case run.cancelled, outcome {
+    False, Ok(_) -> state
+    _, _ ->
+      session_state.emit(
+        state,
+        session_shared.usage_event(state, state.latest_usage, state.spent),
+      )
   }
 }
 

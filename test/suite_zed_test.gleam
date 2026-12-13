@@ -949,6 +949,24 @@ fn responses_reasoning() -> Nil {
       types.Options(..types.defaults, effort: Some(types.NoReasoning)),
     )
   has(none, [Key("reasoning")]) |> should.be_false
+  // Other Responses providers keep upstream's reasoning object: the effort
+  // alone, `none` included, and no summary.
+  let assert Ok(generic) =
+    encoder.encode(
+      types.Responses,
+      types.Request(
+        ..openai_api.request("gpt-5.4", [types.User("hi")]),
+        options: types.Options(
+          ..types.defaults,
+          effort: Some(types.NoReasoning),
+        ),
+      ),
+    )
+  string.contains(
+    string_tree.to_string(generic),
+    "\"reasoning\":{\"effort\":\"none\"}",
+  )
+  |> should.be_true
   let item =
     json.object([
       #("type", json.string("reasoning")),

@@ -84,9 +84,6 @@ pub type State(message) {
     /// The composition the runtime prepared without a kernel, for a turn
     /// that starts while the session holds none.
     prepared: Option(runtime.Prepared),
-    /// A context read's composition request or rebuild is under way
-    /// (albedo-suite).
-    composing_context: Bool,
     /// Bumped at each model request and tool call; a rest timer armed under
     /// an older value is stale.
     rest_token: Int,
@@ -153,8 +150,8 @@ pub type State(message) {
     /// daemon (`moves.watch`), or None while it lives here.
     moved: Option(String),
     blocked_until: Int,
-    /// Failed kernel startup waits for an explicit retry or workspace move.
-    kernel_blocked: Bool,
+    /// The suite's own session state (albedo-suite).
+    suite: Suite,
     /// Why waiting inputs could not start a turn, until `blocked_until`.
     blocking: Option(String),
     safety_halted: Option(SafetyHalt),
@@ -520,9 +517,26 @@ pub fn retry_pending(deadline: Int, monotonic_now: Int) -> Bool {
   deadline != 0 && monotonic_now < deadline
 }
 
+/// The suite's session state, one `State` field so a new suite field changes
+/// no upstream `State` literal (albedo-suite).
+pub type Suite {
+  Suite(
+    /// A context read's composition request or rebuild is under way.
+    composing_context: Bool,
+    /// Waiting inputs stay blocked until the person acts again or the
+    /// workspace moves, after a failed kernel start or workspace probe,
+    /// instead of retrying on a timer.
+    awaiting_person: Bool,
+  )
+}
+
+pub fn suite_default() -> Suite {
+  Suite(composing_context: False, awaiting_person: False)
+}
+
 pub fn current_status(state: State(message)) -> session_activity.Status {
   let blocking = case
-    state.kernel_blocked
+    state.suite.awaiting_person
     || retry_pending(state.blocked_until, albedo_clock.monotonic_ms())
   {
     True -> state.blocking

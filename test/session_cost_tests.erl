@@ -10,7 +10,7 @@ run() ->
     P = #{{<<"openai">>, <<"gpt-test">>} => #{<<"input">> => 2, <<"output">> => 10, <<"cache_read">> => 0.2, <<"cache_write">> => 2.5}},
     Codex = <<"responses:https://chatgpt.com/backend-api">>,
     Row = row(<<"codex">>, Codex, <<"gpt-test">>, [1000000, 500000, 100000, 100000, 0, 100000], <<"ok">>, 2),
-    {some, V} = albedo_session_cost:price_rows(P, [list_to_tuple(Row)]),
+    {some, V} = albedo_session_cost:price_rows(P, [Row]),
     true = abs(V - 4.3) < 0.00001,
     {some, +0.0} = albedo_session_cost:price_rows(#{}, []),
     %% A successful request without usage is unknown, not free.
@@ -30,9 +30,9 @@ run() ->
     true = abs(Hour - 0.4) < 0.00001,
     %% A page prices each session from its own rows; one unknown stays local.
     Grouped = maps:from_list(albedo_session_cost:price_grouped(P,
-        [list_to_tuple([<<"a">> | row(<<"openai">>, undefined, <<"gpt-test">>, [10, undefined, undefined, undefined, undefined, 20], <<"ok">>, 1)]),
-         list_to_tuple([<<"a">> | row(<<"openai">>, undefined, <<"gpt-test">>, [10, undefined, undefined, undefined, undefined, 20], <<"ok">>, 1)]),
-         list_to_tuple([<<"b">> | row(<<"unknown">>, undefined, <<"model">>, [10, 0, 0, 0, 0, 20], <<"ok">>, 1)])])),
+        [[<<"a">> | row(<<"openai">>, undefined, <<"gpt-test">>, [10, undefined, undefined, undefined, undefined, 20], <<"ok">>, 1)],
+         [<<"a">> | row(<<"openai">>, undefined, <<"gpt-test">>, [10, undefined, undefined, undefined, undefined, 20], <<"ok">>, 1)],
+         [<<"b">> | row(<<"unknown">>, undefined, <<"model">>, [10, 0, 0, 0, 0, 20], <<"ok">>, 1)]])),
     {some, A} = maps:get(<<"a">>, Grouped),
     true = abs(A - 0.00044) < 0.0000001,
     none = maps:get(<<"b">>, Grouped),

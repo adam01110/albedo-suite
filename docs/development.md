@@ -179,7 +179,9 @@ Kernel startup failures retain queued inputs and pause automatic retries.
 After fixing startup, send another message to retry; replaying the same input
 ID does not retry. Applying a workspace move resumes the retained queue.
 A daemon restart makes one new attempt. Other transient preparation failures
-keep the upstream 15-second retry.
+keep the upstream 15-second retry. The pause is the `awaiting_person` flag in
+the session state's single `suite: Suite` field, beside `composing_context`
+(a context read under composition); `current_status` treats it as blocking.
 
 The `e2e` flake check runs the real-daemon regression cases in
 `test/kernel_workspace_e2e_test.py`, including the former retry deadline and
@@ -225,7 +227,8 @@ behind one of those keywords and omits the rule is sent non-strict. The claim is
 emitted only when the schema meets those rules, so a provider that enforces them
 no longer refuses the whole request (`Invalid schema for function 'python': ...
 'required' is required to be supplied and to be an array including every key in
-properties`). `test/suite_zed_test.gleam` pins both the rules and the traversal.
+properties`). The rules live in the suite-only `albedo_openai/strict_schema.gleam`;
+`test/suite_zed_test.gleam` pins both the rules and the traversal.
 
 OpenCode Go's Responses route shares this encoder and gets the same typed items.
 The server package runs `test/suite_zed_test.gleam`, which asserts the Responses

@@ -502,7 +502,7 @@ pub fn stop_waiting(
             False -> []
           },
           blocked_until: 0,
-          kernel_blocked: False,
+          suite: session_state.Suite(..state.suite, awaiting_person: False),
           workspace_probe: None,
           booting: option.map(state.booting, fn(boot) {
             #(
@@ -534,7 +534,7 @@ pub fn stop_waiting(
             ),
           ),
           blocked_until: 0,
-          kernel_blocked: False,
+          suite: session_state.Suite(..state.suite, awaiting_person: False),
           activity: session_shared.cancel_turn(state),
         )
           |> session_state.queue_changed

@@ -101,6 +101,7 @@ pub type PendingRowsRow {
     cache_write_1h_tokens: Option(Int),
     output_tokens: Option(Int),
     outcome: String,
+    cost: Option(String),
     count: Int,
   )
 }
@@ -111,7 +112,7 @@ pub fn pending_rows(
   after after: String,
 ) -> Result(List(PendingRowsRow), String) {
   albedo_sqlite.rows(
-    "WITH after(session, id) AS ( SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(@after) ) SELECT p.session AS session, p.profile, p.provider, p.model, p.input_tokens, p.cached_input_tokens, p.cache_creation_tokens, p.cache_write_5m_tokens, p.cache_write_1h_tokens, p.output_tokens, p.outcome, COUNT(*) AS count FROM after a JOIN provider_requests p ON p.session = a.session AND p.id > a.id GROUP BY p.session, p.profile, p.provider, p.model, p.input_tokens, p.cached_input_tokens, p.cache_creation_tokens, p.cache_write_5m_tokens, p.cache_write_1h_tokens, p.output_tokens, p.outcome",
+    "WITH after(session, id) AS ( SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(@after) ) SELECT p.session AS session, p.profile, p.provider, p.model, p.input_tokens, p.cached_input_tokens, p.cache_creation_tokens, p.cache_write_5m_tokens, p.cache_write_1h_tokens, p.output_tokens, p.outcome, p.cost, COUNT(*) AS count FROM after a JOIN provider_requests p ON p.session = a.session AND p.id > a.id GROUP BY p.session, p.profile, p.provider, p.model, p.input_tokens, p.cached_input_tokens, p.cache_creation_tokens, p.cache_write_5m_tokens, p.cache_write_1h_tokens, p.output_tokens, p.outcome, p.cost",
     on: db,
     with: [sqlight.text(after)],
     expecting: {
@@ -126,7 +127,8 @@ pub fn pending_rows(
       use cache_write_1h_tokens <- decode.field(8, decode.optional(decode.int))
       use output_tokens <- decode.field(9, decode.optional(decode.int))
       use outcome <- decode.field(10, decode.string)
-      use count <- decode.field(11, decode.int)
+      use cost <- decode.field(11, decode.optional(decode.string))
+      use count <- decode.field(12, decode.int)
       decode.success(PendingRowsRow(
         session:,
         profile:,
@@ -139,6 +141,7 @@ pub fn pending_rows(
         cache_write_1h_tokens:,
         output_tokens:,
         outcome:,
+        cost:,
         count:,
       ))
     },

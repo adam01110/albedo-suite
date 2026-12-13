@@ -166,17 +166,20 @@ pub fn input_identified(
   call(service, Input(home, id, match, text, logins, _))
 }
 
-/// Show `identity` and wait until the person types `confirm`, before a
-/// `Device` sign-in returns its credential. Call it from the sign-in's own
-/// completion: nothing is stored unless it returns `Ok`, and a cancelled or
-/// expired sign-in never confirms.
-pub fn confirm(identity: String) -> Result(Nil, String) {
+/// Show `identity` with the provider's `instructions` and wait until the
+/// person types `confirm`, before a `Device` sign-in returns its credential.
+/// Call it from the sign-in's own completion: nothing is stored unless it
+/// returns `Ok`, and a cancelled or expired sign-in never confirms.
+pub fn confirm(identity: String, instructions: String) -> Result(Nil, String) {
   case flow_context() {
     None -> Error("Confirmation requires a sign-in flow")
     Some(FlowContext(owner:, direct:, id:)) -> {
       let monitor = process.monitor(owner)
       let reply = process.new_subject()
-      process.send(direct, Confirming(id, process.self(), identity, reply))
+      process.send(
+        direct,
+        Confirming(id, process.self(), identity, instructions, reply),
+      )
       let answer =
         process.new_selector()
         |> process.select(reply)
@@ -262,6 +265,7 @@ pub opaque type Message {
     id: String,
     flow: Pid,
     identity: String,
+    instructions: String,
     reply: Subject(Result(Int, Nil)),
   )
   Forget(id: String)
@@ -384,9 +388,11 @@ fn handle(owner: Owner, message: Message) -> actor.Next(Owner, Message) {
       flows
     }
     Progressed(id, status) -> update(owner, id, status)
-    Confirming(id, flow, identity, reply) -> {
+    Confirming(id, flow, identity, instructions, reply) -> {
       let #(answer, flows) =
-        guard(owner.flows, fn() { confirming(owner, id, flow, identity) })
+        guard(owner.flows, fn() {
+          confirming(owner, id, flow, identity, instructions)
+        })
       process.send(reply, result.replace_error(answer, Nil))
       flows
     }
@@ -490,6 +496,7 @@ fn confirming(
   id: String,
   flow: Pid,
   identity: String,
+  instructions: String,
 ) -> Result(#(Int, Dict(String, Active)), Failure) {
   use active <- result.try(
     dict.get(owner.flows, id) |> result.replace_error(login_ended),
@@ -500,7 +507,7 @@ fn confirming(
       ..active.record,
       state: "confirming",
       progress: bounded(identity, 1024),
-      instructions: "Verify this is your Zed account. Type confirm to save it, or cancel. Nothing is saved before confirmation.",
+      instructions: bounded(instructions, 1024),
       confirmation: Some(ids.random_hex(16)),
     )
   use stored <- result.map(

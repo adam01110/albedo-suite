@@ -284,13 +284,15 @@ fn with_run(
       False -> None
     },
     holding_failure: model.holding_failure,
-    kernel_blocked: model.kernel_blocked,
     blocking: model.blocking,
     blocked_until: case model.retry_ms {
       0 -> 0
       ms -> now + ms
     },
-    composing_context: model.composing,
+    suite: session_state.Suite(
+      composing_context: model.composing,
+      awaiting_person: model.kernel_blocked,
+    ),
   )
 }
 
@@ -407,7 +409,6 @@ fn base_state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
     kernel: None,
     released: None,
     prepared: None,
-    composing_context: False,
     rest_token: 0,
     home: home,
     self: process.new_subject(),
@@ -443,7 +444,7 @@ fn base_state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
     closing: False,
     moved: None,
     blocked_until: 0,
-    kernel_blocked: False,
+    suite: session_state.suite_default(),
     blocking: None,
     safety_halted: None,
     holding_failure: False,

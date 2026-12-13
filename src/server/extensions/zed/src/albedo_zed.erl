@@ -275,8 +275,7 @@ wrap(Body, Session, Provider, Model) ->
         Request =
             case Provider of
                 <<"google">> -> Decoded#{<<"model">> => <<"models/", Model/binary>>};
-                %% The editor keys Responses prompt caching by its thread id.
-                <<"open_ai">> when Session =/= <<>> -> Decoded#{<<"prompt_cache_key">> => Session};
+                <<"open_ai">> -> cache_key(reasoning(Decoded), Session);
                 _ -> Decoded
             end,
         Prompt = binary:encode_hex(crypto:strong_rand_bytes(16), lowercase),
@@ -291,6 +290,19 @@ wrap(Body, Session, Provider, Model) ->
     catch
         _:_ -> {error, <<"invalid Zed provider request">>}
     end.
+
+%% The editor sends no reasoning object for an effort of none, and asks for a
+%% streamed summary whenever it does reason.
+reasoning(#{<<"reasoning">> := #{<<"effort">> := <<"none">>}} = Request) ->
+    maps:remove(<<"reasoning">>, Request);
+reasoning(#{<<"reasoning">> := Reasoning} = Request) when is_map(Reasoning) ->
+    Request#{<<"reasoning">> := Reasoning#{<<"summary">> => <<"auto">>}};
+reasoning(Request) ->
+    Request.
+
+%% The editor keys Responses prompt caching by its thread id.
+cache_key(Request, <<>>) -> Request;
+cache_key(Request, Session) -> Request#{<<"prompt_cache_key">> => Session}.
 
 %% A failure status carries its message only when the envelope states it as
 %% text; any other shape is still a failure, not an exception and not a detail

@@ -496,7 +496,12 @@ fn kernel_opened(
   }
 }
 
-fn stale_composition(error: python.Error) -> Bool {
+/// Whether a failed start only lost a race with changed composition inputs.
+/// The runtime reports that only as text (`runtime/catalog.failure_text` and
+/// `runtime/preparation`); `test/proptest/kernel_boot_retry_prop.gleam` pins
+/// the catalog's wording.
+@internal
+pub fn stale_composition(error: python.Error) -> Bool {
   case error {
     python.Unavailable(message) | python.Invalid(message) ->
       // nolint: albedo_text_decisions -- The runtime reports a superseded composition only as this text.

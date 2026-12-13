@@ -26,6 +26,9 @@
 -define(ATTEMPT_MS, 300000).
 -define(LIMIT, 1048576).
 -define(STORE, 'albedo_sdk@credential_store').
+-define(CONFIRM,
+    <<"Verify this is your Zed account. Type confirm to save it, or cancel. Nothing is saved before confirmation.">>
+).
 
 start() ->
     try
@@ -90,11 +93,8 @@ verify(Id, Token, Progress) ->
                 {ok, Credential} ->
                     Account = account(Credential),
                     {Label, Detail} = {element(3, Account), element(4, Account)},
-                    case
-                        'albedo_sdk@oauth_flows':confirm(
-                            <<"Zed account: ", Label/binary, " (", Detail/binary, ")">>
-                        )
-                    of
+                    Identity = <<"Zed account: ", Label/binary, " (", Detail/binary, ")">>,
+                    case 'albedo_sdk@oauth_flows':confirm(Identity, ?CONFIRM) of
                         {ok, nil} -> {ok, Credential};
                         Error -> Error
                     end;

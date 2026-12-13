@@ -269,7 +269,7 @@ fn finish_workspace(
       ..state,
       info: session_info.Info(..state.info, cwd: pending.desired),
       blocked_until: 0,
-      kernel_blocked: False,
+      suite: session_state.Suite(..state.suite, awaiting_person: False),
     )
     |> workspace_changed
   Ok(case reset_namespace {

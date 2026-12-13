@@ -1,4 +1,5 @@
 import albedo/accounts/oauth_test
+import albedo_clock
 import albedo_ext_zed/extension as zed
 import albedo_ext_zed/quota as zed_quota
 import albedo_ext_zed/stream as zed_stream
@@ -7,7 +8,9 @@ import albedo_model as types
 import albedo_openai as openai_api
 import albedo_sdk/extension
 import albedo_sdk/oauth
+import albedo_sdk/oauth_confirmation
 import gleam/dynamic/decode
+import gleam/erlang/process
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
@@ -45,7 +48,45 @@ pub fn main() -> Nil {
   oauth_test.a_pasted_redirect_races_the_callback_test()
   oauth_test.a_pasted_code_for_another_attempt_is_rejected_test()
   oauth_test.a_device_code_flow_publishes_instructions_and_completes_test()
+  stray_input_keeps_the_confirmation_deadline()
   native()
+}
+
+/// Input other than `confirm` does not extend the wait past the sign-in's
+/// expiry: twelve stray inputs 40 ms apart would keep a resetting 200 ms wait
+/// open for about 680 ms.
+fn stray_input_keeps_the_confirmation_deadline() -> Nil {
+  let flow = process.self()
+  process.spawn(fn() { stray(flow, 12) })
+  let started = albedo_clock.monotonic_ms()
+  oauth_confirmation.awaited(Ok(Ok(200)))
+  |> should.equal(Error("Confirmation expired"))
+  { albedo_clock.monotonic_ms() - started < 400 } |> should.be_true
+  // The rest of the stray input must not reach the cases that follow.
+  process.sleep(400)
+  flush_input()
+}
+
+fn flush_input() -> Nil {
+  case
+    process.new_selector()
+    |> oauth.select_input(fn(_) { Nil })
+    |> process.selector_receive(0)
+  {
+    Ok(Nil) -> flush_input()
+    Error(Nil) -> Nil
+  }
+}
+
+fn stray(flow: process.Pid, left: Int) -> Nil {
+  case left {
+    0 -> Nil
+    _ -> {
+      process.sleep(40)
+      oauth.send_input(flow, "not confirm")
+      stray(flow, left - 1)
+    }
+  }
 }
 
 pub fn header_case(endpoint: String) -> Nil {

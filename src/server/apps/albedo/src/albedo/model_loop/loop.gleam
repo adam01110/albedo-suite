@@ -1318,7 +1318,7 @@ fn publish_tool_output(
             progress_id,
             position,
             failed,
-            tool_count.total(runtime.ledger(state.host), state.session),
+            tool_count.running_total(runtime.ledger(state.host), state.session),
           ))
         None ->
           state.publish(view.Failure(

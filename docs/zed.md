@@ -177,10 +177,19 @@ follow the editor because the wire shape decides whether the request works:
   table does not list gets no thinking configuration, so an unlisted hosted
   Gemini model runs without `thinkingLevel`. Gemini 4 Hydrogen and Neon accept
   `XHIGH`; other level-based models stop at `HIGH`, and an effort a model does
-  not list is sent as its nearest listed level.
+  not list is sent as its nearest listed level. These changes live in the
+  shared `albedo_gemini` encoder, so Vertex and Google AI Studio replay the
+  same way: upstream marks every replayed call with Google's
+  `skip_thought_signature_validator` placeholder instead. The two upstream
+  Vertex tests that assert the placeholder are replaced in the overlay
+  (`extensions/vertex/test/albedo_ext_vertex/wire_test.gleam`, marked
+  `albedo-suite:`) with the suite's expectation.
 - GPT: `reasoning.encrypted_content` is requested only when the request reasons
-  or replays a reasoning item, `reasoning.summary` is `auto` whenever the
-  request reasons, an effort of `none` sends no reasoning object, and
+  or replays a reasoning item (in the shared Responses encoder, so for every
+  Responses provider), `reasoning.summary` is `auto` whenever the request
+  reasons and an effort of `none` sends no reasoning object (only on Zed's
+  route, in `albedo_zed:wrap`; other providers keep upstream's
+  `{"effort": ...}`), and
   provider-issued reasoning items are replayed ahead of the message they
   preceded. `prompt_cache_key` is the session id, which is also the request's
   `thread_id`, as the editor keys it by its thread.

@@ -17,6 +17,7 @@ pub fn main() -> Nil {
   session(ledger, "busy")
   session(ledger, "quiet")
   assert tool_count.total(ledger, "busy") == Some(0)
+  assert tool_count.running_total(ledger, "busy") == Some(0)
   let assert Ok(_) =
     conversation.commit(
       ledger,
@@ -37,6 +38,19 @@ pub fn main() -> Nil {
     )
   assert tool_count.total(ledger, "busy") == Some(2)
   assert tool_count.total(ledger, "quiet") == Some(0)
+  // The running count adds only rows past its cached position, and agrees.
+  assert tool_count.running_total(ledger, "busy") == Some(2)
+  let assert Ok(_) =
+    conversation.commit(
+      ledger,
+      "busy",
+      [types.ToolOutput("call-3", "again", [])],
+      session_info.Tool,
+    )
+  assert tool_count.running_total(ledger, "busy") == Some(3)
+  assert tool_count.running_total(ledger, "busy") == Some(3)
+  assert tool_count.total(ledger, "busy") == Some(3)
+  assert tool_count.running_total(ledger, "quiet") == Some(0)
   assert store.close(ledger) == Ok(Nil)
   io.println(
     "Tool count: committed results per session, mentions of the tag ignored passed",

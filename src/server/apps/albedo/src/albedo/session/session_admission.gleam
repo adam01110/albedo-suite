@@ -228,7 +228,10 @@ pub fn admission_committed(
             )
           session_state.State(
             ..state,
-            kernel_blocked: still_blocked(state, submission),
+            suite: session_state.Suite(
+              ..state.suite,
+              awaiting_person: still_blocked(state, submission),
+            ),
           )
           |> session_shared.queue_start(signals)
           |> session_state.emit(view.Input(
@@ -630,6 +633,6 @@ pub fn handle_catalog_loaded(
 fn still_blocked(state: State(message), submission: Submission) -> Bool {
   case submission.source {
     turn.Chat | turn.Continue -> False
-    _ -> state.kernel_blocked
+    _ -> state.suite.awaiting_person
   }
 }

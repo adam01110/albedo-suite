@@ -556,18 +556,6 @@ fn check_availability(
   )
 }
 
-fn check_effort(effort: Dynamic) -> Result(Nil, Refusal) {
-  case decode.run(effort, decode.string) {
-    Ok("inherit") | Ok("default") | Error(_) -> Ok(Nil)
-    Ok(level) ->
-      patch.ensure(result.is_ok(types.parse_effort(level)), #(
-        400,
-        "invalid_request",
-        "unsupported reasoning effort: " <> level,
-      ))
-  }
-}
-
 /// One profile's change merged over its saved fields, with its key bound.
 fn profile_change(
   inputs: Inputs,
@@ -619,7 +607,15 @@ fn profile_change(
   ))
   let effort = patch.get_or(bound, "effort", patch.null())
   use _ <- result.try(patch.nullable_text(effort, 100))
-  use _ <- result.try(check_effort(effort))
+  use _ <- result.try(case decode.run(effort, decode.string) {
+    Ok("inherit") | Ok("default") | Error(_) -> Ok(Nil)
+    Ok(level) ->
+      patch.ensure(result.is_ok(types.parse_effort(level)), #(
+        400,
+        "invalid_request",
+        "unsupported reasoning effort: " <> level,
+      ))
+  })
   use _ <- result.try(patch.nullable_text(
     patch.get_or(bound, "accountId", patch.null()),
     512,

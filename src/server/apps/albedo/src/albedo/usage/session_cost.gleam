@@ -1,8 +1,9 @@
 import albedo/generated/sql/usage/session_cost_sql
-import albedo_models_dev/catalog_cache
+import albedo_model/cost
 import albedo_sdk/settings
 import albedo_sdk/store
-import gleam/dict
+import gleam/dict.{type Dict}
+import gleam/dynamic.{type Dynamic}
 import gleam/float
 import gleam/int
 import gleam/json
@@ -17,15 +18,17 @@ import sqlight
 /// `through`, so a cache row whose session lost rows is recomputed instead of
 /// trusted.
 /// Bumped whenever pricing rules change, so cached estimates are recomputed.
-const pricing = "1"
+const pricing = "2"
 
 type Estimate {
   Estimate(session: String, usd: Option(Float), requests: Int, through: Int)
 }
 
-/// Estimated USD for every metered request, including summaries and warmups.
-/// An unpriced or unmetered successful request makes the total unknown, not
-/// free; a failure without reported usage was not metered and costs nothing.
+/// USD for every metered request, including summaries and warmups. A request
+/// whose provider reported its cost (upstream's `cost` column) counts that
+/// figure; any other is estimated at catalog rates. An unpriced or unmetered
+/// successful request makes the total unknown, not free; a failure without
+/// reported usage was not metered and costs nothing.
 pub fn total(ledger: store.Store, session: String) -> Option(Float) {
   totals(ledger, [session])(session)
 }
@@ -144,7 +147,7 @@ fn read(
     [] -> Ok(dict.new())
     _ -> {
       use rows <- result.try(session_cost_sql.pending_rows(db:, after:))
-      Ok(dict.from_list(price_grouped(catalog_cache.prices(catalog), rows)))
+      Ok(price(catalog, rows))
     }
   })
   let stats = dict.from_list(stats)
@@ -178,7 +181,6 @@ fn save(
   changed: List(Estimate),
 ) -> Result(Nil, String) {
   use <- store.transaction(db)
-  use _ <- result.try(session_cost_sql.initialise_schema(db:))
   list.try_each(changed, fn(estimate) {
     session_cost_sql.save(
       db:,
@@ -191,16 +193,79 @@ fn save(
   })
 }
 
+/// The catalog upstream's models extension keeps; the session cost reads it
+/// where `albedo_models_dev` saves it.
 fn catalog() -> String {
   settings.home() <> "/models.json"
+}
+
+/// Each session's added cost: reported figures as they are, the rest priced at
+/// catalog rates. An estimate that is unknown leaves the session unknown.
+fn price(
+  catalog: String,
+  rows: List(session_cost_sql.PendingRowsRow),
+) -> Dict(String, Option(Float)) {
+  let #(billed, estimated) =
+    list.map(rows, fn(row) { #(row, reported(row)) })
+    |> list.partition(fn(entry) { option.is_some(entry.1) })
+  let estimates =
+    price_grouped(
+      prices(catalog),
+      list.map(estimated, fn(entry) { terms(entry.0) }),
+    )
+    |> dict.from_list
+  list.fold(billed, estimates, fn(totals, entry) {
+    let usd = option.unwrap(entry.1, 0.0) *. int.to_float({ entry.0 }.count)
+    dict.upsert(totals, { entry.0 }.session, fn(found) {
+      case found {
+        Some(total) -> option.map(total, float.add(_, usd))
+        None -> Some(usd)
+      }
+    })
+  })
+}
+
+/// The figure the provider reported for one such request, as upstream's
+/// `spent` shows it: charged, then counted, then list price.
+fn reported(row: session_cost_sql.PendingRowsRow) -> Option(Float) {
+  option.then(row.cost, cost.from_json)
+  |> option.then(cost.amount)
+  |> option.map(fn(amount) { amount.1 })
+}
+
+/// A row in the order `albedo_session_cost:price_grouped` reads, built by
+/// field name so a changed query cannot shift a column silently.
+fn terms(row: session_cost_sql.PendingRowsRow) -> List(Dynamic) {
+  let tokens = fn(count) {
+    option.map(count, dynamic.int) |> option.unwrap(dynamic.nil())
+  }
+  [
+    dynamic.string(row.session),
+    dynamic.string(row.profile),
+    dynamic.string(row.provider),
+    dynamic.string(row.model),
+    tokens(row.input_tokens),
+    tokens(row.cached_input_tokens),
+    tokens(row.cache_creation_tokens),
+    tokens(row.cache_write_5m_tokens),
+    tokens(row.cache_write_1h_tokens),
+    tokens(row.output_tokens),
+    dynamic.string(row.outcome),
+    dynamic.int(row.count),
+  ]
 }
 
 @external(erlang, "albedo_session_cost", "revision")
 fn revision(catalog: String) -> String
 
+/// Each catalog model's `cost` object by provider and model id, empty when the
+/// daemon was built without `albedo_models_dev` or the catalog is unreadable.
+@external(erlang, "albedo_session_cost", "prices")
+fn prices(catalog: String) -> Dict(#(String, String), Dynamic)
+
 /// Prices each session's rows with the catalog's `{provider, model}` prices.
 @external(erlang, "albedo_session_cost", "price_grouped")
 fn price_grouped(
-  prices: catalog_cache.Prices,
-  rows: List(session_cost_sql.PendingRowsRow),
+  prices: Dict(#(String, String), Dynamic),
+  rows: List(List(Dynamic)),
 ) -> List(#(String, Option(Float)))

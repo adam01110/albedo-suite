@@ -2,6 +2,8 @@
 //// session twice prices it once, and the cache it leaves behind still
 //// answers the single-session total.
 
+import albedo/http/http_wire
+import albedo/observation/events
 import albedo/storage/core_store
 import albedo/usage/session_cost
 import albedo_sdk/store
@@ -9,13 +11,15 @@ import albedo_sqlite
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/io
-import gleam/option.{Some}
+import gleam/json
+import gleam/option.{None, Some}
+import gleam/string
 
 const catalog =
   "{\"p\":{\"api\":\"https://p.example/v1\",\"npm\":\"@ai-sdk/openai-compatible\",\"models\":{\"m\":{\"id\":\"m\",\"cost\":{\"input\":1,\"output\":2}}}}}"
 
 const schema =
-  "CREATE TABLE provider_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,profile TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,outcome TEXT NOT NULL,input_tokens INTEGER,cached_input_tokens INTEGER,cache_creation_tokens INTEGER,cache_write_5m_tokens INTEGER,cache_write_1h_tokens INTEGER,output_tokens INTEGER);"
+  "CREATE TABLE provider_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,profile TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,outcome TEXT NOT NULL,input_tokens INTEGER,cached_input_tokens INTEGER,cache_creation_tokens INTEGER,cache_write_5m_tokens INTEGER,cache_write_1h_tokens INTEGER,output_tokens INTEGER,cost TEXT);"
 
 pub fn main() -> Nil {
   let home =
@@ -50,8 +54,24 @@ pub fn main() -> Nil {
   store.query(ledger, fn(_) { Nil })
   assert session_cost.total(ledger, "a") == Some(1.0)
   assert session_cost.totals(ledger, ["a", "a"])("a") == Some(1.0)
+  // A provider-reported cost replaces the estimate for its request, even for
+  // a model the catalog cannot price; the others are still estimated.
+  let assert Ok(_) =
+    store.writing(ledger, fn(db) {
+      albedo_sqlite.run(
+        "INSERT INTO provider_requests(session,profile,provider,model,outcome,input_tokens,output_tokens,cost) VALUES('c','p','chat_completions:https://p.example/v1','m','ok',1000000,0,'{\"charged_usd\":0.25}'),('c','q','chat_completions:https://q.example/v1','unlisted','ok',10,10,'{\"listed_usd\":0.5}'),('c','p','chat_completions:https://p.example/v1','m','ok',0,1000000,NULL)",
+        on: db,
+        with: [],
+      )
+    })
+  assert session_cost.total(ledger, "c") == Some(2.75)
   assert store.close(ledger) == Ok(Nil)
   let _ = del_dir_r(home)
+  // The costed usage is upstream's wire usage with the estimate in front.
+  let assert "{" <> fields = json.to_string(http_wire.usage(None, None))
+  assert json.to_string(events.costed_usage(None, None, Some(1.5)))
+    == "{\"session_cost_usd\":1.5," <> fields
+  assert string.length(fields) > 1
   io.println("Session cost: repeated sessions in a page are priced once passed")
 }
 

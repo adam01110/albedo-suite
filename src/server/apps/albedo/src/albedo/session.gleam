@@ -29,7 +29,6 @@ import albedo/observation/tool_progress as tool_progress_state
 import albedo/refusal.{type Refusal}
 import albedo/runtime
 import albedo/runtime/catalog as session_catalog
-import albedo/runtime/clip_cost
 import albedo/runtime/state as runtime_state
 import albedo/session/command_state
 import albedo/session/family
@@ -37,11 +36,11 @@ import albedo/session/inbox
 import albedo/session/session_activity
 import albedo/session/session_admission
 import albedo/session/session_configuration
+import albedo/session/session_context_read
 import albedo/session/session_control
 import albedo/session/session_extensions
 import albedo/session/session_kernel_boot
 import albedo/session/session_kernel_ops
-import albedo/session/session_last_call
 import albedo/session/session_namespace
 import albedo/session/session_naming
 import albedo/session/session_progress
@@ -519,7 +518,7 @@ pub type Message {
   /// The runtime answered this session's request for a kernel-free composition.
   PreparedOpened(Int, Result(runtime.Prepared, python.Error))
   /// The runtime answered a context read's request for a kernel-free
-  /// composition (albedo-suite); see `context_read`.
+  /// composition (albedo-suite); see `session_context_read`.
   ContextComposed(Result(runtime.Prepared, python.Error))
   /// A context read's rebuild of the last request finished (albedo-suite).
   ContextRebuilt(context_snapshot.Snapshot)
@@ -840,7 +839,6 @@ fn initialise_session(
       kernel: None,
       released: None,
       prepared: None,
-      composing_context: False,
       rest_token: 0,
       home: home,
       self: self,
@@ -880,7 +878,7 @@ fn initialise_session(
       checkpointing: None,
       closing: False,
       blocked_until: 0,
-      kernel_blocked: False,
+      suite: session_state.suite_default(),
       blocking: None,
       safety_halted: None,
       holding_failure: False,
@@ -2081,8 +2079,10 @@ fn handle(
         result,
         opened_hooks(),
       )
-    ContextComposed(result) -> actor.continue(context_composed(state, result))
-    ContextRebuilt(snapshot) -> actor.continue(context_rebuilt(state, snapshot))
+    ContextComposed(result) ->
+      actor.continue(session_context_read.composed(state, result))
+    ContextRebuilt(snapshot) ->
+      actor.continue(session_context_read.rebuilt(state, snapshot))
     AcquireKernel(id, reply) ->
       session_kernel_boot.acquire_kernel(
         state,
@@ -2122,7 +2122,10 @@ fn handle(
       ))
     UserTurnQueued ->
       actor.continue(session_turn.start_queued(
-        session_state.State(..state, kernel_blocked: False),
+        session_state.State(
+          ..state,
+          suite: session_state.Suite(..state.suite, awaiting_person: False),
+        ),
         turn_hooks(),
       ))
     EventHoldLapsed(until) ->
@@ -2540,7 +2543,14 @@ fn handle(
         compacted,
         reply,
       )
-    ReadContext(reply) -> session_shared.transition(reply, context_read(state))
+    ReadContext(reply) ->
+      session_shared.transition(
+        reply,
+        session_context_read.read(
+          state,
+          session_context_read.Hooks(ContextComposed, ContextRebuilt),
+        ),
+      )
     Finished(id, outcome) ->
       session_worker.handle_finished(state, id, outcome, turn_hooks())
     Down(process.ProcessDown(_, pid, _)) ->
@@ -3259,173 +3269,4 @@ pub fn live(id: String) -> Option(Session) {
       }
     Error(_) -> None
   }
-}
-
-/// The prepared request a client reads at rest. A released session holds none
-/// (its actor keeps no request sections), so the last turn call is rebuilt from
-/// the transcript, as the cache warmer does after a restart, and kept until the
-/// next release or history eviction so a polling client does not rebuild it.
-/// The rebuild projects the whole history and can outlast a reader's wait, so
-/// it runs beside the actor and readers see a pending snapshot until it lands
-/// (albedo-suite). A session without a composition, as after a daemon
-/// restart, asks for one first.
-fn context_read(state: State) -> #(State, context_snapshot.Snapshot) {
-  case
-    context_snapshot.identity(state.context),
-    turn.running(state.activity),
-    state.kernel
-  {
-    None, None, None ->
-      case state.composing_context, session_state.composition(state) {
-        True, _ -> #(state, rebuilding_context())
-        False, Some(composition) -> #(
-          rebuild_context(state, composition),
-          rebuilding_context(),
-        )
-        False, None -> {
-          let self = state.self
-          runtime.prepare_session_async(
-            state.host,
-            state.info.id,
-            state.info.cwd,
-            fn(result) { process.send(self, ContextComposed(result)) },
-          )
-          #(
-            session_state.State(..state, composing_context: True),
-            rebuilding_context(),
-          )
-        }
-      }
-    _, _, _ -> #(state, state.context)
-  }
-}
-
-fn rebuilding_context() -> context_snapshot.Snapshot {
-  context_snapshot.pending("rebuilding the last request; reading again shortly")
-}
-
-/// Rebuilds the last request, or previews the first, in a process of its own
-/// that answers with `ContextRebuilt`. The worker's copy of the state is its
-/// own: the history it loads and any credentials it refreshes go with it.
-fn rebuild_context(state: State, composition: runtime.Prepared) -> State {
-  let self = state.self
-  process.spawn_unlinked(fn() {
-    process.send(self, ContextRebuilt(rebuilt_context(state, composition)))
-  })
-  session_state.State(..state, composing_context: True)
-}
-
-fn rebuilt_context(
-  state: State,
-  composition: runtime.Prepared,
-) -> context_snapshot.Snapshot {
-  case session_last_call.restore_context(state) {
-    #(state, Some(#(request, observation, protocol, route))) -> {
-      let rebuilt =
-        context_snapshot.from_request(
-          Some(usage.now()),
-          state.info.provider,
-          conversation.protocol(protocol),
-          protocol,
-          route,
-          request,
-          observation,
-        )
-      case state.latest_usage {
-        Some(metadata) -> context_snapshot.with_usage(rebuilt, metadata)
-        None -> rebuilt
-      }
-    }
-    #(state, None) -> preview_context(state, composition)
-  }
-}
-
-/// What a session that has sent nothing would send first: its instructions
-/// and tools around an empty conversation (albedo-suite). Kept like a rebuilt
-/// request until the first turn records the real one. A session whose last
-/// turn used another model stays pending: an empty conversation would
-/// misstate it.
-fn preview_context(
-  state: State,
-  composition: runtime.Prepared,
-) -> context_snapshot.Snapshot {
-  let unsent = fn(reason) {
-    context_snapshot.pending("cannot preview the first request: " <> reason)
-  }
-  case requests.last_turn(runtime.ledger(state.host), state.info.id) {
-    Ok(None) ->
-      case session_provider.configured_client(state) {
-        Error(reason) -> unsent(reason)
-        Ok(#(state, upstream)) ->
-          case
-            loop.rebuild_observed(
-              state.host,
-              composition,
-              state.info.model,
-              upstream.resolved_effort,
-              state.pin,
-              upstream,
-              [],
-              None,
-              None,
-            )
-          {
-            Error(reason) -> unsent(reason)
-            Ok(#(request, _, observation)) ->
-              context_snapshot.from_request(
-                Some(usage.now()),
-                state.info.provider,
-                conversation.protocol(upstream.protocol),
-                upstream.protocol,
-                clip_cost.route(
-                  upstream.endpoint,
-                  request.model,
-                  upstream.images,
-                ),
-                request,
-                observation,
-              )
-          }
-      }
-    _ ->
-      context_snapshot.pending(
-        "no provider request to rebuild: the last turn used another model or provider",
-      )
-  }
-}
-
-/// Keeps a rebuilt snapshot unless a turn, a kernel or another snapshot came
-/// meanwhile, and has readers read again.
-fn context_rebuilt(state: State, snapshot: context_snapshot.Snapshot) -> State {
-  let state = session_state.State(..state, composing_context: False)
-  case
-    context_snapshot.identity(state.context),
-    turn.running(state.activity),
-    state.kernel
-  {
-    None, None, None -> session_state.State(..state, context: snapshot)
-    _, _, _ -> state
-  }
-  |> session_state.invalidate(
-    view.StaleContext,
-    "/sessions/" <> state.info.id <> "/context",
-  )
-}
-
-/// Keeps the composition a context read asked for, unless a kernel or turn
-/// brought one meanwhile, and has readers read again.
-fn context_composed(
-  state: State,
-  result: Result(runtime.Prepared, python.Error),
-) -> State {
-  let state = session_state.State(..state, composing_context: False)
-  case result, session_state.composition(state) {
-    Ok(prepared), None if prepared.cwd == state.info.cwd ->
-      session_state.State(..state, prepared: Some(prepared))
-    _, _ -> state
-  }
-  |> session_state.invalidate(
-    view.StaleContext,
-    "/sessions/" <> state.info.id <> "/context",
-  )
 }
