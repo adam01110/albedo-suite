@@ -22,8 +22,7 @@
       settings = {
         global.excludes = [
           # keep-sorted start
-          ".tack/default.nix"
-          ".tack/pins.lock.json"
+          ".tack/*"
           "src/**"
           # keep-sorted end
         ];
