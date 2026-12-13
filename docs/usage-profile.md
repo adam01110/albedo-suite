@@ -10,8 +10,10 @@ of today's models and the last seven days. **profile** is a year at a glance:
 - **Token activity**: up to 53 weeks as columns, Monday at the top, the
   current week last. `d` grades each day by the quartiles of the days with
   use, so one huge day does not wash the rest out; days without use are dim
-  squares. A day is Nerd Font's rounded square (`nf-md-square_rounded`,
-  U+F14FB), so the terminal font needs Nerd Font glyphs. `w` draws each week as a column of eighth blocks, and `c` the
+  squares. A day is the `usageDay` [icon](configuration.md#terminal-icons),
+  `■` by default; set it to U+F14FB for Nerd Font's rounded square
+  (`nf-md-square_rounded`), the earlier default. `w`
+  draws each week as a column of eighth blocks, and `c` the
   running total through each week, which ends at the lifetime total. The
   calendar keeps as many weeks as the terminal has room for.
 - Under the calendar, the cursor's day or week; then, when the terminal has

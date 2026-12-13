@@ -13,6 +13,21 @@ func formattedContextRows(content string, width int) []string {
 
 // contextMarkdown adapts discovery catalogs without changing the request snapshot.
 // Incomplete JSON at page boundaries stays literal rather than being repaired.
+// writeProseLine writes a Markdown line, ending a flush-left one with a hard
+// break so the original lines stay lines.
+func writeProseLine(out *strings.Builder, line, trimmed string) {
+	out.WriteString(line)
+	if trimmed != "" && line == strings.TrimLeft(line, " \t") {
+		out.WriteString("  ")
+	}
+	out.WriteByte('\n')
+	// Generated instructions put independent rules on long physical lines.
+	// Separate those rules without splitting soft-wrapped Markdown prose.
+	if len(line) > 160 && opensBlock(line) {
+		out.WriteByte('\n')
+	}
+}
+
 func contextMarkdown(content string) string {
 	if pretty, ok := contextJSON(content); ok {
 		return contextCode(pretty, "json")
@@ -47,16 +62,7 @@ func contextMarkdown(content string) string {
 			out.WriteString("\n" + contextCode(pretty, "json") + "\n")
 			continue
 		}
-		out.WriteString(line)
-		if trimmed != "" && line == strings.TrimLeft(line, " \t") {
-			out.WriteString("  ")
-		}
-		out.WriteByte('\n')
-		// Generated instructions put independent rules on long physical lines.
-		// Separate those rules without splitting soft-wrapped Markdown prose.
-		if len(line) > 160 && opensBlock(line) {
-			out.WriteByte('\n')
-		}
+		writeProseLine(&out, line, trimmed)
 	}
 	flush()
 	return strings.TrimSuffix(out.String(), "\n")

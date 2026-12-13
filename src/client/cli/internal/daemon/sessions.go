@@ -161,18 +161,8 @@ func glancesValue(glances []protocol.Glance) []PageGlance {
 	for _, glance := range glances {
 		values = append(values, *glanceValue(glance))
 	}
-	slices.SortFunc(values, func(first, second PageGlance) int {
-		return strings.Compare(glanceOrder(first.Title), glanceOrder(second.Title))
-	})
+	slices.SortFunc(values, compareGlances)
 	return values
-}
-
-// glanceOrder sorts glances by title, except that the mcp list follows skills.
-func glanceOrder(title string) string {
-	if title == "mcp" {
-		return "skills\x00mcp"
-	}
-	return title
 }
 
 func decodeSession(data []byte) (Session, error) {
@@ -396,28 +386,6 @@ func ListSessions(ctx context.Context, conn *Connection) ([]Session, error) {
 	return listSessions(ctx, conn, protocol.ListSessionsParams{Scope: new("roots")})
 }
 
-// TotalCost is the estimated USD of every stored session, archived and child
-// sessions included. Partial means sessions with unpriced requests are left out.
-type TotalCost struct {
-	USD     float64
-	Partial bool
-}
-
-// totalSink is the context key of the **TotalCost a listing fills from the
-// first page that reports one, so filtered listings carry it unchanged.
-type totalSink struct{}
-
-// ListSessionsUnderWithTotal is ListSessionsUnder with the daemon's
-// all-session cost estimate; nil when the daemon does not report it.
-func ListSessionsUnderWithTotal(ctx context.Context, conn *Connection, filter SessionFilter, keepPins bool) ([]Session, *TotalCost, error) {
-	var total *TotalCost
-	sessions, err := ListSessionsUnder(context.WithValue(ctx, totalSink{}, &total), conn, filter, keepPins)
-	if err != nil {
-		return nil, nil, err
-	}
-	return sessions, total, nil
-}
-
 func listSessions(ctx context.Context, conn *Connection, query protocol.ListSessionsParams) ([]Session, error) {
 	result := []Session{}
 	total, _ := ctx.Value(totalSink{}).(**TotalCost)
@@ -433,13 +401,8 @@ func listSessions(ctx context.Context, conn *Connection, query protocol.ListSess
 		if page.Items == nil {
 			return fieldError("items")
 		}
-		if page.TotalCost != nil {
-			if page.TotalCost.Usd < 0 {
-				return fieldError("total cost")
-			}
-			if total != nil && *total == nil {
-				*total = &TotalCost{USD: page.TotalCost.Usd, Partial: page.TotalCost.Partial}
-			}
+		if err := fillTotalCost(total, page); err != nil {
+			return err
 		}
 		for _, row := range page.Items {
 			if row.ID == "" || row.RootID == "" || row.Cursor != nil && (!validGeneration(row.Cursor.Generation) || row.Cursor.Sequence < 0) {

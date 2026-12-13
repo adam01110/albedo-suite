@@ -7,26 +7,41 @@ import (
 )
 
 // Capture literal arguments before parsing counts or normal-mode commands.
+// vimArgumentOperators are the operators a find or text object can follow;
+// "" is a bare motion.
+var vimArgumentOperators = map[string]bool{"": true, "d": true, "c": true, "y": true}
+
+// vimFindKeys are the motions that take a character, and the key that
+// repeats each in the other direction.
+var vimFindKeys = map[string]string{"f": "F", "F": "f", "t": "T", "T": "t"}
+
 func (m *ChatModel) vimAwaitArgument(input vimInput) (tea.Cmd, bool) {
 	key := input.key
-	if input.operator != "" && input.operator != "d" && input.operator != "c" && input.operator != "y" {
+	if !vimArgumentOperators[input.operator] {
 		return nil, false
 	}
 	if key == ";" || key == "," {
-		if m.vim.lastFind != "" {
-			input.key = m.vim.lastFind
-			if key == "," {
-				input.key = map[string]string{"f": "F", "F": "f", "t": "T", "T": "t"}[input.key]
-			}
-			return m.vimFind(input, m.vim.lastChar, true), true
-		}
-		return nil, true
+		return m.vimRepeatFind(input), true
 	}
-	if key == "f" || key == "F" || key == "t" || key == "T" || (input.operator == "" && key == "r") || (input.operator != "" && (key == "i" || key == "a")) {
+	_, find := vimFindKeys[key]
+	if find || (input.operator == "" && key == "r") || (input.operator != "" && (key == "i" || key == "a")) {
 		m.vim.argument = &input
 		return nil, true
 	}
 	return nil, false
+}
+
+// vimRepeatFind repeats the last find, reversed for ",".
+func (m *ChatModel) vimRepeatFind(input vimInput) tea.Cmd {
+	if m.vim.lastFind == "" {
+		return nil
+	}
+	reverse := input.key == ","
+	input.key = m.vim.lastFind
+	if reverse {
+		input.key = vimFindKeys[input.key]
+	}
+	return m.vimFind(input, m.vim.lastChar, true)
 }
 
 func (m *ChatModel) vimArgument(input vimInput, key string) tea.Cmd {
@@ -72,14 +87,9 @@ func (m *ChatModel) vimFind(input vimInput, char rune, repeat bool) tea.Cmd {
 	if repeat && (input.key == "t" || input.key == "T") {
 		target += direction
 	}
-	for range input.count {
-		target += direction
-		for target >= start && target < end && text[target] != char {
-			target += direction
-		}
-		if target < start || target >= end {
-			return nil
-		}
+	target, found := vimFindTarget(text[:end], start, target, direction, input.count, char)
+	if !found {
+		return nil
 	}
 	if !repeat {
 		m.vim.lastFind, m.vim.lastChar = input.key, char
@@ -145,49 +155,66 @@ func vimWordObject(text []rune, pos int, object rune, around bool, count int) (v
 	if pos == end {
 		return vimRange{}, false
 	}
-	class := func(r rune) int {
+	class := vimObjectClass(object)
+	a, c := pos, class(text[pos])
+	for a > start && class(text[a-1]) == c {
+		a--
+	}
+	b := vimRunEnd(text, pos, end, class)
+	for range count - 1 {
+		b = vimSkipSpace(text, b, end)
+		if b == end {
+			break
+		}
+		b = vimRunEnd(text, b, end, class)
+	}
+	if around {
+		a, b = vimAroundWord(text, a, b, start, end, c == 0, class)
+	}
+	return vimRange{a, b, false, string(text[a:b])}, true
+}
+
+// vimObjectClass classes runes for a word object: W joins every non-space.
+func vimObjectClass(object rune) func(rune) int {
+	return func(r rune) int {
 		if object == 'W' && !unicode.IsSpace(r) {
 			return 1
 		}
 		return vimClass(r)
 	}
-	a, c := pos, class(text[pos])
-	for a > start && class(text[a-1]) == c {
-		a--
+}
+
+// vimRunEnd is where the run of one class starting at i ends.
+func vimRunEnd(text []rune, i, end int, class func(rune) int) int {
+	c := class(text[i])
+	for i < end && class(text[i]) == c {
+		i++
 	}
-	b := pos + 1
-	for b < end && class(text[b]) == c {
-		b++
+	return i
+}
+
+// vimAroundWord widens an inner word [a, b) to its "around" object: from
+// space, the following word; otherwise the trailing space, else the leading.
+func vimAroundWord(text []rune, a, b, start, end int, fromSpace bool, class func(rune) int) (int, int) {
+	if fromSpace && b < end {
+		return a, vimRunEnd(text, b, end, class)
 	}
-	for range count - 1 {
-		for b < end && unicode.IsSpace(text[b]) {
-			b++
-		}
-		if b == end {
-			break
-		}
-		c = class(text[b])
-		for b < end && class(text[b]) == c {
-			b++
-		}
-	}
-	if around && class(text[pos]) == 0 && b < end {
-		c = class(text[b])
-		for b < end && class(text[b]) == c {
-			b++
-		}
-	} else if around {
-		old := b
-		for b < end && unicode.IsSpace(text[b]) {
-			b++
-		}
-		if b == old {
-			for a > start && unicode.IsSpace(text[a-1]) {
-				a--
-			}
+	old := b
+	b = vimSkipSpace(text, b, end)
+	if b == old {
+		for a > start && unicode.IsSpace(text[a-1]) {
+			a--
 		}
 	}
-	return vimRange{a, b, false, string(text[a:b])}, true
+	return a, b
+}
+
+// vimSkipSpace is the first non-space at or after i, or end.
+func vimSkipSpace(text []rune, i, end int) int {
+	for i < end && unicode.IsSpace(text[i]) {
+		i++
+	}
+	return i
 }
 
 // vimQuotePair finds the unescaped quotes on the cursor's line that enclose
@@ -232,4 +259,19 @@ func vimBracketPair(text []rune, pos int, pair [2]rune, count int) (int, int) {
 		}
 	}
 	return -1, -1
+}
+
+// vimFindTarget steps from pos in direction to the count-th char within
+// text[start:], or reports that the line has too few.
+func vimFindTarget(text []rune, start, pos, direction, count int, char rune) (int, bool) {
+	for range count {
+		pos += direction
+		for pos >= start && pos < len(text) && text[pos] != char {
+			pos += direction
+		}
+		if pos < start || pos >= len(text) {
+			return pos, false
+		}
+	}
+	return pos, true
 }

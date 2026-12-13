@@ -53,6 +53,7 @@ func frame(t *testing.T, m ChatModel) []string {
 // A long prompt wraps without losing text or adding a blank row, submit and
 // the six-row cap reset the frame, and alt+enter adds a line.
 func TestComposerScopePromptFrame(t *testing.T) {
+	normalComposer(t)
 	const width, height = 60, 25
 	altEnter := tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt}
 	m := composer(t, width, height)
@@ -116,6 +117,7 @@ func TestComposerScopePromptFrame(t *testing.T) {
 // The order of a reset and status replies is controlled here: real HTTP cannot
 // deterministically deliver a superseded status after a snapshot arrives.
 func TestComposerScopeStaleStatus(t *testing.T) {
+	normalComposer(t)
 	const draft = "keep this draft"
 	m := composer(t, 80, 22)
 	defer m.Close()

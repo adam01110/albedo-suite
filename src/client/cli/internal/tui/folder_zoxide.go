@@ -99,3 +99,32 @@ func recordZoxide(workspace string) {
 	defer cancel()
 	_ = exec.CommandContext(ctx, "zoxide", "add", "--", workspace).Run() //nolint:gosec // G204: runs zoxide directly, the path only as an argument after --
 }
+
+// updateZoxide handles the picker's zoxide messages: a debounced query that
+// is still current runs, and its answer rebuilds the rows it was asked for.
+func (m *FolderPicker) updateZoxide(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case zoxideTickMsg:
+		if msg.Gen != m.sessionsGeneration {
+			return nil, true
+		}
+		if msg.Query != m.input.Value() {
+			delete(m.asked, "zoxide:"+msg.Query)
+			return nil, true
+		}
+		ctx, gen, query := m.readCtx, m.sessionsGeneration, msg.Query
+		return func() tea.Msg {
+			return zoxideFoldersMsg{Gen: gen, Query: query, Paths: queryZoxide(ctx, query)}
+		}, true
+	case zoxideFoldersMsg:
+		if msg.Gen != m.sessionsGeneration {
+			return nil, true
+		}
+		m.zoxide[msg.Query] = msg.Paths
+		if msg.Query == m.input.Value() {
+			m.rebuild()
+		}
+		return m.follow(), true
+	}
+	return nil, false
+}

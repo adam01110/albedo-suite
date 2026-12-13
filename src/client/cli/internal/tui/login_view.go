@@ -515,18 +515,6 @@ func (m *LoginModel) signInHint() string {
 	return "browser sign-in finishes on its own; paste the callback URL or code if it stalls"
 }
 
-// zedSignInFooter is an inline Zed sign-in's keys: the browser finishes it,
-// and the identity the daemon verified is shown beside the confirmation keys.
-func (m *LoginModel) zedSignInFooter(render chrome.FooterRenderer, width int) string {
-	if m.Error != "" {
-		return render(width, m.hints(), chrome.DefaultStyles.Error.Render(m.Error), true)
-	}
-	if m.LoginState == "confirming" {
-		return render(width, m.hints(), chrome.DefaultStyles.Warning.Render(m.Status), m.Status != "")
-	}
-	return render(width, m.hints(), chrome.DefaultStyles.Faint.Render(m.signInHint()), true)
-}
-
 // footer is the keys, with an error or the catalog's note beside them.
 func (m *LoginModel) footer(render chrome.FooterRenderer, width int) string {
 	if m.signingInline() && m.Provider == "zed" && !m.signInOver() {

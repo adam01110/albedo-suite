@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"testing/quick"
@@ -152,79 +151,6 @@ func TestPropUsageSummaryDecoding(t *testing.T) {
 		return true
 	}
 	if err := quick.Check(f, propDaemonConfig(11, 500)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestPropGlanceOrdering keeps every pushed glance and its rows, sorts them by
-// title, and keeps the mcp list next to skills.
-func TestPropGlanceOrdering(t *testing.T) {
-	titles := []string{"skills", "mcp", "agents", "memory", "tools"}
-	f := func(seed uint64) bool {
-		n := int(seed % 6)
-		var wire []protocol.Glance
-		for i := range n {
-			title := titles[(seed>>uint(i*3))%uint64(len(titles))]
-			wire = append(wire, protocol.Glance{
-				Title: title, URL: fmt.Sprint("/pages/", title, i),
-				Rows: []protocol.PageRow{{ID: fmt.Sprint("row", i), Text: fmt.Sprint("row ", i)}},
-			})
-		}
-		got := glancesValue(wire)
-		if len(got) != len(wire) {
-			return false
-		}
-		want := make([]string, len(wire))
-		for i, glance := range wire {
-			want[i] = glance.Title
-		}
-		count := func(values []string) map[string]int {
-			out := map[string]int{}
-			for _, value := range values {
-				out[value]++
-			}
-			return out
-		}
-		gotTitles := make([]string, len(got))
-		for i := range got {
-			gotTitles[i] = got[i].Title
-			if len(got[i].Rows) != 1 || got[i].Rows[0].Text != fmt.Sprint("row ", strings.TrimPrefix(got[i].Rows[0].ID, "row")) {
-				t.Logf("glance %+v lost its row", got[i])
-				return false
-			}
-		}
-		if !reflect.DeepEqual(count(gotTitles), count(want)) {
-			t.Logf("titles %v became %v", want, gotTitles)
-			return false
-		}
-		for i := 0; i+1 < len(got); i++ {
-			if strings.Compare(glanceOrder(got[i].Title), glanceOrder(got[i+1].Title)) > 0 {
-				t.Logf("titles %v out of order", gotTitles)
-				return false
-			}
-		}
-		if slices.Contains(gotTitles, "skills") && slices.Contains(gotTitles, "mcp") {
-			lastSkills := -1
-			for i, title := range gotTitles {
-				if title == "skills" {
-					lastSkills = i
-				}
-			}
-			firstMcp := -1
-			for i, title := range gotTitles {
-				if title == "mcp" {
-					firstMcp = i
-					break
-				}
-			}
-			if firstMcp != lastSkills+1 {
-				t.Logf("titles %v: mcp at %d, last skills at %d", gotTitles, firstMcp, lastSkills)
-				return false
-			}
-		}
-		return true
-	}
-	if err := quick.Check(f, propDaemonConfig(12, 500)); err != nil {
 		t.Fatal(err)
 	}
 }

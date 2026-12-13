@@ -97,19 +97,6 @@ func (m *ChatModel) jobRows() []PageRow {
 	return rows
 }
 
-// sidebarGlance separates the total activity count from its visible rows.
-type sidebarGlance struct {
-	PageGlance
-
-	total int
-}
-
-func (g sidebarGlance) count() int { return max(g.total, len(g.Rows)) }
-
-// agentsGlance is the extension glance of the session's open children
-// (albedo-suite), which the sidebar lists under background jobs.
-const agentsGlance = "agents"
-
 // activeGlances lists nonempty extensions, background jobs, agents, then
 // activity.
 func (m *ChatModel) activeGlances() []sidebarGlance {
@@ -196,14 +183,14 @@ func (m *ChatModel) glanceRows(g sidebarGlance, limit int) []string {
 	}
 	rows := []string{chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%s · %d", g.Title, g.count()))}
 	for _, item := range g.Rows[:shown] {
-		mark, style := "○", chrome.DefaultStyles.Faint
+		mark, style := chrome.Icon.StatusOff, chrome.DefaultStyles.Faint
 		switch item.Tone {
 		case ToneActive:
-			mark, style = "●", chrome.DefaultStyles.Success
+			mark, style = chrome.Icon.StatusReady, chrome.DefaultStyles.Success
 		case ToneWarning:
 			mark, style = "!", chrome.DefaultStyles.Warning
 		case ToneMuted:
-			mark = "✓"
+			mark = chrome.Icon.StatusDone
 		case TonePlain:
 		}
 		label := oneLine(item.Text)
@@ -233,16 +220,6 @@ func (m *ChatModel) footerLine(render chrome.FooterRenderer) string {
 
 func (m *ChatModel) Keys(width int, render chrome.FooterRenderer) string {
 	return render(width, m.keyHints(), "", false)
-}
-
-// modeHints lead the composer's keys with the vim mode and the key that
-// leaves it (albedo-suite): NORMAL in the theme's cyan, INSERT in its green.
-func (m *ChatModel) modeHints() []chrome.Hint {
-	toggle, style := chrome.Hint{Key: "i", Does: "type", Lead: true}, chrome.DefaultStyles.You
-	if !m.vim.normal {
-		toggle, style = chrome.Hint{Key: "esc", Does: "normal", Lead: true}, chrome.DefaultStyles.Success
-	}
-	return []chrome.Hint{{Does: style.Bold(true).Render(m.vimMode()), Lead: true}, toggle}
 }
 
 func (m *ChatModel) keyHints() []chrome.Hint {
@@ -394,14 +371,4 @@ func shortCount(n int) string {
 	default:
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000_000), ".0") + "m"
 	}
-}
-
-func (m *ChatModel) costStat() string {
-	if m.Usage == nil {
-		return "cost n/a"
-	}
-	if cost, ok := estimatedCost(m.Usage.SessionCostUSD, false); ok {
-		return cost
-	}
-	return "cost n/a"
 }

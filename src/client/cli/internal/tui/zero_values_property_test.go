@@ -571,27 +571,3 @@ func TestPropZeroChatFooterShare(t *testing.T) {
 		}
 	}
 }
-
-// TestPropZeroEstimatedCost never says a cost it cannot state: a nil,
-// negative, NaN or infinite estimate is unknown, and a known one reads as
-// money.
-func TestPropZeroEstimatedCost(t *testing.T) {
-	if _, ok := estimatedCost(nil, false); ok {
-		t.Fatal("a nil cost is known")
-	}
-	for _, f := range []float64{0, math.Copysign(0, -1), 1, -1, 0.004, 0.01, 1000, 12345.6, 1e9, math.MaxFloat64, math.NaN(), math.Inf(1), math.Inf(-1)} {
-		for _, compact := range []bool{false, true} {
-			cost := f
-			got, ok := estimatedCost(&cost, compact)
-			if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
-				if ok {
-					t.Fatalf("estimatedCost(%v) = %q, want unknown", f, got)
-				}
-				continue
-			}
-			if !ok || !strings.HasPrefix(got, "$") || zeroBadNumber(strings.TrimPrefix(got, "$")) != "" {
-				t.Fatalf("estimatedCost(%v, %v) = %q, %v", f, compact, got, ok)
-			}
-		}
-	}
-}

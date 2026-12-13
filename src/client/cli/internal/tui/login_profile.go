@@ -38,20 +38,6 @@ func signInDraft(provider string) config.Settings {
 	return config.Settings{Extension: provider, Protocol: providerProtocol(provider)}
 }
 
-// browserOnly reports the extensions whose only credential is a stored sign-in
-// account: their profiles never offer, keep, or describe an api key.
-func browserOnly(extension string) bool { return extension == "zed" }
-
-// signedInDraft is the profile a sign-in saves. A browser-only provider holds
-// its credential in the daemon's store, so a key the profile still carries is
-// dropped here instead of being saved again.
-func signedInDraft(settings config.Settings, extension string) config.Settings {
-	if browserOnly(extension) {
-		settings.APIKey, settings.HasKey = "", false
-	}
-	return settings
-}
-
 // profilesOf lists, by name, the profiles an extension runs.
 func (m *LoginModel) profilesOf(extension string) []string {
 	var names []string
@@ -170,7 +156,7 @@ func (m *LoginModel) chooseCredential() tea.Cmd {
 			Detail: accountDetail(account), lead: accountLead(account), tag: accountTag(account), facts: m.accountFacts(account),
 		}
 		if m.CredentialTicks[item.ID] {
-			item.lead = chrome.DefaultStyles.Success.Render("✓")
+			item.lead = chrome.DefaultStyles.Success.Render(chrome.Icon.StatusDone)
 		}
 		switch len(ids) {
 		case 0:
@@ -322,33 +308,6 @@ func (m *LoginModel) askSignInModel() tea.Cmd {
 		endpoint = "albedo:zed:account:" + *m.Draft.AccountID
 	}
 	return m.fetchCatalogCmd(m.Draft.Extension, endpoint, m.Generation)
-}
-
-type providerAvailabilityMsg struct {
-	Result signInsLoadedMsg
-	Name   string
-}
-
-func (m *LoginModel) toggleProvider() tea.Cmd {
-	name, ok := m.highlightedProfile()
-	if !ok {
-		return nil
-	}
-	enabled := !m.Profiles.Providers[name].IsEnabled()
-	etag := m.Profiles.ETag
-	m.Error = ""
-	m.Step = StepSaving
-	// The toggle supersedes any list read still in flight, whose answer would
-	// put back the flag and validator from before it.
-	m.Generation = nextPageGeneration()
-	reload := m.reloadCmd(func(ctx context.Context) error {
-		return daemon.SetProviderEnabled(ctx, m.Conn, name, enabled, etag)
-	})
-	return func() tea.Msg {
-		// reloadCmd always answers with signInsLoadedMsg.
-		result, _ := reload().(signInsLoadedMsg)
-		return providerAvailabilityMsg{Result: result, Name: name}
-	}
 }
 
 // highlightedProfile is the saved profile under the list's cursor.

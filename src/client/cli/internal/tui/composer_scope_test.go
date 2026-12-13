@@ -34,6 +34,7 @@ func TestComposerScopeApplicationShortcuts(t *testing.T) {
 }
 
 func TestComposerScopeSlashEditsInput(t *testing.T) {
+	normalComposer(t)
 	m := newTestChatModel(t, &daemon.Session{ID: "s"})
 	m.TextArea.SetValue("draft")
 	m.vimPosition(0)
@@ -53,7 +54,7 @@ func TestComposerScopeUnlabelledInputBoundary(t *testing.T) {
 	m.SetSize(80, 24)
 	m.TextArea.SetValue("draft")
 	m.syncLayout()
-	if rule := ansi.Strip(m.composeRule(m.chatWidth())); strings.Contains(rule, "compose") {
-		t.Fatalf("input boundary keeps a compose label: %q", rule)
+	if view := ansi.Strip(m.View()); strings.Contains(view, "compose") {
+		t.Fatalf("input boundary keeps a compose label:\n%s", view)
 	}
 }

@@ -255,27 +255,10 @@ func (m *FolderPicker) Init() tea.Cmd {
 }
 
 func (m *FolderPicker) Update(msg tea.Msg) (FolderPicker, tea.Cmd) {
+	if cmd, handled := m.updateZoxide(msg); handled {
+		return *m, cmd
+	}
 	switch msg := msg.(type) {
-	case zoxideTickMsg:
-		if msg.Gen != m.sessionsGeneration {
-			return *m, nil
-		}
-		if msg.Query != m.input.Value() {
-			delete(m.asked, "zoxide:"+msg.Query)
-			return *m, nil
-		}
-		ctx, gen, query := m.readCtx, m.sessionsGeneration, msg.Query
-		return *m, func() tea.Msg {
-			return zoxideFoldersMsg{Gen: gen, Query: query, Paths: queryZoxide(ctx, query)}
-		}
-	case zoxideFoldersMsg:
-		if msg.Gen != m.sessionsGeneration {
-			return *m, nil
-		}
-		m.zoxide[msg.Query] = msg.Paths
-		if msg.Query == m.input.Value() {
-			m.rebuild()
-		}
 	case tea.MouseClickMsg:
 		return m.handleMouseClick(msg)
 	case tea.MouseWheelMsg:

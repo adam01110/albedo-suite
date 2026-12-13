@@ -208,36 +208,6 @@ func TestPropCumulativeEndsAtTheLifetime(t *testing.T) {
 	}
 }
 
-// TestPropLevelsRankTheDays: a busier day never grades below a quieter one,
-// an idle day is level zero, and a day with use is graded one to four.
-func TestPropLevelsRankTheDays(t *testing.T) {
-	rng := propsSeed(5)
-	for range 200 {
-		values := make([]int64, 1+rng.Intn(60))
-		for j := range values {
-			if rng.Intn(4) != 0 {
-				values[j] = rng.Int63n(10)
-			}
-		}
-		level := usageLevels(values)
-		for _, v := range values {
-			if v <= 0 && level(v) != 0 {
-				t.Fatalf("%d is level %d", v, level(v))
-			}
-			if v > 0 && (level(v) < 1 || level(v) > 4) {
-				t.Fatalf("%d is level %d", v, level(v))
-			}
-		}
-		for _, a := range values {
-			for _, b := range values {
-				if a < b && level(a) > level(b) {
-					t.Fatalf("%d grades %d above %d's %d", a, level(a), b, level(b))
-				}
-			}
-		}
-	}
-}
-
 // TestPropHBarFillsItsCells: a bar is w cells, shows a mark for every nonzero
 // value, and nothing for zero.
 func TestPropHBarFillsItsCells(t *testing.T) {
@@ -357,102 +327,6 @@ func TestPropQuotaShowsTheShareLeft(t *testing.T) {
 		}
 	}
 	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: propsSeed(10)}); err != nil {
-		t.Error(err)
-	}
-}
-
-// wantQuotaSpan is a span as the pane names it, written independently: two
-// units at most, and never a zero count of its largest one.
-func wantQuotaSpan(d time.Duration) string {
-	ms := max(d, 0).Minutes()
-	switch {
-	case ms < 1:
-		return "<1m"
-	case ms < 60:
-		return fmt.Sprintf("%dm", int64(ms))
-	}
-	minutes := int64(ms)
-	if minutes < 24*60 {
-		span := fmt.Sprintf("%dh", minutes/60)
-		if rest := minutes % 60; rest > 0 {
-			span += fmt.Sprintf("%dm", rest)
-		}
-		return span
-	}
-	hours := minutes / 60
-	span := fmt.Sprintf("%dd", hours/24)
-	if rest := hours % 24; rest > 0 {
-		span += fmt.Sprintf("%dh", rest)
-	}
-	return span
-}
-
-// TestPropQuotaSpanNamesTwoUnits: a span is its two largest units, and a zero
-// span is under a minute rather than a zero count.
-func TestPropQuotaSpanNamesTwoUnits(t *testing.T) {
-	check := func(minutes int64) bool {
-		d := time.Duration(minutes) * time.Minute
-		if got, want := quotaSpan(d), wantQuotaSpan(d); got != want {
-			t.Errorf("span %v is %q, want %q", d, got, want)
-			return false
-		}
-		return true
-	}
-	for _, minutes := range []int64{0, 1, 59, 60, 61, 119, 1439, 1440, 1441, 2880, 43200} {
-		if !check(minutes) {
-			return
-		}
-	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 500, Rand: propsSeed(11)}); err != nil {
-		t.Error(err)
-	}
-}
-
-// TestPropEstimatedCostNamesItsCents: an estimate is dollars and cents, a
-// tenth of a cent is a lower bound, and a four-digit total keeps its cents
-// only where the compact column is not asked for.
-func TestPropEstimatedCostNamesItsCents(t *testing.T) {
-	check := func(micros int64) bool {
-		cost := float64(micros) / 1_000_000
-		full, known := estimatedCost(&cost, false)
-		compact, compactKnown := estimatedCost(&cost, true)
-		if cost < 0 {
-			if known || compactKnown {
-				t.Errorf("negative cost %v prints %q", cost, full)
-				return false
-			}
-			return true
-		}
-		if !known || !compactKnown {
-			t.Errorf("cost %v is unknown", cost)
-			return false
-		}
-		if cost > 0 && cost < 0.01 {
-			if full != "$<0.01" {
-				t.Errorf("cost %v is %q, want $<0.01", cost, full)
-				return false
-			}
-		} else if want := fmt.Sprintf("$%.2f", cost); full != want {
-			t.Errorf("cost %v is %q, want %q", cost, full, want)
-			return false
-		}
-		if cost >= 1000 {
-			if want := fmt.Sprintf("$%.0f", cost); compact != want {
-				t.Errorf("compact cost %v is %q, want %q", cost, compact, want)
-				return false
-			}
-		} else if compact != full {
-			t.Errorf("compact cost %v is %q, not %q", cost, compact, full)
-			return false
-		}
-		return true
-	}
-	for _, micros := range []int64{0, 1, 4_999, 5_000, 9_999, 10_000, 999_999_999, 1_000_000_000, 1_234_567_890} {
-		if !check(micros) {
-			return
-		}
-	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 2000, Rand: propsSeed(12)}); err != nil {
 		t.Error(err)
 	}
 }

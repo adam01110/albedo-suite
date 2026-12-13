@@ -1,15 +1,19 @@
 # Session token cost
 
-The CLI footer shows estimated session-wide USD to the right of cached tokens,
-for every provider. The session list shows the same estimate for each session,
+The CLI footer shows the session-wide cost in USD to the right of cached
+tokens, for every provider: the provider-billed cost of each request where
+upstream recorded one, otherwise its catalog-rate estimate. The session list
+shows the same figure for each session,
 left of its last-activity age; `—` marks a session it cannot price, and lists
 narrower than 40 columns omit the column. The right end of the session screen's
 title shows `total $12.34`, the estimate over every stored session, including
 archived and child sessions; `≥` marks a lower bound that leaves out sessions it
-cannot price. `$1.23` is a catalog-rate estimate,
-not an invoice or account balance; subscription, promotional, negotiated and
-provider-specific billing may differ. Positive amounts below one cent display
-as `$<0.01`.
+cannot price. An estimated request is priced at catalog rates,
+not from an invoice or account balance; subscription, promotional, negotiated and
+provider-specific billing may differ. Amounts use upstream's charge format:
+two decimals from a dollar, three from a cent, four from a ten-thousandth, and
+`<$0.0001` below that; the list column drops cents that do not fit its eight
+cells.
 
 A request whose provider reported its cost counts that figure instead of an
 estimate: upstream records it in the ledger's `cost` column and shows it as

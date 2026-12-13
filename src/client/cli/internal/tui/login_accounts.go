@@ -175,10 +175,8 @@ func (m *LoginModel) profileFacts(settings config.Settings, extension string) []
 		facts = append(facts, loginFact{"rotates", strings.Join(labels, ", ")})
 	case settings.AccountID != nil:
 		facts = append(facts, loginFact{"account", m.accountLabel(*settings.AccountID)})
-	case hasKey(settings) && browserOnly(extension):
-		facts = append(facts, loginFact{"key", "stored but unused; enter signs in"})
 	case hasKey(settings):
-		facts = append(facts, loginFact{"key", "saved"})
+		facts = append(facts, loginFact{"key", keyFact(extension)})
 	case signIn:
 		accounts := m.accountsFor(extension)
 		label := "none saved"
@@ -704,12 +702,12 @@ func accountLimit(a daemon.Account) string {
 
 func accountLead(a daemon.Account) string {
 	if a.NeedsSignIn {
-		return chrome.DefaultStyles.Error.Render("✕")
+		return chrome.DefaultStyles.Error.Render(chrome.Icon.StatusFailed)
 	}
 	if accountLimit(a) != "" {
 		return chrome.DefaultStyles.Warning.Render("!")
 	}
-	return chrome.DefaultStyles.Success.Render("●")
+	return chrome.DefaultStyles.Success.Render(chrome.Icon.StatusReady)
 }
 
 func accountTag(a daemon.Account) string {

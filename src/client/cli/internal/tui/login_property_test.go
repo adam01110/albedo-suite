@@ -11,14 +11,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/quick"
-	"time"
 
 	"albedo/cli/internal/tui/chrome"
 
@@ -400,108 +397,4 @@ func TestPropLoginProviderToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("coverage: %v", coverage)
-}
-
-// expectedCost is the list column's text for a session cost, written from the
-// documented format rather than from the production formatter.
-func expectedCost(cost *float64) string {
-	if cost == nil || *cost < 0 || math.IsNaN(*cost) || math.IsInf(*cost, 0) {
-		return "—"
-	}
-	if *cost > 0 && *cost < 0.01 {
-		return "$<0.01"
-	}
-	if *cost >= 1000 {
-		return fmt.Sprintf("$%.0f", *cost)
-	}
-	return fmt.Sprintf("$%.2f", *cost)
-}
-
-func TestPropSessionViewerCostColumn(t *testing.T) {
-	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.Local)
-	recent := now.Add(-5 * time.Minute).Unix()
-
-	f := func(rawWidth uint16, costs []int32) bool {
-		width := 1 + int(rawWidth%200)
-		costSets := []float64{0, 0.001, 1.234, 999.99, 12345, 999999}
-		sessions := make([]daemon.Session, 0, 6)
-		for i := range 6 {
-			value := costSets[i]
-			if i < len(costs) && costs[i]%4 == 0 {
-				// Keep the formatted cost inside the column's eight cells.
-				value = float64(int64(costs[i])%100000) / 100
-			}
-			session := daemon.Session{
-				ID: fmt.Sprintf("s%d", i), Title: fmt.Sprintf("session %d", i),
-				Model: "gpt-5", Workspace: "/work/current", LastAssistantAt: &recent,
-			}
-			if i < len(costs) && costs[i]%3 == 0 {
-				session.SessionCostUSD = nil
-			} else {
-				cost := value
-				session.SessionCostUSD = &cost
-			}
-			sessions = append(sessions, session)
-		}
-		m := viewerAt(now)
-		m.SetSize(width, 24)
-		m.SetSessions(sessions, nil)
-		m.Init()
-		lines := m.column(width, 20, now)
-		if len(lines) == 0 {
-			return true
-		}
-		right := -1
-		for i, session := range sessions {
-			if width < 40 {
-				// Narrower rows carry no cost column; the age column is all
-				// that stays on the right.
-				break
-			}
-			want := expectedCost(session.SessionCostUSD)
-			row := ""
-			for _, line := range lines {
-				plain := ansi.Strip(line)
-				if strings.Contains(plain, "session "+strconv.Itoa(i)) {
-					row = plain
-					break
-				}
-			}
-			if row == "" {
-				// The column may be narrow enough for the title to be cut.
-				continue
-			}
-			at := strings.Index(row, want)
-			if at < 0 {
-				t.Fatalf("width %d row %q lacks cost %q", width, row, want)
-			}
-			end := ansi.StringWidth(row[:at]) + ansi.StringWidth(want)
-			if right < 0 {
-				right = end
-			} else if end != right {
-				t.Fatalf("width %d cost column ends at %d and %d:\n%s", width, right, end, strings.Join(lines, "\n"))
-			}
-			if end > width {
-				t.Fatalf("width %d cost overflows: %q", width, row)
-			}
-			// The age column keeps its four cells at the row's right end, with
-			// the two-space gap between them: the cost column ends before it.
-			if end > width-6 {
-				t.Fatalf("width %d cost ends at %d, over the age column: %q", width, end, row)
-			}
-			if at := strings.Index(row, "5m"); at < 0 || at < end {
-				t.Fatalf("width %d row %q lost its age after the cost", width, row)
-			}
-		}
-		for _, line := range lines {
-			if w := ansi.StringWidth(line); w != width {
-				t.Fatalf("width %d drew a %d-cell row: %q", width, w, ansi.Strip(line))
-			}
-		}
-		return true
-	}
-
-	if err := quick.Check(f, &quick.Config{MaxCount: 400}); err != nil {
-		t.Fatal(err)
-	}
 }

@@ -188,56 +188,6 @@ func TestPropContextMarkdownKeepsText(t *testing.T) {
 	}
 }
 
-func TestPropQuotaSpan(t *testing.T) {
-	r := propsSeed(4)
-	unit := map[string]time.Duration{"d": 24 * time.Hour, "h": time.Hour, "m": time.Minute}
-	parse := func(s string) (time.Duration, time.Duration, bool) {
-		var total, smallest time.Duration
-		parts := 0
-		for s != "" {
-			i := strings.IndexFunc(s, func(r rune) bool { return !unicode.IsDigit(r) })
-			if i <= 0 {
-				return 0, 0, false
-			}
-			n, _ := strconv.Atoi(s[:i])
-			u, ok := unit[s[i:i+1]]
-			if !ok {
-				return 0, 0, false
-			}
-			total += time.Duration(n) * u
-			smallest = u
-			s = s[i+1:]
-			parts++
-		}
-		return total, smallest, parts >= 1 && parts <= 2
-	}
-	prev := time.Duration(-1)
-	prevValue := time.Duration(-1)
-	for i := range 50000 {
-		d := time.Duration(r.Int63n(int64(40 * 24 * time.Hour)))
-		if i%2 == 0 {
-			d = prev + time.Duration(r.Int63n(int64(3*time.Hour)))
-		}
-		got := quotaSpan(d)
-		if d < time.Minute {
-			if got != "<1m" {
-				t.Fatalf("quotaSpan(%v) = %q", d, got)
-			}
-			continue
-		}
-		v, small, ok := parse(got)
-		// Days and hours show two units; the shown value truncates d to the
-		// smaller unit it names, or to the larger unit when the rest is zero.
-		if !ok || v > d || d-v >= max(small, unit["h"]) && d >= 24*time.Hour || d < 24*time.Hour && d-v >= small {
-			t.Fatalf("quotaSpan(%v) = %q (value %v)", d, got, v)
-		}
-		if i%2 == 0 && d >= prev && v < prevValue {
-			t.Fatalf("quotaSpan not monotone: %v -> %v", prev, d)
-		}
-		prev, prevValue = d, v
-	}
-}
-
 func TestPropQuotaBarAndSpark(t *testing.T) {
 	r := propsSeed(5)
 	for range 5000 {

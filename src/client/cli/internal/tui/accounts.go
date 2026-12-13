@@ -371,7 +371,7 @@ func (m *LoginModel) buildAccountsPicker() {
 
 func (m *LoginModel) pendingRow(section string) listEntry {
 	return listEntry{key: rowPending, section: section, name: "signing in…", draw: func(int, []int) string {
-		return chrome.DefaultStyles.Agent.Render("◌") + "  " + chrome.DefaultStyles.Agent.Render("signing in… finish in your browser")
+		return chrome.DefaultStyles.Agent.Render(chrome.Icon.StatusWaiting) + "  " + chrome.DefaultStyles.Agent.Render("signing in… finish in your browser")
 	}, detail: m.pendingPane}
 }
 
@@ -557,18 +557,18 @@ func (m *LoginModel) groupTitle(g serviceGroup) func(width int) string {
 // longer one for the pane, each in its colour.
 func accountState(a daemon.Account) (dot, short, long string) {
 	if a.Disabled {
-		return chrome.DefaultStyles.Faint.Render("○"), chrome.DefaultStyles.Faint.Render("disabled"), chrome.DefaultStyles.Faint.Render("disabled")
+		return chrome.DefaultStyles.Faint.Render(chrome.Icon.StatusOff), chrome.DefaultStyles.Faint.Render("disabled"), chrome.DefaultStyles.Faint.Render("disabled")
 	}
 	if a.NeedsSignIn {
-		return chrome.DefaultStyles.Error.Render("✕"), chrome.DefaultStyles.Error.Render("sign in again"), chrome.DefaultStyles.Error.Render("needs sign-in")
+		return chrome.DefaultStyles.Error.Render(chrome.Icon.StatusFailed), chrome.DefaultStyles.Error.Render("sign in again"), chrome.DefaultStyles.Error.Render("needs sign-in")
 	}
 	if until, limited := limitedUntil(a); limited {
-		return chrome.DefaultStyles.Warning.Render("◐"), chrome.DefaultStyles.Warning.Render("back " + clock(until)), chrome.DefaultStyles.Warning.Render("limited until " + clock(until))
+		return chrome.DefaultStyles.Warning.Render(chrome.Icon.StatusLimited), chrome.DefaultStyles.Warning.Render("back " + clock(until)), chrome.DefaultStyles.Warning.Render("limited until " + clock(until))
 	}
 	if a.Source == "env" {
-		return chrome.DefaultStyles.Success.Render("●"), chrome.DefaultStyles.Faint.Render("environment"), chrome.DefaultStyles.Success.Render("ready")
+		return chrome.DefaultStyles.Success.Render(chrome.Icon.StatusReady), chrome.DefaultStyles.Faint.Render("environment"), chrome.DefaultStyles.Success.Render("ready")
 	}
-	return chrome.DefaultStyles.Success.Render("●"), chrome.DefaultStyles.Muted.Render("ready"), chrome.DefaultStyles.Success.Render("ready")
+	return chrome.DefaultStyles.Success.Render(chrome.Icon.StatusReady), chrome.DefaultStyles.Muted.Render("ready"), chrome.DefaultStyles.Success.Render("ready")
 }
 
 // accountPlan is the small tag after an account's label: its plan, or for a
@@ -653,7 +653,16 @@ func (m *LoginModel) accountPane(a daemon.Account, width int) []string {
 		lines = append(lines, factRows("source", "the daemon's environment", width)...)
 	}
 	lines = append(lines, "")
+	return append(lines, m.accountNote(a, service, width)...)
+}
+
+// accountNote is what the pane says can be done with an account
+// (albedo-suite: split from accountPane, which disabled accounts made too
+// branchy).
+func (m *LoginModel) accountNote(a daemon.Account, service string, width int) []string {
+	g, grouped := m.groupOf(a)
 	back, all := g.allLimited()
+	var lines []string
 	switch {
 	case a.Source == "env":
 		lines = append(lines, paneNote("This account comes from the daemon's environment. Change or remove it there.", width)...)
@@ -674,20 +683,6 @@ func (m *LoginModel) accountPane(a daemon.Account, width int) []string {
 		}
 	}
 	return lines
-}
-
-// toggleable reports a saved model or key account the user can switch off
-// and on; environment accounts and tool sign-ins have no switch.
-func toggleable(a daemon.Account) bool {
-	return a.Source != "env" && a.Kind != "service"
-}
-
-// toggleVerb is what ctrl+t does to an account.
-func toggleVerb(a daemon.Account) string {
-	if a.Disabled {
-		return "enable"
-	}
-	return "disable"
 }
 
 // readyServiceBesides names another service with an account that can run
@@ -959,29 +954,6 @@ func (m *LoginModel) rotateAccountKey(key string, account daemon.Account) tea.Cm
 	return m.saveRotation(group, order, mode)
 }
 
-// toggleAccount switches one account off or on, leaving the rest of its
-// service and every setup as they are, then re-reads what the daemon holds.
-func (m *LoginModel) toggleAccount(a daemon.Account) tea.Cmd {
-	enabled := a.Disabled
-	m.Error, m.Status = "", ""
-	verb := "disabling "
-	if enabled {
-		verb = "enabling "
-	}
-	m.listBusy = verb + a.Label + "…"
-	m.focus = rowAccount + a.ID
-	m.buildChoosePicker()
-	m.Step = StepSaving
-	// The toggle supersedes any list read still in flight, whose answer would
-	// put back the account's state from before it.
-	m.Generation = nextPageGeneration()
-	conn, id := m.Conn, a.ID
-	return m.reloadCmd(func(ctx context.Context) error {
-		_, err := daemon.SetAccountEnabled(ctx, conn, id, enabled)
-		return err
-	})
-}
-
 // saveRotation shows a service's new order and mode at once and writes it
 // to every profile of the service, then re-reads what the daemon holds.
 func (m *LoginModel) saveRotation(g serviceGroup, order []string, mode string) tea.Cmd {
@@ -1155,7 +1127,7 @@ func (m *LoginModel) firstRunList(width, height int, pick *terminalui.RowPick) [
 		label := chrome.Cell(row.Label, nameWidth, false)
 		detail := chrome.DefaultStyles.Muted.Render(ansi.Truncate(row.Detail, max(1, width-nameWidth-4), "…"))
 		if i == cursor {
-			line := chrome.SelectBar() + " " + chrome.DefaultStyles.Prompt.Render("› ") + chrome.DefaultStyles.Bold.Render(label) + detail
+			line := chrome.SelectBar() + " " + chrome.PromptLead() + chrome.DefaultStyles.Bold.Render(label) + detail
 			lines = append(lines, chrome.SelectedLine(line, width))
 			continue
 		}

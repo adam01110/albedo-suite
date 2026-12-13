@@ -40,8 +40,6 @@ const (
 	usedBar    = "▆"
 	freeBar    = "▆"
 	reserveBar = "▆"
-	// legendMark is a part's swatch in the legend.
-	legendMark = "●"
 )
 
 // freeStyle is the empty track; reserveStyle the track past the trigger.
@@ -72,19 +70,26 @@ func partLabel(sec daemon.ContextSection) (string, int) {
 
 // usageOf reads a ready snapshot's usage; false while it is pending or holds
 // no sections.
+// windowOf is the request's context window, else its input limit, and the
+// compaction trigger when it falls inside the window.
+func windowOf(snap *daemon.ContextSnapshot) (window, trigger int) {
+	if snap.ContextWindowTokens != nil {
+		window = *snap.ContextWindowTokens
+	} else if snap.Compaction.InputLimitTokens != nil {
+		window = *snap.Compaction.InputLimitTokens
+	}
+	if t := snap.Compaction.TriggerTokens; t != nil && *t > 0 && (window == 0 || *t < window) {
+		trigger = *t
+	}
+	return window, trigger
+}
+
 func usageOf(snap *daemon.ContextSnapshot) (contextUsage, bool) {
 	if snap == nil || snap.State != "ready" || len(snap.Sections) == 0 {
 		return contextUsage{}, false
 	}
 	u := contextUsage{Model: snap.Model}
-	if snap.ContextWindowTokens != nil {
-		u.Window = *snap.ContextWindowTokens
-	} else if snap.Compaction.InputLimitTokens != nil {
-		u.Window = *snap.Compaction.InputLimitTokens
-	}
-	if t := snap.Compaction.TriggerTokens; t != nil && *t > 0 && (u.Window == 0 || *t < u.Window) {
-		u.Trigger = *t
-	}
+	u.Window, u.Trigger = windowOf(snap)
 	bytes := make([]int, 4)
 	labels := make([]string, 4)
 	total := 0
@@ -256,7 +261,7 @@ func (u contextUsage) legend(width int) []string {
 	}
 	var rows []row
 	for _, p := range u.Parts {
-		rows = append(rows, row{p.Style.Render(legendMark), p.Label, p.Tokens, true})
+		rows = append(rows, row{p.Style.Render(chrome.Icon.Legend), p.Label, p.Tokens, true})
 	}
 	if u.Window > 0 {
 		reserve := 0
@@ -264,9 +269,9 @@ func (u contextUsage) legend(width int) []string {
 			reserve = u.Window - max(u.Trigger, u.Used)
 		}
 		free := max(0, u.Window-u.Used-max(0, reserve))
-		rows = append(rows, row{freeStyle().Render(legendMark), "free", free, u.Estimated})
+		rows = append(rows, row{freeStyle().Render(chrome.Icon.Legend), "free", free, u.Estimated})
 		if reserve > 0 {
-			rows = append(rows, row{reserveStyle().Render(legendMark), "past compaction", reserve, false})
+			rows = append(rows, row{reserveStyle().Render(chrome.Icon.Legend), "past compaction", reserve, false})
 		}
 	}
 	labelW := 0

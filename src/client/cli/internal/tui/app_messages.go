@@ -6,11 +6,13 @@ import (
 )
 
 type sessionsLoadedMsg struct {
-	Err       error
-	Sessions  []daemon.Session
+	Err      error
+	Sessions []daemon.Session
+	Gen      int
+	Notice   string
+
+	// TotalCost is every stored session's cost (albedo-suite); nil unknown.
 	TotalCost *daemon.TotalCost
-	Gen       int
-	Notice    string
 }
 
 type sessionDeletedMsg struct {

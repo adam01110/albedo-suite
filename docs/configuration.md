@@ -225,6 +225,9 @@ defaults. Restart the CLI to read a changed file.
 | `bookmark`, `branch` | `⚑`, `⎇` | Folder picker jj bookmarks and Git branches |
 | `agentYou`, `agentRunning`, `agentPulse` | `◆`, `●`, `◉` | `/agents` graph: you, a running agent and its pulse |
 | `agentDone`, `agentIdle`, `agentPeer` | `✓`, `○`, `◇` | `/agents` graph: closed, idle and peer agents |
+| `statusReady`, `statusOff`, `statusFailed` | `●`, `○`, `✕` | Account rows, sign-in leads and sidebar rows: ready or running, disabled or idle, signed out |
+| `statusLimited`, `statusWaiting`, `statusDone` | `◐`, `◌`, `✓` | Rate-limited accounts, a browser sign-in in progress, finished sidebar rows and chosen credentials |
+| `changed`, `legend`, `usageDay` | `✎`, `●`, `■` | Folder picker change counts, `/context` legend swatches, `/usage` calendar days |
 | `keyUp`, `keyDown`, `keyLeft`, `keyRight` | `↑`, `↓`, `←`, `→` | Arrow keys in footer key hints, such as `shift+↑↓` |
 
 ```json

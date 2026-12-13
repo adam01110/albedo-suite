@@ -104,23 +104,6 @@ func RenameAccount(ctx context.Context, conn *Connection, id, label string) (Acc
 	return result, err
 }
 
-// SetAccountEnabled switches one saved account on or off without signing it
-// out; the daemon rejects environment accounts and tool sign-ins.
-func SetAccountEnabled(ctx context.Context, conn *Connection, id string, enabled bool) (Account, error) {
-	var result Account
-	err := executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "toggle provider account", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPatchAccountRequestWithBody(base, id, "application/merge-patch+json", body)
-	}, Body: protocol.AccountPatch{Enabled: protocol.SetPatch(enabled)}, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		var wire protocol.Account
-		if err := decodeRequired(data, &wire); err != nil {
-			return err
-		}
-		result = accountValue(wire)
-		return nil
-	})
-	return result, err
-}
-
 func SignInList(ctx context.Context, conn *Connection) (SignIns, error) {
 	var result SignIns
 	err := executeRead(ctx, conn, operation{Capability: "provider_auth", Name: "list provider accounts", BuildRequest: func(base string, body io.Reader) (*http.Request, error) { return protocol.NewGetAuthRequest(base) }, Policy: readRecovery}, func(data []byte) error {

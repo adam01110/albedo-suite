@@ -9,11 +9,13 @@ const (
 )
 
 type ImageMetadata struct {
-	MimeType  ImageMimeType `json:"mime_type"`
-	Width     int           `json:"width"`
-	Height    int           `json:"height"`
-	Bytes     int           `json:"bytes"`
-	Reference string        `json:"-"`
+	MimeType ImageMimeType `json:"mime_type"`
+	Width    int           `json:"width"`
+	Height   int           `json:"height"`
+	Bytes    int           `json:"bytes"`
+
+	// Reference is the history resource holding the image (albedo-suite).
+	Reference string `json:"-"`
 }
 
 type ImageAttachment struct {

@@ -31,6 +31,7 @@ messages.
 | `/` in Normal mode | Insert `/` at the cursor and enter Insert mode for slash commands. |
 | `Enter` | Submit using the existing composer rules, in either mode. |
 | `Shift+Enter` | Insert a newline, in either mode. |
+| `Ctrl+s` | Return to the sessions screen, in either mode. |
 
 Keys not listed here keep their existing behavior in either mode.
 `Ctrl+r` in Normal mode performs Vim-style redo. Unsupported unmodified

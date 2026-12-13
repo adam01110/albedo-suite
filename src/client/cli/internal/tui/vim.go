@@ -3,6 +3,8 @@ package tui
 import (
 	"strings"
 
+	"albedo/cli/internal/tui/chrome"
+
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -134,11 +136,7 @@ var vimPassthroughKeys = map[string]bool{
 func (m *ChatModel) handleVim(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	key := msg.String()
 	if !m.vim.normal {
-		if key != "esc" || len(m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor())) > 0 {
-			return nil, false
-		}
-		m.vimEndInsert()
-		return nil, true
+		return nil, m.vimInsertKey(key)
 	}
 	if len(m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor())) > 0 {
 		return nil, false
@@ -172,19 +170,35 @@ func (m *ChatModel) handleVim(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		}
 		return m.vimArgument(input, key), true
 	}
+	return m.vimNormalKey(msg, key), true
+}
+
+// vimInsertKey reports whether INSERT takes key: esc leaves it, unless the
+// command menu is open and esc is the menu's.
+func (m *ChatModel) vimInsertKey(key string) bool {
+	if key != "esc" || len(m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor())) > 0 {
+		return false
+	}
+	m.vimEndInsert()
+	return true
+}
+
+// vimNormalKey runs a NORMAL key once control keys are handled: a count, an
+// operator or argument awaited, a command or a motion.
+func (m *ChatModel) vimNormalKey(msg tea.KeyPressMsg, key string) tea.Cmd {
 	if m.vim.accumulateCount(key) {
-		return nil, true
+		return nil
 	}
 	input := m.vim.takeInput(key)
 	if cmd, handled := m.vimAwaitArgument(input); handled {
-		return cmd, true
+		return cmd
 	}
 	if cmd, handled := m.vimPending(input); handled {
-		return cmd, true
+		return cmd
 	}
 	before := m.vimSnapshot()
 	if command, ok := vimCommands[key]; ok {
-		return command(m, input, before, msg), true
+		return command(m, input, before, msg)
 	}
 	count := input.count
 	if motion := vimMotions[key]; motion.absolute && !input.explicit {
@@ -193,7 +207,7 @@ func (m *ChatModel) handleVim(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	if target, ok := vimMotion([]rune(before.text), before.pos, key, count); ok {
 		m.vimPosition(target)
 	}
-	return nil, true
+	return nil
 }
 
 func (m *ChatModel) vimPending(input vimInput) (tea.Cmd, bool) {
@@ -225,4 +239,38 @@ func (m *ChatModel) vimPending(input vimInput) (tea.Cmd, bool) {
 		return m.vimApplyOperator(input.operator, span, before), true
 	}
 	return nil, true
+}
+
+// modeHints lead the composer's keys with the vim mode and the key that
+// leaves it (albedo-suite): NORMAL in the theme's cyan, INSERT in its green.
+func (m *ChatModel) modeHints() []chrome.Hint {
+	toggle, style := chrome.Hint{Key: "i", Does: "type", Lead: true}, chrome.DefaultStyles.You
+	if !m.vim.normal {
+		toggle, style = chrome.Hint{Key: "esc", Does: "normal", Lead: true}, chrome.DefaultStyles.Success
+	}
+	return []chrome.Hint{{Does: style.Bold(true).Render(m.vimMode()), Lead: true}, toggle}
+}
+
+func (m *ChatModel) vimComposerEdited(before vimSnapshot) {
+	if before.text == m.TextArea.Value() {
+		return
+	}
+	if m.vim.normal {
+		m.vimRemember(before)
+	} else if m.vim.insert == nil {
+		m.vim.insert = &before
+	}
+}
+
+func (m *ChatModel) vimSubmitted() {
+	m.vim.undo, m.vim.redo, m.vim.insert = nil, nil, nil
+	m.vim.resetInput()
+	// Attachment numbers are reused after submission, so the register expires.
+	m.vim.register, m.vim.linewise = "", false
+}
+
+// trackComposerEdit captures the pre-edit cursor only at a mutation boundary.
+func (m *ChatModel) trackComposerEdit() func() {
+	before := m.vimSnapshot()
+	return func() { m.vimComposerEdited(before) }
 }

@@ -164,15 +164,7 @@ func (m *LoginModel) Init() tea.Cmd {
 func (m *LoginModel) Update(msg tea.Msg) (LoginModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case providerAvailabilityMsg:
-		if msg.Result.Gen != m.Generation || m.closed {
-			return *m, nil
-		}
-		old := m.ChoosePicker
-		next, cmd := m.Update(msg.Result)
-		next.ChoosePicker.input = old.input
-		next.ChoosePicker.refilter("use:" + msg.Name)
-		focusLoginCredential(&next, "use:"+msg.Name)
-		return next, cmd
+		return m.handleProviderAvailability(msg)
 	case signInsLoadedMsg:
 		return m.handleSignInsLoaded(msg)
 	case signInStartedMsg:

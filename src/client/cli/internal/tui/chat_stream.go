@@ -104,15 +104,11 @@ func (m *ChatModel) handleStreamEvent(evt daemon.StreamEvent) {
 	if evt.Replayed && evt.Position > 0 {
 		defer m.History.Stamp(evt.Position)
 	}
-	defer func() {
-		if m.sidebarWidth() != m.layoutSidebar {
-			m.SetSize(m.Width, m.Height)
-		}
-	}()
+	defer m.relayoutForSidebar()
 	if m.updateExistingHistoryEntry(evt) {
 		return
 	}
-	opensTurn := evt.Type == daemon.EventUser && (m.transcript.turn == nil || evt.Source == "" || evt.Source == "chat")
+	opensTurn := m.opensTurn(evt)
 	m.observeActivity(evt)
 	anchor, retired := m.retireLiveForEvent(evt)
 	if evt.Type == daemon.EventShellCommand {
@@ -129,12 +125,7 @@ func (m *ChatModel) handleStreamEvent(evt daemon.StreamEvent) {
 	}
 	if evt.Replayed {
 		// Replayed events do not describe current activity; preserve live status.
-		defer func(live daemon.AgentStatus, stopped, stopping, failed bool, progress map[string]*daemon.ToolProgress, order []string, label, thought string) {
-			m.Status = live
-			m.Stopped, m.Stopping, m.TurnFailed = stopped, stopping, failed
-			m.progressByCallID, m.progressOrder = progress, order
-			m.settledToolLabel, m.ThoughtProgressText = label, thought
-		}(m.Status, m.Stopped, m.Stopping, m.TurnFailed, m.progressByCallID, m.progressOrder, m.settledToolLabel, m.ThoughtProgressText)
+		defer m.liveStatus().restore(m)
 	}
 	watchedThought := !m.transcript.thinkingSince.IsZero()
 	entries := m.transcript.apply(evt, m.AgentName)
@@ -144,10 +135,7 @@ func (m *ChatModel) handleStreamEvent(evt daemon.StreamEvent) {
 		entries = append(entries, m.transcript.closeTurn(false)...)
 	}
 	m.recordStreamEntries(entries, anchor, retired)
-	// Only a live ending notifies; a user message closing a stale turn does not.
-	if !evt.Replayed && (evt.Type == daemon.EventTurnCompleted || evt.Type == daemon.EventError || evt.Type == daemon.EventInterrupted) {
-		m.queueTurnNotification(entries)
-	}
+	m.notifyTurnEnd(evt, entries)
 	m.applyStreamEventEffects(evt, entries, watchedThought, opensTurn)
 }
 

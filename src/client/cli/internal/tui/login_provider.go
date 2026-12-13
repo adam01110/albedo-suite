@@ -357,14 +357,6 @@ func (m *LoginModel) applyHint() tea.Cmd {
 	return m.askEndpoint()
 }
 
-func (m *LoginModel) useNamedGoProvider(name string) {
-	if name != "opencode-go" || m.Draft.Extension != "openai" {
-		return
-	}
-	p, _ := customProviderByID("add-opencode-go")
-	m.Draft = config.Settings{Extension: p.Extension, BaseURL: p.DefaultURL, Protocol: p.FixedProtocol}
-}
-
 func (m *LoginModel) buildProtocolPicker() {
 	items := []loginItem{
 		{ID: "responses", Label: "responses", Detail: "OpenAI Responses API", note: "the newer API; the endpoint has to support it"},

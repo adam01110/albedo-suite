@@ -202,59 +202,6 @@ func TestPropTurnNotificationContent(t *testing.T) {
 	}
 }
 
-// TestPropNotifyTextLimits checks that a field is cut to its cell budget on a
-// character boundary and never keeps an escape sequence.
-func TestPropNotifyTextLimits(t *testing.T) {
-	gen := func(b []byte) bool {
-		if len(b) == 0 {
-			return true
-		}
-		text := strings.Repeat(genString(b, 40), 8)
-		got := notifyText(text, notifyPreviewLimit)
-		// Markup characters are written as one-cell lookalikes, so the field
-		// keeps its cell budget as shown.
-		shown := strings.NewReplacer("\uff06", "&", "\u2039", "<", "\u203a", ">").Replace(got)
-		if w := ansi.StringWidth(shown); w > notifyPreviewLimit {
-			t.Logf("width %d over limit for %q", w, text)
-			return false
-		}
-		if strings.ContainsAny(got, "\x1b\x07") {
-			t.Logf("escape survived: %q", got)
-			return false
-		}
-		cut := strings.TrimSuffix(shown, "…")
-		folded := foldText(strings.Map(func(r rune) rune {
-			if payloadControl(r) {
-				return ' '
-			}
-			return r
-		}, text))
-		// Nothing is invented: every rune of the field comes from the text,
-		// with the separator written as a comma.
-		present := map[rune]bool{}
-		for _, r := range folded {
-			present[r] = true
-		}
-		present[','] = true
-		for _, r := range cut {
-			if !present[r] {
-				t.Logf("field %q has %q, absent from %q", got, r, folded)
-				return false
-			}
-		}
-		for _, r := range cut {
-			if payloadControl(r) {
-				t.Logf("control rune %q in %q", r, got)
-				return false
-			}
-		}
-		return true
-	}
-	if err := quick.Check(gen, &quick.Config{MaxCount: 500, Rand: propsSeed(5)}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // drainRaws collects what tea.Raw writes from cmd without waiting on the
 // commands that block, such as ticks and reads.
 func drainRaws(cmd tea.Cmd) []string {

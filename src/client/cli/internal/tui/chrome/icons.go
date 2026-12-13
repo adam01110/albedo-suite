@@ -52,13 +52,24 @@ type Icons struct {
 	AgentIdle    string `json:"agentIdle"`
 	AgentPeer    string `json:"agentPeer"`
 
+	StatusReady   string `json:"statusReady"`
+	StatusOff     string `json:"statusOff"`
+	StatusFailed  string `json:"statusFailed"`
+	StatusLimited string `json:"statusLimited"`
+	StatusWaiting string `json:"statusWaiting"`
+	StatusDone    string `json:"statusDone"`
+	Changed       string `json:"changed"`
+	Legend        string `json:"legend"`
+	UsageDay      string `json:"usageDay"`
+
 	KeyUp    string `json:"keyUp"`
 	KeyDown  string `json:"keyDown"`
 	KeyLeft  string `json:"keyLeft"`
 	KeyRight string `json:"keyRight"`
 }
 
-// DefaultIcons are upstream's marks.
+// DefaultIcons are upstream's marks, and portable ones where the suite
+// draws its own.
 var DefaultIcons = Icons{
 	Brand: "✦", Prompt: "›", Selection: "▌",
 	NewSession: "✦", Settings: "◇", Archive: "▤", Accounts: "◇",
@@ -66,6 +77,8 @@ var DefaultIcons = Icons{
 	CallSucceeded: "✓", CallFailed: "✗", CallPending: "·",
 	HostConnected: "●", HostConnecting: "◌", HostLost: "○", Bookmark: "⚑", Branch: "⎇",
 	AgentYou: "◆", AgentRunning: "●", AgentPulse: "◉", AgentDone: "✓", AgentIdle: "○", AgentPeer: "◇",
+	StatusReady: "●", StatusOff: "○", StatusFailed: "✕", StatusLimited: "◐", StatusWaiting: "◌", StatusDone: "✓",
+	Changed: "✎", Legend: "●", UsageDay: "■",
 	KeyUp: "↑", KeyDown: "↓", KeyLeft: "←", KeyRight: "→",
 }
 
@@ -100,19 +113,29 @@ func overrideFile(env, name string) (path string, explicit bool) {
 	return "", false
 }
 
+// readOverride reads the file overrideFile names. It returns no data when
+// there is none to read: no config directory, or an implicit file missing.
+func readOverride(env, name, what string) (data []byte, path string, err error) {
+	path, explicit := overrideFile(env, name)
+	if path == "" {
+		return nil, "", nil
+	}
+	data, err = os.ReadFile(path) //nolint:gosec // G304: operator-chosen override file
+	if !explicit && errors.Is(err, os.ErrNotExist) {
+		return nil, path, nil
+	}
+	if err != nil {
+		return nil, path, fmt.Errorf("read Albedo %s %s: %w", what, path, err)
+	}
+	return data, path, nil
+}
+
 // loadIcons reads $ALBEDO_ICONS_FILE, else the config directory's
 // albedo/icons.json when it exists, over the defaults.
 func loadIcons() error {
-	path, explicit := overrideFile("ALBEDO_ICONS_FILE", "icons.json")
-	if path == "" {
-		return nil
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // G304: operator-chosen icons file
-	if !explicit && errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read Albedo icons %s: %w", path, err)
+	data, path, err := readOverride("ALBEDO_ICONS_FILE", "icons.json", "icons")
+	if data == nil || err != nil {
+		return err
 	}
 	icons, err := parseIcons(data)
 	if err != nil {

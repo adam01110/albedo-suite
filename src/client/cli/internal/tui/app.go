@@ -6,7 +6,6 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"strings"
 
 	"albedo/cli/internal/attach"
 	"albedo/cli/internal/config"
@@ -245,21 +244,7 @@ func (m *Workspace) ClearNotices() {
 }
 
 func (m *Workspace) Receive(msg tea.Msg) (handled bool, resultCmd tea.Cmd) {
-	previous := m.Chat
-	defer func() {
-		if previous.Generation != m.Chat.Generation || previous.streamCtx != nil && previous.streamCtx.Err() != nil {
-			var cleanup strings.Builder
-			for _, preview := range previous.Renderer.ToolImages {
-				cleanup.WriteString(deleteToolPreview(preview, terminalGraphics()))
-			}
-			if previous.Generation == m.Chat.Generation {
-				m.Chat.Renderer.ToolImages = nil
-			}
-			if cleanup.Len() > 0 {
-				resultCmd = tea.Sequence(tea.Raw(cleanup.String()), resultCmd)
-			}
-		}
-	}()
+	defer m.cleanupToolPreviews(m.Chat.toolPreviews(), &resultCmd)
 	if cmd, handled := m.receiveWorkflowMsgs(msg); handled {
 		return true, cmd
 	}

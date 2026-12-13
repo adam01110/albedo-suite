@@ -251,13 +251,14 @@ func decodeToolEvent(envelope sessionEventEnvelope, _ int) (*wireChatEvent, erro
 		return nil, fieldError("tool status")
 	}
 	return &wireChatEvent{
-		Type:             EventTool,
-		EntryID:          data.EntryID,
-		Position:         *data.Position,
-		ProgressCallID:   data.ProgressCallID,
-		ToolStatus:       data.Status,
-		CallID:           data.ToolCallID,
-		Notice:           true,
+		Type:           EventTool,
+		EntryID:        data.EntryID,
+		Position:       *data.Position,
+		ProgressCallID: data.ProgressCallID,
+		ToolStatus:     data.Status,
+		CallID:         data.ToolCallID,
+		Notice:         true,
+
 		SessionToolCalls: intPointer(data.SessionToolCalls),
 	}, nil
 }

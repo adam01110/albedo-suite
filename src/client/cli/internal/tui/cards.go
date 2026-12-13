@@ -278,7 +278,7 @@ func (r TranscriptRenderer) cardChangeRows(change daemon.FileChange, showDiffs b
 	if change.Kind == "diff" {
 		counts = "  " + r.diffCounts(change)
 	}
-	line := r.traceLine(chrome.DefaultStyles.Success.Render("✓")+" "+chrome.DefaultStyles.Busy.Render("edited"), change.Path, true, width-ansi.StringWidth(counts))
+	line := r.traceLine(chrome.DefaultStyles.Success.Render(chrome.Icon.CallSucceeded)+" "+chrome.DefaultStyles.Busy.Render("edited"), change.Path, true, width-ansi.StringWidth(counts))
 	rows := []string{markChrome + panel(fit(line, counts, width))}
 	if !showDiffs {
 		return rows

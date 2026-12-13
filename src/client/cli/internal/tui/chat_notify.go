@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/tui/chrome"
 
 	tea "charm.land/bubbletea/v2"
@@ -57,6 +58,16 @@ func (m *ChatModel) queueTurnNotification(entries []HistoryEntry) {
 			m.notifyPending = m.turnNotification(entry)
 			return
 		}
+	}
+}
+
+// notifyTurnEnd queues the notification for a stream event that ends a turn.
+// Only a live ending notifies; a user message closing a stale turn does not.
+func (m *ChatModel) notifyTurnEnd(evt daemon.StreamEvent, entries []HistoryEntry) {
+	switch {
+	case evt.Replayed:
+	case evt.Type == daemon.EventTurnCompleted, evt.Type == daemon.EventError, evt.Type == daemon.EventInterrupted:
+		m.queueTurnNotification(entries)
 	}
 }
 

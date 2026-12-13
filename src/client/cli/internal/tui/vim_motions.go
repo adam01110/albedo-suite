@@ -168,8 +168,7 @@ type vimRange struct {
 func vimOperatorRange(text []rune, pos int, input vimInput) (vimRange, bool) {
 	key, operator, count := input.key, input.operator, input.count
 	start, end := vimBounds(text, pos)
-	motionSpec := vimMotions[key]
-	linewise := key == operator || motionSpec.linewise
+	linewise := key == operator || vimMotions[key].linewise
 	var a, b int
 	if key == operator {
 		a, b = start, end
@@ -179,28 +178,9 @@ func vimOperatorRange(text []rune, pos int, input vimInput) (vimRange, bool) {
 			}
 		}
 	} else {
-		changeWord := operator == "c" && key == "w" && pos < len(text) && vimClass(text[pos]) != 0
-		motionCount := count
-		if motionSpec.absolute && !input.explicit {
-			motionCount = 0
-		}
-		var target int
-		if changeWord {
-			target = vimChangeWordEnd(text, pos, count)
-			motionSpec = vimMotions["e"]
-		} else {
-			var ok bool
-			target, ok = vimMotion(text, pos, key, motionCount)
-			if !ok {
-				return vimRange{}, false
-			}
-		}
-		a, b = min(pos, target), max(pos, target)
-		if linewise {
-			a, _ = vimBounds(text, a)
-			_, b = vimBounds(text, b)
-		} else if motionSpec.inclusive {
-			b = min(len(text), b+1)
+		var ok bool
+		if a, b, ok = vimMotionSpan(text, pos, input, linewise); !ok {
+			return vimRange{}, false
 		}
 	}
 	span := vimRange{a, b, linewise, string(text[a:b])}
@@ -212,6 +192,35 @@ func vimOperatorRange(text []rune, pos int, input vimInput) (vimRange, bool) {
 		}
 	}
 	return span, true
+}
+
+// vimMotionSpan is the text an operator's motion covers: whole lines for a
+// linewise motion, the target too for an inclusive one. cw on a word changes
+// to its end, as ce does.
+func vimMotionSpan(text []rune, pos int, input vimInput, linewise bool) (a, b int, ok bool) {
+	key, count := input.key, input.count
+	motionSpec := vimMotions[key]
+	var target int
+	if input.operator == "c" && key == "w" && pos < len(text) && vimClass(text[pos]) != 0 {
+		target = vimChangeWordEnd(text, pos, count)
+		motionSpec = vimMotions["e"]
+	} else {
+		motionCount := count
+		if motionSpec.absolute && !input.explicit {
+			motionCount = 0
+		}
+		if target, ok = vimMotion(text, pos, key, motionCount); !ok {
+			return 0, 0, false
+		}
+	}
+	a, b = min(pos, target), max(pos, target)
+	if linewise {
+		a, _ = vimBounds(text, a)
+		_, b = vimBounds(text, b)
+	} else if motionSpec.inclusive {
+		b = min(len(text), b+1)
+	}
+	return a, b, true
 }
 
 func vimChangeWordEnd(text []rune, pos, count int) int {

@@ -219,9 +219,9 @@ type ChatTurnSentMsg struct {
 }
 
 type ChatInterruptMsg struct {
-	Cancelled   []PendingUserTurn
 	Err         error
 	SessionID   string
+	Cancelled   []PendingUserTurn // queued inputs the daemon cancelled with the run
 	Generation  int64
 	Interrupted bool
 }

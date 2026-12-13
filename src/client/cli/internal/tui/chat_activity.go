@@ -21,10 +21,37 @@ func activityLabel(name, title string) string {
 }
 
 func (m *ChatModel) activityRows() []PageRow {
+	rows := m.currentActivityRows()
+	if m.History == nil {
+		return rows
+	}
+	// Recent calls span turns, so a new message or wake does not empty the list.
+	entries := m.History.Entries()
+	for i := len(entries) - 1; i >= 0 && len(rows) < activityLimit; i-- {
+		e := &entries[i]
+		if e.Kind != EntryTool {
+			continue
+		}
+		if e.activity == nil {
+			_, tone := activityResult(*e)
+			e.activity = &PageRow{Text: activityLabel(e.ToolName, e.ToolTitle), Tone: tone}
+		}
+		rows = append(rows, *e.activity)
+	}
+	return rows
+}
+
+// activityLive reports a turn at work now, whose calls are current activity.
+func (m *ChatModel) activityLive() bool {
+	return m.Status.Running && !m.Status.Idle && !m.Stopped && !m.TurnFailed && !m.activityEnded
+}
+
+// currentActivityRows are the calls running now, or what an ended turn left
+// unfinished.
+func (m *ChatModel) currentActivityRows() []PageRow {
 	var rows []PageRow
-	live := m.Status.Running && !m.Status.Idle && !m.Stopped && !m.TurnFailed && !m.activityEnded
 	switch {
-	case live:
+	case m.activityLive():
 		// Reserve history space, and account explicitly for every concurrent call.
 		shown := min(len(m.progressOrder), 3)
 		for i := len(m.progressOrder) - 1; i >= len(m.progressOrder)-shown; i-- {
@@ -46,22 +73,6 @@ func (m *ChatModel) activityRows() []PageRow {
 	case len(m.progressOrder) > 0:
 		rows = append(rows, PageRow{Text: fmt.Sprintf("unknown · %d unfinished calls", len(m.progressOrder)), Tone: ToneWarning})
 	}
-	if m.History == nil {
-		return rows
-	}
-	// Recent calls span turns, so a new message or wake does not empty the list.
-	entries := m.History.Entries()
-	for i := len(entries) - 1; i >= 0 && len(rows) < activityLimit; i-- {
-		e := &entries[i]
-		if e.Kind != EntryTool {
-			continue
-		}
-		if e.activity == nil {
-			_, tone := activityResult(*e)
-			e.activity = &PageRow{Text: activityLabel(e.ToolName, e.ToolTitle), Tone: tone}
-		}
-		rows = append(rows, *e.activity)
-	}
 	return rows
 }
 
@@ -74,8 +85,7 @@ func (m *ChatModel) activityCount() int {
 		completed = *m.sessionTools
 	}
 	pending := len(m.progressOrder)
-	if pending == 0 && (m.activityRemainder.Text != "" ||
-		(m.Status.Running && !m.Status.Idle && !m.Stopped && !m.TurnFailed && !m.activityEnded)) {
+	if pending == 0 && (m.activityRemainder.Text != "" || m.activityLive()) {
 		pending = 1
 	}
 	return completed + pending
@@ -123,6 +133,34 @@ func (m *ChatModel) countOlderActivity(msg ChatOlderLoadedMsg) {
 // because a snapshot reset rebuilds the loaded total from loaded history; the
 // snapshot and each live tool event carry the daemon's session total.
 func (m *ChatModel) observeActivity(evt daemon.StreamEvent) {
+	m.countActivity(evt)
+	if evt.Replayed && evt.Type != daemon.EventReset {
+		return
+	}
+	switch evt.Type {
+	case daemon.EventReset:
+		m.activityRemainder = PageRow{}
+		// An idle snapshot says the turn is over, so a call that reports
+		// afterwards is history rather than work happening now.
+		m.activityEnded = evt.Snapshot == nil || evt.Snapshot.Status.Idle
+	case daemon.EventUser:
+		if m.opensTurn(evt) {
+			m.activityRemainder = PageRow{}
+			m.activityEnded = false
+		}
+	case daemon.EventText, daemon.EventThinking, daemon.EventToolProgress:
+		m.activityRemainder = PageRow{}
+		m.activityEnded = false
+	case daemon.EventTurnCompleted, daemon.EventError, daemon.EventInterrupted, daemon.EventRetry:
+		m.endActivity(evt.Type == daemon.EventInterrupted || evt.Outcome == daemon.OutcomeInterrupted)
+	case daemon.EventMessage, daemon.EventTurnMembership, daemon.EventNote, daemon.EventCompacted,
+		daemon.EventTool, daemon.EventUsage, daemon.EventKernel, daemon.EventGlances, daemon.EventInvalidate,
+		daemon.EventCommitted, daemon.EventShellCommand, daemon.EventSideQuestion:
+	}
+}
+
+// countActivity keeps the loaded and the daemon's tool counts.
+func (m *ChatModel) countActivity(evt daemon.StreamEvent) {
 	switch evt.Type {
 	case daemon.EventReset:
 		m.activityTools = 0
@@ -147,34 +185,80 @@ func (m *ChatModel) observeActivity(evt daemon.StreamEvent) {
 		daemon.EventGlances, daemon.EventInvalidate, daemon.EventCommitted, daemon.EventShellCommand,
 		daemon.EventSideQuestion:
 	}
-	if evt.Replayed && evt.Type != daemon.EventReset {
-		return
-	}
-	switch evt.Type {
-	case daemon.EventReset:
-		m.activityRemainder = PageRow{}
-		// An idle snapshot says the turn is over, so a call that reports
-		// afterwards is history rather than work happening now.
-		m.activityEnded = evt.Snapshot == nil || evt.Snapshot.Status.Idle
-	case daemon.EventUser:
-		if evt.Source == "" || evt.Source == "chat" || m.transcript.turn == nil {
-			m.activityRemainder = PageRow{}
-			m.activityEnded = false
+}
+
+// endActivity marks the turn over: a turn ending, the stream closing or the
+// session settling idle. Calls still unfinished stay listed as interrupted,
+// or as unknown when nothing says what became of them.
+func (m *ChatModel) endActivity(interrupted bool) {
+	m.activityEnded = true
+	if n := len(m.progressOrder); n > 0 {
+		state := "unknown"
+		if interrupted {
+			state = "interrupted"
 		}
-	case daemon.EventText, daemon.EventThinking, daemon.EventToolProgress:
-		m.activityRemainder = PageRow{}
-		m.activityEnded = false
-	case daemon.EventTurnCompleted, daemon.EventError, daemon.EventInterrupted, daemon.EventRetry:
-		m.activityEnded = true
-		if n := len(m.progressOrder); n > 0 {
-			state := "unknown"
-			if evt.Type == daemon.EventInterrupted || evt.Outcome == daemon.OutcomeInterrupted {
-				state = "interrupted"
-			}
-			m.activityRemainder = PageRow{Text: fmt.Sprintf("%s · %d unfinished calls", state, n), Tone: ToneWarning}
-		}
-	case daemon.EventMessage, daemon.EventTurnMembership, daemon.EventNote, daemon.EventCompacted,
-		daemon.EventTool, daemon.EventUsage, daemon.EventKernel, daemon.EventGlances, daemon.EventInvalidate,
-		daemon.EventCommitted, daemon.EventShellCommand, daemon.EventSideQuestion:
+		m.activityRemainder = PageRow{Text: fmt.Sprintf("%s · %d unfinished calls", state, n), Tone: ToneWarning}
 	}
+}
+
+// opensTurn reports a user message that starts a new turn: one typed here,
+// or any message while no turn is open. Mail and wakes join a running turn.
+func (m *ChatModel) opensTurn(evt daemon.StreamEvent) bool {
+	return evt.Type == daemon.EventUser && (m.transcript.turn == nil || evt.Source == "" || evt.Source == "chat")
+}
+
+// relayoutForSidebar lays the chat out again when an event changed whether,
+// or how wide, the sidebar is drawn.
+func (m *ChatModel) relayoutForSidebar() {
+	if m.sidebarWidth() != m.layoutSidebar {
+		m.SetSize(m.Width, m.Height)
+	}
+}
+
+// liveStatus is the live state a replayed event must not overwrite: history
+// says nothing about what the session does now.
+type liveStatus struct {
+	status                  daemon.AgentStatus
+	stopped, stopping, fail bool
+	progress                map[string]*daemon.ToolProgress
+	order                   []string
+	label, thought          string
+}
+
+func (m *ChatModel) liveStatus() liveStatus {
+	return liveStatus{
+		status: m.Status, stopped: m.Stopped, stopping: m.Stopping, fail: m.TurnFailed,
+		progress: m.progressByCallID, order: m.progressOrder,
+		label: m.settledToolLabel, thought: m.ThoughtProgressText,
+	}
+}
+
+func (l liveStatus) restore(m *ChatModel) {
+	m.Status = l.status
+	m.Stopped, m.Stopping, m.TurnFailed = l.stopped, l.stopping, l.fail
+	m.progressByCallID, m.progressOrder = l.progress, l.order
+	m.settledToolLabel, m.ThoughtProgressText = l.label, l.thought
+}
+
+// sidebarGlance separates the total activity count from its visible rows.
+type sidebarGlance struct {
+	PageGlance
+
+	total int
+}
+
+func (g sidebarGlance) count() int { return max(g.total, len(g.Rows)) }
+
+// agentsGlance is the extension glance of the session's open children
+// (albedo-suite), which the sidebar lists under background jobs.
+const agentsGlance = "agents"
+
+// drawnSidebar is the sidebar the frame draws: only one the last layout made
+// room for, so glances that appear between layouts (the suite's activity
+// glance follows history) never widen a row past the terminal.
+func (m *ChatModel) drawnSidebar() int {
+	if m.layoutSidebar <= 0 {
+		return 0
+	}
+	return m.sidebarWidth()
 }

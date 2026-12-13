@@ -72,16 +72,6 @@ func (m *ChatModel) sidebarWidth() int {
 	return min(32, room)
 }
 
-// drawnSidebar is the sidebar the frame draws: only one the last layout made
-// room for, so glances that appear between layouts (the suite's activity
-// glance follows history) never widen a row past the terminal.
-func (m *ChatModel) drawnSidebar() int {
-	if m.layoutSidebar <= 0 {
-		return 0
-	}
-	return m.sidebarWidth()
-}
-
 // actionLabel is the action row for a call, live from its progress and then
 // from its result, so the row holds the last action until the next begins.
 func actionLabel(progress *daemon.ToolProgress, result *HistoryEntry) string {
@@ -443,7 +433,7 @@ func (m *ChatModel) ViewWithFooter(render chrome.FooterRenderer) string {
 		Heading:  m.header(width),
 		Notices:  m.noticeRows(width),
 		Messages: m.body(),
-		Rule:     m.composeRule(width),
+		Rule:     chrome.DefaultStyles.Decor.Render(strings.Repeat("─", width)),
 		Status:   m.renderStatusBar(width),
 		Footer:   m.footerLine(render),
 	}
@@ -769,10 +759,6 @@ func joinBody(rows, column []string, width, sidebar int) []string {
 		out[i] = row + strings.Repeat(" ", max(0, width-ansi.StringWidth(row))) + cell
 	}
 	return out
-}
-
-func (m *ChatModel) composeRule(width int) string {
-	return chrome.DefaultStyles.Decor.Render(strings.Repeat("─", width))
 }
 
 // composer is the input block as rows, drawn again only when the textarea's

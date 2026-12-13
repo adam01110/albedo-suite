@@ -34,8 +34,9 @@ func (m *ChatModel) restoreCancelledInputs(cancelled []PendingUserTurn) {
 	m.refreshViewportContent()
 }
 
-// restoreCancelled is upstream's ID-based entry point, routed through the
-// suite's restore.
+// restoreCancelled is upstream's ID-based entry point, which the suite's
+// interrupt no longer calls. Upstream's chat_restore_test.go and
+// shot_transcript_test.go still do, so they exercise the suite's restore.
 func (m *ChatModel) restoreCancelled(ids []string) {
 	var cancelled []PendingUserTurn
 	for _, turn := range m.pendingUsers {

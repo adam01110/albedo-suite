@@ -155,22 +155,6 @@ func (m *SessionViewer) PageWithFooter(render chrome.FooterRenderer) terminalui.
 	}
 }
 
-// totalCost is the title rule's right end: what every stored session cost,
-// marked as a lower bound when some sessions could not be priced.
-func (m *SessionViewer) totalCost() string {
-	if m.TotalCost == nil {
-		return ""
-	}
-	cost, known := estimatedCost(&m.TotalCost.USD, false)
-	if !known {
-		return ""
-	}
-	if m.TotalCost.Partial {
-		cost = "≥" + cost
-	}
-	return chrome.DefaultStyles.Faint.Render("total ") + chrome.DefaultStyles.Muted.Render(cost)
-}
-
 type chipSpan struct {
 	token      string
 	start, end int
@@ -621,7 +605,7 @@ func (m *SessionViewer) sessionRowCells(s daemon.Session, selected bool, cols sv
 		out += gap + st(ws).Render(chrome.Cell(sessionText(filepath.Base(s.Workspace)), cols.workspace, false))
 	}
 	if cols.cost > 0 {
-		cost, known := estimatedCost(s.SessionCostUSD, true)
+		cost, known := costCell(s.SessionCostUSD, cols.cost)
 		cs := chrome.DefaultStyles.Muted
 		if !known {
 			cost, cs = "—", chrome.DefaultStyles.Faint
@@ -663,11 +647,11 @@ func rowModelCell(s daemon.Session, selected bool, width int, st func(lipgloss.S
 	model := cmp.Or(sessionText(s.Model), "—")
 	switch {
 	case s.Moved != nil:
-		ms, model = chrome.DefaultStyles.Faint, "↗ "+sessionText(s.Moved.Host)
+		ms, model = chrome.DefaultStyles.Faint, chrome.Icon.ItemMoved+" "+sessionText(s.Moved.Host)
 	case s.MovePending != nil:
-		ms, model = chrome.DefaultStyles.Faint, "↗ "+sessionText(s.MovePending.Host)+" · pending"
+		ms, model = chrome.DefaultStyles.Faint, chrome.Icon.ItemMoved+" "+sessionText(s.MovePending.Host)+" · pending"
 		if ansi.StringWidth(model) > width {
-			model = "↗ pending"
+			model = chrome.Icon.ItemMoved + " pending"
 		}
 	}
 	return st(ms).Render(chrome.Cell(model, width, false))
@@ -721,7 +705,7 @@ func (m *SessionViewer) preview(width, height int, now time.Time) []string {
 func (m *SessionViewer) previewMetaLine(s daemon.Session, now time.Time) string {
 	var meta []string
 	if s.Pinned {
-		meta = append(meta, chrome.DefaultStyles.Agent.Render("★ pinned"))
+		meta = append(meta, chrome.DefaultStyles.Agent.Render(chrome.Icon.ItemPinned+" pinned"))
 	}
 	if s.Model != "" {
 		meta = append(meta, chrome.DefaultStyles.Muted.Render(sessionText(s.Model)))
@@ -756,12 +740,12 @@ func (m *SessionViewer) actionPreview(item PickerItem, inner, height int) []stri
 		lines = []string{"", chrome.DefaultStyles.Bold.Render(item.Label), "", chrome.DefaultStyles.Muted.Render("connections and preferences")}
 	case "archive":
 		lines = []string{
-			"", "", chrome.DefaultStyles.Muted.Bold(true).Render("▤ " + item.Label), "",
+			"", "", chrome.DefaultStyles.Muted.Bold(true).Render(chrome.Icon.Archive + " " + item.Label), "",
 			chrome.DefaultStyles.Muted.Render("Sessions kept out of the main list."),
 		}
 	default:
 		lines = []string{
-			"", "", chrome.DefaultStyles.Muted.Bold(true).Render("◇ " + item.Label), "",
+			"", "", chrome.DefaultStyles.Muted.Bold(true).Render(chrome.Icon.Accounts + " " + item.Label), "",
 			chrome.DefaultStyles.Muted.Render(item.Detail),
 		}
 	}

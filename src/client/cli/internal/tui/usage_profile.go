@@ -22,7 +22,7 @@ import (
 
 // usageProfileDays is the profile's calendar: a year of whole weeks, the most
 // GET /usage answers.
-const usageProfileDays = 371
+const usageProfileDays = daemon.UsageMaxDays
 
 // usageTab is which of the screen's two views is up.
 type usageTab int
@@ -209,9 +209,6 @@ func usageLevels(values []int64) func(int64) int {
 
 var usageEighths = []rune(" ▁▂▃▄▅▆▇█")
 
-// usageSquare is a calendar day: Nerd Font's rounded square, nf-md-square_rounded.
-const usageSquare = "\U000F14FB"
-
 // profileLines is the tab's body in at most height rows of width cells.
 func (p usageProfile) profileLines(width, height int) []string {
 	w := profileInner(width)
@@ -346,63 +343,74 @@ func (p usageProfile) grid(cal usageCalendar) []string {
 		line := &rows[row]
 		line.WriteString(chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%-*s", usageGutter, label)))
 	}
-	cursorCol := cal.weeks - 1 - (p.back-cal.lead+6)/7
 	if p.mode == usageDaily {
-		values := make([]int64, 0, cal.weeks*7)
-		for col := range cal.weeks {
-			for row := range 7 {
-				if day, ok := cal.day(col, row); ok {
-					values = append(values, usageSize(day.UsageTotals))
-				}
-			}
-		}
-		level := usageLevels(values)
-		for col := range cal.weeks {
-			for row := range 7 {
-				line := &rows[row]
-				day, ok := cal.day(col, row)
-				switch {
-				case !ok:
-					line.WriteString("  ")
-				case cal.back(col, row) == p.back:
-					// The cursor keeps its level on the selection surface.
-					line.WriteString(usageHeat(max(1, level(usageSize(day.UsageTotals)))).Inherit(chrome.DefaultStyles.Selected).Render(usageSquare) + " ")
-				default:
-					line.WriteString(usageHeat(level(usageSize(day.UsageTotals))).Render(usageSquare) + " ")
-				}
-			}
-		}
+		p.dailyGrid(cal, rows)
 	} else {
-		heights := p.columnSizes(cal)
-		top := slices.Max(heights)
-		for col := range cal.weeks {
-			eighths := 0
-			if top > 0 && heights[col] > 0 {
-				eighths = max(1, int(heights[col]*56/top))
-			}
-			for row := range 7 {
-				fill := min(8, max(0, eighths-(6-row)*8))
-				style := usageHeat(3)
-				if col == cursorCol {
-					style = usageHeat(4).Inherit(chrome.DefaultStyles.Selected)
-				}
-				glyph := string(usageEighths[fill])
-				if fill == 0 {
-					style = usageHeat(0)
-					if col == cursorCol {
-						style = style.Inherit(chrome.DefaultStyles.Selected)
-					}
-				}
-				line := &rows[row]
-				line.WriteString(style.Render(glyph) + " ")
-			}
-		}
+		p.weeklyGrid(cal, rows)
 	}
 	out := make([]string, 7)
 	for i := range rows {
 		out[i] = rows[i].String()
 	}
 	return out
+}
+
+// dailyGrid draws a square per day, graded by the year's quartiles.
+func (p usageProfile) dailyGrid(cal usageCalendar, rows []strings.Builder) {
+	values := make([]int64, 0, cal.weeks*7)
+	for col := range cal.weeks {
+		for row := range 7 {
+			if day, ok := cal.day(col, row); ok {
+				values = append(values, usageSize(day.UsageTotals))
+			}
+		}
+	}
+	level := usageLevels(values)
+	for col := range cal.weeks {
+		for row := range 7 {
+			line := &rows[row]
+			day, ok := cal.day(col, row)
+			switch {
+			case !ok:
+				line.WriteString("  ")
+			case cal.back(col, row) == p.back:
+				// The cursor keeps its level on the selection surface.
+				line.WriteString(usageHeat(max(1, level(usageSize(day.UsageTotals)))).Inherit(chrome.DefaultStyles.Selected).Render(chrome.Icon.UsageDay) + " ")
+			default:
+				line.WriteString(usageHeat(level(usageSize(day.UsageTotals))).Render(chrome.Icon.UsageDay) + " ")
+			}
+		}
+	}
+}
+
+// weeklyGrid draws each week as a column of eighth blocks, as tall as its
+// share of the tallest.
+func (p usageProfile) weeklyGrid(cal usageCalendar, rows []strings.Builder) {
+	cursorCol := cal.weeks - 1 - (p.back-cal.lead+6)/7
+	heights := p.columnSizes(cal)
+	top := slices.Max(heights)
+	for col := range cal.weeks {
+		eighths := 0
+		if top > 0 && heights[col] > 0 {
+			eighths = max(1, int(heights[col]*56/top))
+		}
+		for row := range 7 {
+			fill := min(8, max(0, eighths-(6-row)*8))
+			style := usageHeat(3)
+			if col == cursorCol {
+				style = usageHeat(4).Inherit(chrome.DefaultStyles.Selected)
+			}
+			glyph := string(usageEighths[fill])
+			if fill == 0 {
+				style = usageHeat(0)
+				if col == cursorCol {
+					style = style.Inherit(chrome.DefaultStyles.Selected)
+				}
+			}
+			line := &rows[row]
+			line.WriteString(style.Render(glyph) + " ")
+		}
+	}
 }
 
 // columnSizes are what each week's column measures: its total, or in
@@ -472,7 +480,7 @@ func (p usageProfile) detailLine(cal usageCalendar, w int) string {
 		}
 		squares := make([]string, 5)
 		for level := range squares {
-			squares[level] = usageHeat(level).Render(usageSquare)
+			squares[level] = usageHeat(level).Render(chrome.Icon.UsageDay)
 		}
 		legend = chrome.DefaultStyles.Faint.Render("less ") + strings.Join(squares, " ") + chrome.DefaultStyles.Faint.Render(" more")
 	case usageWeekly, usageCumulative:
@@ -515,29 +523,7 @@ type usageModelTotal struct {
 // panels are the year's busiest models beside its weekdays, or the models
 // alone where the two do not fit side by side.
 func (p usageProfile) panels(cal usageCalendar, w, rows int) []string {
-	byModel := map[string]int64{}
-	var models []usageModelTotal
-	for _, line := range p.year.Lines {
-		if _, seen := byModel[line.Model]; !seen {
-			models = append(models, usageModelTotal{model: line.Model})
-		}
-		byModel[line.Model] += usageSize(line.UsageTotals)
-	}
-	var all int64
-	for i := range models {
-		models[i].tokens = byModel[models[i].model]
-		all += models[i].tokens
-	}
-	slices.SortStableFunc(models, func(a, b usageModelTotal) int {
-		switch {
-		case a.tokens > b.tokens:
-			return -1
-		case a.tokens < b.tokens:
-			return 1
-		}
-		return strings.Compare(a.model, b.model)
-	})
-	models = models[:min(len(models), rows)]
+	models, all := p.modelTotals(rows)
 
 	var weekdays [7]int64
 	for _, day := range cal.days {
@@ -586,18 +572,7 @@ func (p usageProfile) panels(cal usageCalendar, w, rows int) []string {
 		week = append(week, chrome.DefaultStyles.Faint.Render(names[i])+" "+ink.Render(usageHBar(weekdays[i], busiest, max(4, right-12)))+" "+
 			chrome.DefaultStyles.Muted.Render(fmt.Sprintf("%6s", usageUnits(weekdays[i]))))
 	}
-	out := make([]string, max(len(block), len(week)))
-	for i := range out {
-		var l, r string
-		if i < len(block) {
-			l = block[i]
-		}
-		if i < len(week) {
-			r = week[i]
-		}
-		out[i] = l + strings.Repeat(" ", max(0, left-ansi.StringWidth(l))) + "   " + r
-	}
-	return out
+	return joinColumns(block, week, left)
 }
 
 // tabsText names the screen's two views, the current one in bold.
@@ -690,4 +665,48 @@ func (m *UsageModel) settleYear(msg usageYearMsg) UsageModel {
 	}
 	m.profile.year, m.profile.loaded = msg.Year, true
 	return *m
+}
+
+// modelTotals is the year's models by tokens, largest first, at most rows of
+// them, and the tokens of every model.
+func (p usageProfile) modelTotals(rows int) ([]usageModelTotal, int64) {
+	byModel := map[string]int64{}
+	var models []usageModelTotal
+	for _, line := range p.year.Lines {
+		if _, seen := byModel[line.Model]; !seen {
+			models = append(models, usageModelTotal{model: line.Model})
+		}
+		byModel[line.Model] += usageSize(line.UsageTotals)
+	}
+	var all int64
+	for i := range models {
+		models[i].tokens = byModel[models[i].model]
+		all += models[i].tokens
+	}
+	slices.SortStableFunc(models, func(a, b usageModelTotal) int {
+		switch {
+		case a.tokens > b.tokens:
+			return -1
+		case a.tokens < b.tokens:
+			return 1
+		}
+		return strings.Compare(a.model, b.model)
+	})
+	return models[:min(len(models), rows)], all
+}
+
+// joinColumns sets right beside left, which is padded to width.
+func joinColumns(left, right []string, width int) []string {
+	out := make([]string, max(len(left), len(right)))
+	for i := range out {
+		var l, r string
+		if i < len(left) {
+			l = left[i]
+		}
+		if i < len(right) {
+			r = right[i]
+		}
+		out[i] = l + strings.Repeat(" ", max(0, width-ansi.StringWidth(l))) + "   " + r
+	}
+	return out
 }

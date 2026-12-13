@@ -1,0 +1,49 @@
+package tui
+
+import (
+	"context"
+
+	"albedo/cli/internal/daemon"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+// Account availability (albedo-suite): ctrl+t switches a saved account off
+// and on without signing it out.
+
+// toggleable reports a saved model or key account the user can switch off
+// and on; environment accounts and tool sign-ins have no switch.
+func toggleable(a daemon.Account) bool {
+	return a.Source != "env" && a.Kind != "service"
+}
+
+// toggleVerb is what ctrl+t does to an account.
+func toggleVerb(a daemon.Account) string {
+	if a.Disabled {
+		return "enable"
+	}
+	return "disable"
+}
+
+// toggleAccount switches one account off or on, leaving the rest of its
+// service and every setup as they are, then re-reads what the daemon holds.
+func (m *LoginModel) toggleAccount(a daemon.Account) tea.Cmd {
+	enabled := a.Disabled
+	m.Error, m.Status = "", ""
+	verb := "disabling "
+	if enabled {
+		verb = "enabling "
+	}
+	m.listBusy = verb + a.Label + "…"
+	m.focus = rowAccount + a.ID
+	m.buildChoosePicker()
+	m.Step = StepSaving
+	// The toggle supersedes any list read still in flight, whose answer would
+	// put back the account's state from before it.
+	m.Generation = nextPageGeneration()
+	conn, id := m.Conn, a.ID
+	return m.reloadCmd(func(ctx context.Context) error {
+		_, err := daemon.SetAccountEnabled(ctx, conn, id, enabled)
+		return err
+	})
+}

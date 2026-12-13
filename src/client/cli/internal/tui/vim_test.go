@@ -31,6 +31,7 @@ func vimKeys(m *ChatModel, keys ...string) {
 }
 
 func TestVimModesAndUndo(t *testing.T) {
+	normalComposer(t)
 	m := newTestChatModel(t, &daemon.Session{ID: "s"})
 	m.SetSize(80, 24)
 	if m.vimMode() != "NORMAL" {
@@ -150,6 +151,7 @@ func TestVimMultilineUnicode(t *testing.T) {
 }
 
 func TestVimFooter(t *testing.T) {
+	normalComposer(t)
 	saveBase16State(t)
 	original := chrome.DefaultStyles
 	for _, themed := range []bool{false, true} {

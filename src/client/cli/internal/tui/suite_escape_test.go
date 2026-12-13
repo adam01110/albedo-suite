@@ -63,6 +63,7 @@ func suiteInterruptResult(t *testing.T, cmd tea.Cmd) ChatInterruptMsg {
 }
 
 func TestSuiteEscapeRestoresOnlyCancelledInputs(t *testing.T) {
+	normalComposer(t)
 	for _, state := range []string{"requested", "already_ended"} {
 		t.Run(state, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +152,7 @@ func TestSuiteEscapeRejectsFailedOrStaleRecovery(t *testing.T) {
 }
 
 func TestSuiteEscapeDeferredUntilSendAccepted(t *testing.T) {
+	normalComposer(t)
 	m := newTestChatModel(t, &daemon.Session{ID: "s"})
 	m.SetSize(80, 24)
 	m.isSending = true

@@ -172,15 +172,6 @@ func SaveAndSelectProvider(ctx context.Context, conn *Connection, name string, p
 	return saveProvider(ctx, conn, name, profile, etag, true, false)
 }
 
-// SaveSignedInProvider saves the profile a browser sign-in produced and removes a
-// saved api key the profile still carries: an omitted key is kept by the daemon,
-// so a provider whose only credential is a stored sign-in account sends an
-// explicit null. Without a clear, the leftover key refuses every later turn and
-// the refusal's instruction to sign in again cannot take effect.
-func SaveSignedInProvider(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string, selectDefault bool) error {
-	return saveProvider(ctx, conn, name, profile, etag, selectDefault, true)
-}
-
 func saveProvider(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string, selectDefault, clearKey bool) error {
 	profilePatch := protocol.ProviderProfilePatch{
 		Extension: protocol.SetPatch(profile.Extension), Endpoint: nullablePatch(optionalText(profile.BaseURL)),
@@ -211,12 +202,6 @@ func saveProvider(ctx context.Context, conn *Connection, name string, profile co
 
 // RenameProvider renames a saved profile. The default profile, its saved key
 // and every session on it follow the new name.
-func SetProviderEnabled(ctx context.Context, conn *Connection, name string, enabled bool, etag string) error {
-	var change protocol.ProviderSettingsChange
-	return patchSettingsGroup(ctx, conn, "providers", etag,
-		map[string]any{"profiles": map[string]any{name: map[string]any{"enabled": enabled}}}, &change)
-}
-
 func RenameProvider(ctx context.Context, conn *Connection, from, to, etag string) error {
 	var change protocol.ProviderSettingsChange
 	return patchSettingsGroup(ctx, conn, "providers", etag, protocol.ProviderSettingsPatch{Renames: protocol.SetPatch(map[string]string{from: to})}, &change)

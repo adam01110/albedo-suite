@@ -99,21 +99,16 @@ type liveRowsKey struct {
 const liveFrame = 120 * time.Millisecond
 
 type ChatModel struct {
-	openingPreview    []HistoryEntry
-	transcript        transcriptState
-	Renderer          TranscriptRenderer
-	liveDrawn         time.Time
-	streamCtx         context.Context
-	Usage             *daemon.Usage
-	progressByCallID  map[string]*daemon.ToolProgress
-	eventChan         chan streamDelivery
-	activityEnded     bool
-	activityRemainder PageRow
-	// activityTools counts tool calls in loaded history and live work.
-	activityTools int
-	// sessionTools is the daemon's whole-session tool count, which history
-	// outside the loaded pages cannot change; nil falls back to activityTools.
-	sessionTools *int
+	chatSuite
+
+	openingPreview   []HistoryEntry
+	transcript       transcriptState
+	Renderer         TranscriptRenderer
+	liveDrawn        time.Time
+	streamCtx        context.Context
+	Usage            *daemon.Usage
+	progressByCallID map[string]*daemon.ToolProgress
+	eventChan        chan streamDelivery
 	// window is the context window of windowModel, read once per model so
 	// the footer can say how full the context is.
 	window             *int
@@ -124,10 +119,9 @@ type ChatModel struct {
 	openBrowser        func(string)
 	// termsFor is the terms warning a message on a profile still owes, if
 	// any; terms holds termsHeld back until it is answered.
-	termsFor           func(profile string) *daemon.Terms
-	terms              *termsBox
-	History            *BoundedHistory
-	toolImageSelection *toolImageSelection
+	termsFor func(profile string) *daemon.Terms
+	terms    *termsBox
+	History  *BoundedHistory
 	// Selection coordinates use frameLines, the whole transcript as last
 	// drawn, so a selection can extend beyond the viewport.
 	dragAnchor   *Point
@@ -216,7 +210,6 @@ type ChatModel struct {
 	liveInterval      time.Duration
 	// layoutSidebar is the sidebar width the last layout reserved.
 	layoutSidebar      int
-	vim                vimState
 	effortSelected     int
 	Generation         int64
 	copyStatusRevision uint64
@@ -256,11 +249,6 @@ type ChatModel struct {
 	// blurred is set while the terminal reports it is unfocused, where a face
 	// nobody sees is not worth a frame.
 	blurred bool
-	// notifyMode, notifyTitle and notifyPending drive turn notifications; see
-	// chat_notify.go. notifyTitle names the session when one is sent.
-	notifyMode    notifyMode
-	notifyTitle   func() string
-	notifyPending string
 	// rebuilding defers trimming until a re-render has placed the reading position.
 	rebuilding bool
 	// olderMore reports whether transcript rows precede olderBefore.
@@ -269,7 +257,6 @@ type ChatModel struct {
 	loadingOlder      bool
 	isSending         bool
 	interruptDeferred bool
-	interruptPending  bool
 	sentHere          bool
 	movedFailed       bool
 	// graphemes says the terminal measures grapheme clusters (mode 2027),
@@ -327,12 +314,11 @@ func NewChatModel(session *daemon.Session, client *daemon.ChatClient) ChatModel 
 		moved:        session.Moved,
 		movePending:  session.MovePending,
 		client:       client,
-		notifyMode:   turnNotifyMode(),
+		chatSuite:    newChatSuite(),
 		History:      bh,
 		Renderer:     TranscriptRenderer{Workspace: session.Workspace, highlights: &highlightCache{}},
 		Viewport:     vp,
 		TextArea:     ta,
-		vim:          vimState{normal: true},
 		CommandMenu:  NewCommandMenuModel(),
 		Flags:        DisplayFlags{Diffs: true},
 		Follow:       true,
@@ -526,7 +512,7 @@ func (m *ChatModel) hasLiveStatusActivity() bool {
 
 func (m *ChatModel) settleIdleStatus() {
 	m.settleActiveStream()
-	m.observeActivity(daemon.StreamEvent{Type: daemon.EventTurnCompleted})
+	m.endActivity(false)
 	m.clearAction()
 	if m.transcript.turn != nil && m.transcript.turn.begun() {
 		ends := m.transcript.closeTurn(false)
@@ -627,7 +613,7 @@ func (m *ChatModel) handleStreamStateMsg(msg tea.Msg) (tea.Cmd, bool) {
 		return m.handleStreamResultMsg(msg), true
 	case ChatStreamClosedMsg:
 		if msg.SessionID == m.SessionID && msg.Generation == m.Generation {
-			m.observeActivity(daemon.StreamEvent{Type: daemon.EventRetry})
+			m.endActivity(false)
 			m.clearAction()
 			m.refreshViewportContent()
 		}
@@ -714,7 +700,7 @@ func (m *ChatModel) handleStreamResultMsg(msg ChatStreamResultMsg) tea.Cmd {
 	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamStopped {
 		return nil
 	}
-	m.observeActivity(daemon.StreamEvent{Type: daemon.EventRetry})
+	m.endActivity(false)
 	m.clearAction()
 	if msg.Recovering {
 		m.AddNotice(fmt.Sprintf("Stream data could not be read; refreshing history: %v", msg.Err))

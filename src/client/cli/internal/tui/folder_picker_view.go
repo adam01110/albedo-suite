@@ -686,7 +686,7 @@ func repoLine(r *daemon.Repo, now time.Time) string {
 		parts = append(parts, chrome.DefaultStyles.Agent.Render(chrome.Icon.Branch+" "+cmp.Or(r.Branch, r.Commit)))
 	}
 	if r.Changed != nil && *r.Changed > 0 {
-		parts = append(parts, chrome.DefaultStyles.Warning.Render(fmt.Sprintf("✎ %d", *r.Changed)))
+		parts = append(parts, chrome.DefaultStyles.Warning.Render(fmt.Sprintf("%s %d", chrome.Icon.Changed, *r.Changed)))
 	}
 	if r.Touched != nil {
 		parts = append(parts, chrome.DefaultStyles.Faint.Render(svCompactAge(r.Touched, now)))
@@ -734,7 +734,7 @@ func folderTree(p daemon.FolderPreview, children, top int) []string {
 			s = chrome.LanguageStyle(n.Language, colors[n.Language]).Render(n.Name)
 		}
 		if n.Changed > 0 {
-			s += "  " + chrome.DefaultStyles.Faint.Render(fmt.Sprintf("✎ %d", n.Changed))
+			s += "  " + chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%s %d", chrome.Icon.Changed, n.Changed))
 		}
 		return s
 	}

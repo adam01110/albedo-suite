@@ -10,7 +10,6 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
-	"slices"
 	"strconv"
 	"testing"
 
@@ -111,63 +110,6 @@ func TestPropToolEventDecode(t *testing.T) {
 			fail("session tool calls", *decoded.SessionToolCalls, *want.sessionToolCalls)
 		}
 	}
-}
-
-// TestPropGlancesOrder checks the sidebar order against an independent rule:
-// titles ascending, except that the mcp list follows skills.
-func TestPropGlancesOrder(t *testing.T) {
-	titles := []string{"mcp", "skills", "tasks", "active work", "scheduled", ""}
-	r := propSeed(2)
-	for i := range 500 {
-		var wire []protocol.Glance
-		var wantTitles []string
-		for n := r.Intn(7); n > 0; n-- {
-			title := titles[r.Intn(len(titles))]
-			wire = append(wire, protocol.Glance{Title: title})
-			wantTitles = append(wantTitles, title)
-		}
-		var got []string
-		for _, glance := range glancesValue(wire) {
-			got = append(got, glance.Title)
-		}
-		if len(got) != len(wantTitles) {
-			t.Fatalf("case %d: %v lost entries: %v", i, wantTitles, got)
-		}
-		sortedWant := slices.Clone(wantTitles)
-		slices.Sort(sortedWant)
-		sortedGot := slices.Clone(got)
-		slices.Sort(sortedGot)
-		if !slices.Equal(sortedWant, sortedGot) {
-			t.Fatalf("case %d: multiset %v != %v", i, sortedGot, sortedWant)
-		}
-		for a := range got {
-			for b := a + 1; b < len(got); b++ {
-				if glanceBefore(got[b], got[a]) {
-					t.Fatalf("case %d: order %v puts %q before %q", i, got, got[a], got[b])
-				}
-			}
-		}
-		skills, mcp := slices.Index(got, "skills"), slices.Index(got, "mcp")
-		if skills >= 0 && mcp >= 0 && mcp < skills {
-			t.Fatalf("case %d: order %v puts mcp before skills", i, got)
-		}
-	}
-}
-
-// glanceBefore reports whether the documented sidebar order puts a before b:
-// titles ascending, except that the mcp list follows skills.
-func glanceBefore(a, b string) bool {
-	switch {
-	case a == b:
-		return false
-	case a == "skills" && b == "mcp":
-		return true
-	case a == "mcp":
-		return b > "skills"
-	case b == "mcp":
-		return a < "skills"
-	}
-	return a < b
 }
 
 // TestPropSessionTotals checks that the daemon's whole-session cost and tool

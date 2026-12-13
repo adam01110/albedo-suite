@@ -29,6 +29,7 @@ func yankClipboardMessage(t *testing.T, cmd tea.Cmd) tea.Msg {
 }
 
 func TestVimYanksWriteSystemClipboard(t *testing.T) {
+	normalComposer(t)
 	for _, tc := range []struct{ name, text, keys, want string }{
 		{"line", "one two", "yy", "one two\n"},
 		{"word", "one two", "yw", "one "},
@@ -67,6 +68,7 @@ func TestVimYanksWriteSystemClipboard(t *testing.T) {
 }
 
 func TestVimDeletesWriteSystemClipboard(t *testing.T) {
+	normalComposer(t)
 	for _, tc := range []struct{ name, text, keys, want, left string }{
 		{"line", "one\ntwo", "dd", "one\n", "two"},
 		{"counted lines", "one\ntwo\nthree", "2dd", "one\ntwo\n", "three"},
@@ -96,6 +98,7 @@ func TestVimDeletesWriteSystemClipboard(t *testing.T) {
 }
 
 func TestVimRepeatedFindYankWritesClipboard(t *testing.T) {
+	normalComposer(t)
 	m := newTestChatModel(t, &daemon.Session{ID: "s"})
 	m.SetSize(80, 24)
 	m.TextArea.SetValue("a,b,c")

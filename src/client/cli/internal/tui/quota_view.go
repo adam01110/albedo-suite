@@ -177,7 +177,7 @@ func quotaTag(r daemon.QuotaObservation, at time.Time) string {
 	case quotaUnknown:
 		return chrome.DefaultStyles.Faint.Render("no percentage")
 	case quotaFresh, quotaOld:
-		percent := max(0, min(100, 100-*r.UsedPercent))
+		percent := quotaLeft(*r.UsedPercent)
 		seen, _ := parseStamp(r.ObservedAt)
 		note := ""
 		switch resets, ok := resetOf(r); {
@@ -205,7 +205,7 @@ func (m *QuotaModel) summary(r daemon.QuotaObservation) string {
 	case quotaUnknown:
 		parts = append(parts, "no percentage reported")
 	case quotaFresh, quotaOld:
-		parts = append(parts, fmt.Sprintf("%.0f%% left", max(0, min(100, 100-*r.UsedPercent))))
+		parts = append(parts, fmt.Sprintf("%.0f%% left", quotaLeft(*r.UsedPercent)))
 		if resets, ok := resetOf(r); ok && resets.After(m.at) {
 			parts = append(parts, "resets in "+quotaSpan(resets.Sub(m.at)))
 		}
@@ -232,7 +232,7 @@ func (m *QuotaModel) detailsFacts(r daemon.QuotaObservation, width int) []string
 	seen, _ := parseStamp(r.ObservedAt)
 	var facts []string
 	if r.UsedPercent != nil {
-		left := fmt.Sprintf("%.0f%%", max(0, min(100, 100-*r.UsedPercent)))
+		left := fmt.Sprintf("%.0f%%", quotaLeft(*r.UsedPercent))
 		if window := quotaWindow(r); window != "" {
 			left += " of the " + window + " window"
 		}
@@ -337,7 +337,7 @@ func quotaSpark(points []quotaPoint, from, to time.Time, width int) []string {
 		if !seen || end.Sub(lastAt) > quotaStale {
 			continue
 		}
-		remaining := max(0, min(100, 100-last))
+		remaining := quotaLeft(last)
 		level := int(math.Round(remaining / 100 * 16))
 		if remaining > 0 {
 			level = max(level, 1)

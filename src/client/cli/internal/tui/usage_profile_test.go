@@ -8,6 +8,7 @@ import (
 	"albedo/cli/internal/testutil/tuishots"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chrome"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -107,7 +108,7 @@ func TestUsageProfileTabDrawsStatsCalendarAndPanels(t *testing.T) {
 				t.Fatalf("%s: row of %d cells: %q", size.name, w, line)
 			}
 		}
-		for _, want := range []string{"profile", "Token activity", usageSquare, "Mon", "less"} {
+		for _, want := range []string{"profile", "Token activity", chrome.Icon.UsageDay, "Mon", "less"} {
 			if !strings.Contains(plain, want) {
 				t.Fatalf("%s: no %q in\n%s", size.name, want, plain)
 			}

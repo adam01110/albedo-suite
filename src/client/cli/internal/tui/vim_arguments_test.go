@@ -7,6 +7,7 @@ import (
 )
 
 func TestVimLiteralArguments(t *testing.T) {
+	normalComposer(t)
 	for _, tc := range []struct {
 		name, text string
 		pos        int

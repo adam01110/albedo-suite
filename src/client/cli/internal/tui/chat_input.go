@@ -404,9 +404,7 @@ func (m *ChatModel) handleMouseMsg(msg tea.MouseMsg) tea.Cmd {
 		}
 		return nil
 	}
-	// A motion outside a drag moves nothing, so it skips measuring the
-	// composer, which walks every row of a long draft (albedo-suite).
-	if _, ok := msg.(tea.MouseMotionMsg); ok && !m.composerDragging && m.dragAnchor == nil {
+	if m.idleMotion(msg) {
 		return nil
 	}
 	layout := m.chatLayout()
@@ -907,28 +905,4 @@ func (m *ChatModel) dispatchFallbackSlashCommand(trimmed string, emit func(tea.M
 		cmdName, cmdArgs, _ := strings.Cut(trimmed, " ")
 		emit(ChatExecuteCommandMsg{Name: cmdName, Args: cmdArgs})
 	}
-}
-
-func (m *ChatModel) vimComposerEdited(before vimSnapshot) {
-	if before.text == m.TextArea.Value() {
-		return
-	}
-	if m.vim.normal {
-		m.vimRemember(before)
-	} else if m.vim.insert == nil {
-		m.vim.insert = &before
-	}
-}
-
-func (m *ChatModel) vimSubmitted() {
-	m.vim.undo, m.vim.redo, m.vim.insert = nil, nil, nil
-	m.vim.resetInput()
-	// Attachment numbers are reused after submission, so the register expires.
-	m.vim.register, m.vim.linewise = "", false
-}
-
-// trackComposerEdit captures the pre-edit cursor only at a mutation boundary.
-func (m *ChatModel) trackComposerEdit() func() {
-	before := m.vimSnapshot()
-	return func() { m.vimComposerEdited(before) }
 }
