@@ -86,6 +86,9 @@
         touch $out
       '';
 
+    # Upstream's Python complexity limit, over the suite's overlaid modules too.
+    checks.python-complexity = runtime.pythonComplexity;
+
     checks.overlay-tree =
       runCommand "albedo-overlay-tree-tests" {
         nativeBuildInputs = [

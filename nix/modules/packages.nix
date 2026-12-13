@@ -252,6 +252,8 @@
             # Upstream's Gleam lint, built from the overlaid tree so the suite's
             # reviewed registrations count.
             lint = upstreamPackages.albedo-lint;
+            # Upstream's complexipy check over the overlaid Python.
+            pythonComplexity = built.checks.${system}.python-complexity;
           }
           # The same composite without suite notices, which link the whole
           # tree, so E2E checks survive docs, test and Nix edits.

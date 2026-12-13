@@ -7,9 +7,9 @@ import os
 import re
 import signal
 import stat
-lazy import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+lazy import tempfile
 
 MAX_FILES = 1024
 MAX_BYTES = 16 * 1024 * 1024
@@ -149,35 +149,51 @@ def _commands(
     assert root is not None
     directory = path.parent
     while True:
-        for name in ("treefmt.toml", ".treefmt.toml"):
-            config = directory / name
-            if config.is_file():
-                _canonical(config)
-                command = _argv(_STATE.config.get("treefmt"))
-                config_file = context / config.relative_to(root) if context else config
-                return [
-                    (
-                        [
-                            *command,
-                            "--no-cache",
-                            "--config-file",
-                            str(config_file),
-                            "--tree-root",
-                            str(context or root),
-                            "--",
-                            str(staged),
-                        ],
-                        context / directory.relative_to(root) if context else directory,
-                    )
-                ]
-        if (directory / "flake.nix").is_file():
-            _canonical(directory / "flake.nix")
-            command = _argv(_STATE.config.get("nix"))
-            return [([*command, "fmt", "--", str(staged)], directory)]
+        commands = _project_commands(directory, staged, context)
+        if commands is not None:
+            return commands
         if directory == root:
             break
         directory = directory.parent
     return [] if project_only else _file_commands(path, staged)
+
+
+def _project_commands(
+    directory: Path, staged: Path, context: Path | None
+) -> list[tuple[list[str], Path]] | None:
+    """The project formatter configured in `directory`, if it has one."""
+    for name in ("treefmt.toml", ".treefmt.toml"):
+        config = directory / name
+        if config.is_file():
+            return [_treefmt_command(config, directory, staged, context)]
+    if (directory / "flake.nix").is_file():
+        _canonical(directory / "flake.nix")
+        command = _argv(_STATE.config.get("nix"))
+        return [([*command, "fmt", "--", str(staged)], directory)]
+    return None
+
+
+def _treefmt_command(
+    config: Path, directory: Path, staged: Path, context: Path | None
+) -> tuple[list[str], Path]:
+    root = _STATE.root
+    assert root is not None
+    _canonical(config)
+    command = _argv(_STATE.config.get("treefmt"))
+    config_file = context / config.relative_to(root) if context else config
+    return (
+        [
+            *command,
+            "--no-cache",
+            "--config-file",
+            str(config_file),
+            "--tree-root",
+            str(context or root),
+            "--",
+            str(staged),
+        ],
+        context / directory.relative_to(root) if context else directory,
+    )
 
 
 def _snapshot(destination: Path, paths: list[Path]) -> None:
@@ -185,15 +201,8 @@ def _snapshot(destination: Path, paths: list[Path]) -> None:
     links."""
     root = _STATE.root
     assert root is not None
-    directories = {root}
+    directories = _context_directories(root, paths)
     targets = set(paths)
-    for path in paths:
-        directory = path.parent
-        while directory.is_relative_to(root):
-            directories.add(directory)
-            if directory == root:
-                break
-            directory = directory.parent
     count = 0
     for directory in sorted(directories):
         target_directory = destination / directory.relative_to(root)
@@ -204,13 +213,32 @@ def _snapshot(destination: Path, paths: list[Path]) -> None:
             count += 1
             if count > MAX_CONTEXT_FILES:
                 raise ValueError("formatter project context exceeds 20000 entries")
-            target = target_directory / source.name
-            if source in targets:
-                data, postimage = _read(source)
-                target.write_bytes(data)
-                target.chmod(stat.S_IMODE(postimage.identity[2]))
-            else:
-                target.symlink_to(source)
+            _stage_entry(
+                source, target_directory / source.name, staged=source in targets
+            )
+
+
+def _context_directories(root: Path, paths: list[Path]) -> set[Path]:
+    """The root and every directory between it and a target."""
+    directories = {root}
+    for path in paths:
+        directory = path.parent
+        while directory.is_relative_to(root):
+            directories.add(directory)
+            if directory == root:
+                break
+            directory = directory.parent
+    return directories
+
+
+def _stage_entry(source: Path, target: Path, *, staged: bool) -> None:
+    """Copy a tracked target's postimage; link anything else read-through."""
+    if staged:
+        data, postimage = _read(source)
+        target.write_bytes(data)
+        target.chmod(stat.S_IMODE(postimage.identity[2]))
+    else:
+        target.symlink_to(source)
 
 
 def _file_commands(path: Path, staged: Path) -> list[tuple[list[str], Path]]:
@@ -450,6 +478,25 @@ async def _format(
         _STATE.versions.pop(path, None)
 
 
+def _adopt(batch: _Batch, selected: set[Path]) -> None:
+    """Enroll the selected files, reporting those changed since tracking."""
+    pending = _STATE.pending
+    for path in sorted(selected):
+        current = _read(path)[1]
+        if path in pending and pending[path] != current:
+            batch.reconciled.append(str(path))
+        record(path)
+
+
+def _job(path: Path, entry: Postimage | str, generation: int | None) -> _Work:
+    """Format work for a file whose disk state still matches its postimage."""
+    expected = _postimage(entry)
+    original, current = _read(path)
+    if current != expected:
+        raise ValueError(f"formatter refuses concurrent change: {path}")
+    return _Work(path, expected, generation, original)
+
+
 async def _batch(batch: _Batch, paths: set[Path] | None, *, adopt: bool) -> None:
     root = _STATE.root
     assert root is not None
@@ -460,11 +507,7 @@ async def _batch(batch: _Batch, paths: set[Path] | None, *, adopt: bool) -> None
     if len(set(pending) | selected) > MAX_FILES:
         raise ValueError("formatter tracking capacity exceeded before enrollment")
     if adopt:
-        for path in sorted(selected):
-            current = _read(path)[1]
-            if path in pending and pending[path] != current:
-                batch.reconciled.append(str(path))
-            record(path)
+        _adopt(batch, selected)
     work = [
         (path, expected, _STATE.versions.get(path))
         for path, expected in list(pending.items())
@@ -473,11 +516,7 @@ async def _batch(batch: _Batch, paths: set[Path] | None, *, adopt: bool) -> None
     with tempfile.TemporaryDirectory(prefix="albedo-project-format-") as project:
         project_context = None
         for path, entry, generation in work:
-            expected = _postimage(entry)
-            original, current = _read(path)
-            if current != expected:
-                raise ValueError(f"formatter refuses concurrent change: {path}")
-            job = _Work(path, expected, generation, original)
+            job = _job(path, entry, generation)
             if _commands(path, path, project_only=True):
                 if project_context is None:
                     project_context = Path(project) / "workspace"

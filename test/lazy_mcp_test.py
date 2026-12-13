@@ -62,8 +62,10 @@ class LazyMcpTests(unittest.TestCase):
             servers["filtered"].update(
                 enabledTools=["echo", "denied"], disabledTools=["denied"]
             )
-            servers["broken"]["startupTimeoutMs"] = 1000
-            (self.markers / "broken" / "delay").write_text("5")
+            # The timeout leaves a loaded host time to start the server and
+            # write its marker; the held handshake still outlasts it.
+            servers["broken"]["startupTimeoutMs"] = 4000
+            (self.markers / "broken" / "delay").write_text("30")
             self.settings = {"mcp": {"servers": servers, "retryMs": 1}}
             if self.lazy:
                 self.settings["mcp"]["lazy"] = True
@@ -218,15 +220,16 @@ assert 'echo' in [op.tool for op in await mcp.tools()]
         self.turn("""
 try:
     await mcp.load('broken')
-except Exception:
-    pass
+except Exception as error:
+    failure = str(error)
 else:
     raise AssertionError('held handshake should time out')
+assert "MCP server 'broken' is unavailable" in failure, failure
 assert all(not s.loaded for s in await mcp.servers())
 assert await mcp.tools() == []
 """)
         failed = self.starts("broken")
-        self.assertTrue(failed)
+        self.assertTrue(failed, "the timed-out load never started the server")
         self.stopped(failed)
         (self.markers / "broken" / "delay").unlink()
         self.turn("assert await mcp.load('broken')")

@@ -348,44 +348,60 @@ def parse(
     linter: Linter, path: Path, cwd: Path, stdout: str, stderr: str
 ) -> tuple[int, list[Finding]]:
     """Return the raw result count and the findings that describe `path`."""
-    raw = 0
-    findings: list[Finding] = []
     if linter.format == "regex":
-        assert linter.pattern is not None
-        for match in linter.pattern.finditer(stdout + "\n" + stderr):
-            raw += 1
-            groups = match.groupdict()
-            finding = _finding(linter, path, cwd, groups.pop("path", None), **groups)
-            if finding is not None:
-                findings.append(finding)
-        return raw, findings
+        return _parse_regex(linter, path, cwd, stdout + "\n" + stderr)
     if not stdout.strip():
         return 0, []
-    document = json.loads(stdout)
-    for run in document.get("runs") or []:
-        for result in run.get("results") or []:
-            raw += 1
-            location = ((result.get("locations") or [{}])[0] or {}).get(
-                "physicalLocation"
-            ) or {}
-            region = location.get("region") or {}
-            message = result.get("message") or {}
-            finding = _finding(
-                linter,
-                path,
-                cwd,
-                _sarif_path((location.get("artifactLocation") or {}).get("uri")),
-                line=region.get("startLine"),
-                column=region.get("startColumn"),
-                endLine=region.get("endLine"),
-                endColumn=region.get("endColumn"),
-                severity=result.get("level") or "warning",
-                code=result.get("ruleId"),
-                message=message.get("text") or message.get("markdown"),
-            )
-            if finding is not None:
-                findings.append(finding)
+    return _parse_sarif(linter, path, cwd, stdout)
+
+
+def _parse_regex(
+    linter: Linter, path: Path, cwd: Path, output: str
+) -> tuple[int, list[Finding]]:
+    assert linter.pattern is not None
+    raw = 0
+    findings: list[Finding] = []
+    for match in linter.pattern.finditer(output):
+        raw += 1
+        groups = match.groupdict()
+        finding = _finding(linter, path, cwd, groups.pop("path", None), **groups)
+        if finding is not None:
+            findings.append(finding)
     return raw, findings
+
+
+def _parse_sarif(
+    linter: Linter, path: Path, cwd: Path, stdout: str
+) -> tuple[int, list[Finding]]:
+    document = json.loads(stdout)
+    results = [
+        result
+        for run in document.get("runs") or []
+        for result in run.get("results") or []
+    ]
+    findings: list[Finding] = []
+    for result in results:
+        location = ((result.get("locations") or [{}])[0] or {}).get(
+            "physicalLocation"
+        ) or {}
+        region = location.get("region") or {}
+        message = result.get("message") or {}
+        finding = _finding(
+            linter,
+            path,
+            cwd,
+            _sarif_path((location.get("artifactLocation") or {}).get("uri")),
+            line=region.get("startLine"),
+            column=region.get("startColumn"),
+            endLine=region.get("endLine"),
+            endColumn=region.get("endColumn"),
+            severity=result.get("level") or "warning",
+            code=result.get("ruleId"),
+            message=message.get("text") or message.get("markdown"),
+        )
+        if finding is not None:
+            findings.append(finding)
+    return len(results), findings
 
 
 async def lint(linter: Linter, path: Path) -> list[Finding]:
@@ -433,6 +449,23 @@ class _Report:
     versions: dict[Path, int] = field(default_factory=dict)
 
 
+def _collect(
+    jobs: list[tuple[Path, Linter]],
+    outcomes: list[list[Finding] | Exception],
+    report: _Report,
+) -> set[Path]:
+    """Add each linter's findings or failure to `report`; return failed paths."""
+    failed = set()
+    for (path, linter), outcome in zip(jobs, outcomes, strict=True):
+        if isinstance(outcome, BaseException):
+            failed.add(path)
+            message = (str(outcome) or "linter timed out")[:MAX_ERROR]
+            report.failures.append(_failure(path, message, linter))
+        else:
+            report.findings.extend(outcome)
+    return failed
+
+
 async def _batch(paths: set[Path] | None, report: _Report) -> None:
     """Lint the selected pending files into `report`; files that failed or
     changed while their linters ran stay pending."""
@@ -457,14 +490,7 @@ async def _batch(paths: set[Path] | None, report: _Report) -> None:
     outcomes = await asyncio.gather(
         *(_one(gate, linter, path) for path, linter in jobs)
     )
-    failed = set()
-    for (path, linter), outcome in zip(jobs, outcomes, strict=True):
-        if isinstance(outcome, BaseException):
-            failed.add(path)
-            message = (str(outcome) or "linter timed out")[:MAX_ERROR]
-            report.failures.append(_failure(path, message, linter))
-        else:
-            report.findings.extend(outcome)
+    failed = _collect(jobs, outcomes, report)
     for path, version in work:
         if path not in before:
             continue

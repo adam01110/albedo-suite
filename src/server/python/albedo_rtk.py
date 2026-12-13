@@ -7,9 +7,9 @@ uses albedo_plugins.run.start, not the model-facing run entry point.
 """
 
 import os
-lazy import shutil
 from pathlib import Path
 from typing import Protocol
+lazy import shutil
 
 # RTK src/main.rs trailing_var_arg CLI and the corresponding single-run handlers.
 # Global options / toolchain selectors are deliberately outside this grammar.

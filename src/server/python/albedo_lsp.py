@@ -163,6 +163,38 @@ async def _finish_cleanup[T](operation: Coroutine[object, object, T]) -> T:
         raise
 
 
+def _header_length(line: bytes, length: int | None) -> int | None:
+    """Fold one LSP header line into the Content-Length seen so far."""
+    key, sep, value = line.partition(b":")
+    if not sep:
+        raise LspError("malformed LSP header")
+    if key.lower() != b"content-length":
+        return length
+    if length is not None:
+        raise LspError("duplicate Content-Length")
+    return int(value.strip())
+
+
+def _position(text: str, line: object, character: object) -> dict[str, int]:
+    """Validate a zero-based UTF-16 position against `text`."""
+    lines = text.split("\n")
+    if (
+        type(line) is not int
+        or type(character) is not int
+        or not 0 <= line < len(lines)
+        or character < 0
+    ):
+        raise ValueError("invalid zero-based UTF-16 position")
+    units = 0
+    for ch in lines[line].rstrip("\r"):
+        units += 2 if ord(ch) > 0xFFFF else 1
+        if units >= character:
+            break
+    if character not in {0, units}:
+        raise ValueError("UTF-16 position outside line or splitting surrogate pair")
+    return {"line": line, "character": character}
+
+
 class _Client:
     def __init__(self, config: Config, root: Path, cwd: Path) -> None:
         self.config, self.root, self.cwd = config, root, cwd
@@ -262,6 +294,17 @@ class _Client:
     async def frame(self) -> Message:
         """One framed JSON-RPC message from the server."""
         assert self.proc is not None and self.proc.stdout is not None
+        length = await self.content_length()
+        if length is None or not 0 < length <= MAX_BYTES:
+            raise LspError("invalid LSP frame size")
+        message = json.loads(await self.proc.stdout.readexactly(length))
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+            raise LspError("invalid LSP message")
+        return message
+
+    async def content_length(self) -> int | None:
+        """Read one header block and return its Content-Length, if any."""
+        assert self.proc is not None and self.proc.stdout is not None
         length = None
         total = 0
         while True:
@@ -272,20 +315,8 @@ class _Client:
             if total > 16384:
                 raise LspError("LSP header exceeds 16 KiB")
             if line == b"\r\n":
-                break
-            key, sep, value = line.partition(b":")
-            if not sep:
-                raise LspError("malformed LSP header")
-            if key.lower() == b"content-length":
-                if length is not None:
-                    raise LspError("duplicate Content-Length")
-                length = int(value.strip())
-        if length is None or not 0 < length <= MAX_BYTES:
-            raise LspError("invalid LSP frame size")
-        message = json.loads(await self.proc.stdout.readexactly(length))
-        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-            raise LspError("invalid LSP message")
-        return message
+                return length
+            length = _header_length(line, length)
 
     def publish(self, params: Message) -> None:
         """Keep a diagnostics publication for the open document version it names."""
@@ -354,31 +385,38 @@ class _Client:
         method = message["method"]
         params = message.get("params", {})
         reply: Message = {"id": message["id"]}
-        if method == "workspace/configuration":
-            items = params.get("items", [])
-            if not isinstance(items, list) or len(items) > 128:
-                raise LspError("invalid configuration request")
-            result = []
-            for item in items:
-                value = self.config["settings"]
-                for part in (
-                    item.get("section", "").split(".") if item.get("section") else []
-                ):
-                    value = value.get(part) if isinstance(value, dict) else None
-                result.append(value)
-            reply["result"] = result
-        elif method == "workspace/workspaceFolders":
-            reply["result"] = [{"uri": self.root.as_uri(), "name": self.root.name}]
-        elif method == "workspace/applyEdit":
-            reply["result"] = {
+        fixed: Message = {
+            "workspace/workspaceFolders": [
+                {"uri": self.root.as_uri(), "name": self.root.name}
+            ],
+            "workspace/applyEdit": {
                 "applied": False,
                 "failureReason": "read-only LSP client",
-            }
-        elif method == "window/workDoneProgress/create":
-            reply["result"] = None
+            },
+            "window/workDoneProgress/create": None,
+        }
+        if method == "workspace/configuration":
+            reply["result"] = self.configuration(params)
+        elif method in fixed:
+            reply["result"] = fixed[method]
         else:
             reply["error"] = {"code": -32601, "message": "unsupported client method"}
         await self.send(reply)
+
+    def configuration(self, params: Message) -> list[object]:
+        """Answer workspace/configuration from the configured settings."""
+        items = params.get("items", [])
+        if not isinstance(items, list) or len(items) > 128:
+            raise LspError("invalid configuration request")
+        result = []
+        for item in items:
+            value = self.config["settings"]
+            for part in (
+                item.get("section", "").split(".") if item.get("section") else []
+            ):
+                value = value.get(part) if isinstance(value, dict) else None
+            result.append(value)
+        return result
 
     async def sync(self, path: Path, text: str) -> int:
         uri = path.as_uri()
@@ -650,6 +688,16 @@ class Lsp:
     def snapshot(
         self, path: Path, method: str, line: object, character: object
     ) -> tuple[str, dict[str, int] | None]:
+        text = self.read_text(path)
+        positioned = method in ("hover", "definition", "references")
+        if positioned and (type(line) is not int or type(character) is not int):
+            raise ValueError("line and character must be UTF-16 integers")
+        if line is None and character is None:
+            return text, None
+        return text, _position(text, line, character)
+
+    def read_text(self, path: Path) -> str:
+        """Read a regular workspace file without following a final symlink."""
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as handle:
             opened = Path(f"/proc/self/fd/{handle.fileno()}").resolve(strict=True)
@@ -660,28 +708,7 @@ class Lsp:
             data = handle.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise LspError("LSP file exceeds 8 MiB")
-        text = data.decode("utf-8")
-        positioned = method in ("hover", "definition", "references")
-        if positioned and (type(line) is not int or type(character) is not int):
-            raise ValueError("line and character must be UTF-16 integers")
-        if line is None and character is None:
-            return text, None
-        lines = text.split("\n")
-        if (
-            type(line) is not int
-            or type(character) is not int
-            or not 0 <= line < len(lines)
-            or character < 0
-        ):
-            raise ValueError("invalid zero-based UTF-16 position")
-        units = 0
-        for ch in lines[line].rstrip("\r"):
-            units += 2 if ord(ch) > 0xFFFF else 1
-            if units >= character:
-                break
-        if character not in {0, units}:
-            raise ValueError("UTF-16 position outside line or splitting surrogate pair")
-        return text, {"line": line, "character": character}
+        return data.decode("utf-8")
 
     async def operation(
         self,
