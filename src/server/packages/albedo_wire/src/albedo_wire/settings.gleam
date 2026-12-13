@@ -611,6 +611,7 @@ pub type MCPAuth {
     step_up: option.Option(String),
     reason: option.Option(String),
     client: option.Option(MCPAuthClient),
+    client_issuer: option.Option(String),
   )
 }
 
@@ -628,6 +629,10 @@ pub fn encode_mcp_auth(value: MCPAuth) -> json.Json {
     albedo_wire.required(
       "client",
       json.nullable(value.client, encode_mcp_auth_client),
+    ),
+    albedo_wire.required(
+      "client_issuer",
+      json.nullable(value.client_issuer, json.string),
     ),
   ])
 }
@@ -707,6 +712,8 @@ pub type MCPDefinition {
     disabled_tools: List(String),
     startup_timeout_ms: Int,
     call_timeout_ms: Int,
+    max_call_timeout_ms: option.Option(Int),
+    protocol_version: option.Option(MCPDefinitionProtocolVersion),
     secret_presence: SecretPresence,
     auth: MCPAuth,
   )
@@ -757,6 +764,17 @@ pub fn encode_mcp_definition(value: MCPDefinition) -> json.Json {
     ),
     albedo_wire.required("call_timeout_ms", json.int(value.call_timeout_ms)),
     albedo_wire.required(
+      "max_call_timeout_ms",
+      json.nullable(value.max_call_timeout_ms, json.int),
+    ),
+    albedo_wire.required(
+      "protocol_version",
+      json.nullable(
+        value.protocol_version,
+        encode_mcp_definition_protocol_version,
+      ),
+    ),
+    albedo_wire.required(
       "secret_presence",
       encode_secret_presence(value.secret_presence),
     ),
@@ -795,6 +813,36 @@ pub fn encode_mcp_definition_transport(
   value: MCPDefinitionTransport,
 ) -> json.Json {
   json.string(mcp_definition_transport_to_string(value))
+}
+
+pub type MCPDefinitionProtocolVersion {
+  MCPDefinitionProtocolVersion20250326
+  MCPDefinitionProtocolVersion20241105
+}
+
+pub fn mcp_definition_protocol_version_to_string(
+  value: MCPDefinitionProtocolVersion,
+) -> String {
+  case value {
+    MCPDefinitionProtocolVersion20250326 -> "2025-03-26"
+    MCPDefinitionProtocolVersion20241105 -> "2024-11-05"
+  }
+}
+
+pub fn mcp_definition_protocol_version_from_string(
+  value: String,
+) -> Result(MCPDefinitionProtocolVersion, Nil) {
+  case value {
+    "2025-03-26" -> Ok(MCPDefinitionProtocolVersion20250326)
+    "2024-11-05" -> Ok(MCPDefinitionProtocolVersion20241105)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_mcp_definition_protocol_version(
+  value: MCPDefinitionProtocolVersion,
+) -> json.Json {
+  json.string(mcp_definition_protocol_version_to_string(value))
 }
 
 /// The `MCPSecretsPatch` schema.
@@ -869,13 +917,14 @@ pub type MCPSecretsPatchOauthClient {
   MCPSecretsPatchOauthClient(
     client_id: String,
     client_secret: albedo_wire.Patch(String),
+    issuer: albedo_wire.Patch(String),
   )
 }
 
 pub fn mcp_secrets_patch_oauth_client_decoder() -> decode.Decoder(
   MCPSecretsPatchOauthClient,
 ) {
-  albedo_wire.closed(["client_id", "client_secret"], {
+  albedo_wire.closed(["client_id", "client_secret", "issuer"], {
     use client_id <- decode.field(
       "client_id",
       albedo_wire.text(
@@ -890,9 +939,20 @@ pub fn mcp_secrets_patch_oauth_client_decoder() -> decode.Decoder(
       albedo_wire.Keep,
       albedo_wire.patch_decoder(albedo_wire.text_max(4096)),
     )
+    use issuer <- decode.optional_field(
+      "issuer",
+      albedo_wire.Keep,
+      albedo_wire.patch_decoder(albedo_wire.text(
+        min_length: 1,
+        max_length: option.Some(2048),
+        min_bytes: 0,
+        max_bytes: option.None,
+      )),
+    )
     decode.success(MCPSecretsPatchOauthClient(
       client_id: client_id,
       client_secret: client_secret,
+      issuer: issuer,
     ))
   })
 }
@@ -920,6 +980,8 @@ pub type MCPDefinitionPatch {
     disabled_tools: option.Option(List(String)),
     startup_timeout_ms: option.Option(Int),
     call_timeout_ms: option.Option(Int),
+    max_call_timeout_ms: albedo_wire.Patch(Int),
+    protocol_version: albedo_wire.Patch(MCPDefinitionPatchProtocolVersion),
     secrets: option.Option(MCPSecretsPatch),
   )
 }
@@ -943,6 +1005,8 @@ pub fn mcp_definition_patch_decoder() -> decode.Decoder(MCPDefinitionPatch) {
       "disabled_tools",
       "startup_timeout_ms",
       "call_timeout_ms",
+      "max_call_timeout_ms",
+      "protocol_version",
       "secrets",
     ],
     {
@@ -1053,6 +1117,21 @@ pub fn mcp_definition_patch_decoder() -> decode.Decoder(MCPDefinitionPatch) {
           option.Some,
         ),
       )
+      use max_call_timeout_ms <- decode.optional_field(
+        "max_call_timeout_ms",
+        albedo_wire.Keep,
+        albedo_wire.patch_decoder(albedo_wire.integer(
+          minimum: option.Some(1),
+          maximum: option.Some(3_600_000),
+        )),
+      )
+      use protocol_version <- decode.optional_field(
+        "protocol_version",
+        albedo_wire.Keep,
+        albedo_wire.patch_decoder(
+          mcp_definition_patch_protocol_version_decoder(),
+        ),
+      )
       use secrets <- decode.optional_field(
         "secrets",
         option.None,
@@ -1075,6 +1154,8 @@ pub fn mcp_definition_patch_decoder() -> decode.Decoder(MCPDefinitionPatch) {
         disabled_tools: disabled_tools,
         startup_timeout_ms: startup_timeout_ms,
         call_timeout_ms: call_timeout_ms,
+        max_call_timeout_ms: max_call_timeout_ms,
+        protocol_version: protocol_version,
         secrets: secrets,
       ))
     },
@@ -1118,6 +1199,44 @@ pub fn mcp_definition_patch_transport_decoder() -> decode.Decoder(
       decode.failure(
         MCPDefinitionPatchTransportStdio,
         "MCPDefinitionPatchTransport",
+      )
+  }
+}
+
+pub type MCPDefinitionPatchProtocolVersion {
+  MCPDefinitionPatchProtocolVersion20250326
+  MCPDefinitionPatchProtocolVersion20241105
+}
+
+pub fn mcp_definition_patch_protocol_version_to_string(
+  value: MCPDefinitionPatchProtocolVersion,
+) -> String {
+  case value {
+    MCPDefinitionPatchProtocolVersion20250326 -> "2025-03-26"
+    MCPDefinitionPatchProtocolVersion20241105 -> "2024-11-05"
+  }
+}
+
+pub fn mcp_definition_patch_protocol_version_from_string(
+  value: String,
+) -> Result(MCPDefinitionPatchProtocolVersion, Nil) {
+  case value {
+    "2025-03-26" -> Ok(MCPDefinitionPatchProtocolVersion20250326)
+    "2024-11-05" -> Ok(MCPDefinitionPatchProtocolVersion20241105)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn mcp_definition_patch_protocol_version_decoder() -> decode.Decoder(
+  MCPDefinitionPatchProtocolVersion,
+) {
+  use value <- decode.then(decode.string)
+  case mcp_definition_patch_protocol_version_from_string(value) {
+    Ok(found) -> decode.success(found)
+    Error(Nil) ->
+      decode.failure(
+        MCPDefinitionPatchProtocolVersion20250326,
+        "MCPDefinitionPatchProtocolVersion",
       )
   }
 }

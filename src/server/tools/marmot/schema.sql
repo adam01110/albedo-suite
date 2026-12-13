@@ -344,6 +344,15 @@ CREATE TABLE mcp_loads (
  last_at INTEGER NOT NULL,
  PRIMARY KEY(session, server)
 ) WITHOUT ROWID;
+CREATE TABLE mcp_resource_subscriptions (
+ session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+ server TEXT NOT NULL,
+ uri TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'connecting' CHECK(status IN ('connecting','listening','unavailable')),
+ detail TEXT,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(session, server, uri)
+) WITHOUT ROWID;
 CREATE TABLE migrations(name TEXT PRIMARY KEY,applied_at INTEGER NOT NULL);
 CREATE TABLE move_occurrences(move TEXT NOT NULL,kind TEXT NOT NULL,origin TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(move,kind,origin,key)) WITHOUT ROWID;
 CREATE TABLE moves(id TEXT PRIMARY KEY,session TEXT NOT NULL,target TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('checking','exporting','copying','activating','checklist','active','failed')),reason TEXT,error_code TEXT,error_detail TEXT,bytes_done INTEGER NOT NULL DEFAULT 0,bytes_total INTEGER NOT NULL DEFAULT 0,target_session TEXT,target_home TEXT,lost TEXT NOT NULL DEFAULT '[]',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL, sessions TEXT NOT NULL DEFAULT '[]', since INTEGER, bindings TEXT NOT NULL DEFAULT '[]', profiles TEXT NOT NULL DEFAULT '{}');
@@ -682,6 +691,7 @@ delivered_at IS NULL AND dropped_at IS NULL
 ;
 CREATE INDEX mcp_event_subscriptions_due ON mcp_event_subscriptions(status,next_at);
 CREATE INDEX mcp_event_subscriptions_session ON mcp_event_subscriptions(session);
+CREATE INDEX mcp_resource_subscriptions_server ON mcp_resource_subscriptions(server, uri);
 CREATE INDEX operations_compactions_active ON operations(target) WHERE kind='compaction' AND terminal_at IS NULL;
 CREATE INDEX operations_expiry ON operations(terminal_at) WHERE terminal_at IS NOT NULL;
 CREATE INDEX operations_turn ON operations(turn_id) WHERE turn_id IS NOT NULL;
@@ -791,6 +801,13 @@ WHEN (SELECT count(*) FROM mcp_event_subscriptions) >= 4096
   OR (SELECT count(*) FROM mcp_event_subscriptions WHERE session=NEW.session) >= 1024
 BEGIN
  SELECT RAISE(ABORT, 'MCP Events stored subscription capacity exceeded');
+END;
+CREATE TRIGGER mcp_resource_subscriptions_capacity
+BEFORE INSERT ON mcp_resource_subscriptions
+WHEN (SELECT count(*) FROM mcp_resource_subscriptions) >= 4096
+  OR (SELECT count(*) FROM mcp_resource_subscriptions WHERE session=NEW.session) >= 64
+BEGIN
+ SELECT RAISE(ABORT, 'MCP resource subscription capacity exceeded');
 END;
 CREATE TRIGGER provider_requests_usage AFTER INSERT ON provider_requests WHEN (SELECT stage FROM sessions WHERE id=NEW.session)<>'importing' BEGIN INSERT INTO usage_hours(hour_ms,profile,provider,account,model,kind,calls,errors,input_tokens,cached_input_tokens,cache_creation_tokens,output_tokens,reasoning_tokens) VALUES(NEW.finished_ms/3600000*3600000,NEW.profile,NEW.provider,COALESCE(NEW.account,''),NEW.model,NEW.kind,1,NEW.outcome<>'ok',COALESCE(NEW.input_tokens,0),COALESCE(NEW.cached_input_tokens,0),COALESCE(NEW.cache_creation_tokens,0),COALESCE(NEW.output_tokens,0),COALESCE(NEW.reasoning_tokens,0)) ON CONFLICT(hour_ms,profile,provider,account,model,kind) DO UPDATE SET calls=calls+1,errors=errors+excluded.errors,input_tokens=input_tokens+excluded.input_tokens,cached_input_tokens=cached_input_tokens+excluded.cached_input_tokens,cache_creation_tokens=cache_creation_tokens+excluded.cache_creation_tokens,output_tokens=output_tokens+excluded.output_tokens,reasoning_tokens=reasoning_tokens+excluded.reasoning_tokens; END;
 CREATE TRIGGER session_extension_revoke

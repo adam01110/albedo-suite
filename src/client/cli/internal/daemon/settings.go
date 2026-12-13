@@ -69,7 +69,7 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 	for name, server := range wire.MCP.Definitions {
 		enabled := server.Enabled
 		oauth := server.Oauth
-		result.MCP[name] = config.MCPServer{Enabled: &enabled, OAuth: &oauth, Type: server.Transport, Socket: value(server.Socket), Channel: server.Channel, URL: value(server.URL), Command: value(server.Command), Args: server.Arguments, CWD: value(server.Cwd), BearerTokenEnvVar: value(server.BearerTokenEnvVar), Env: sourceValues(server.Environment), Headers: sourceValues(server.Headers), EnabledTools: server.EnabledTools, DisabledTools: server.DisabledTools, StartupTimeoutMs: int(server.StartupTimeoutMs), CallTimeoutMs: int(server.CallTimeoutMs)}
+		result.MCP[name] = config.MCPServer{Enabled: &enabled, OAuth: &oauth, Type: server.Transport, Socket: value(server.Socket), Channel: server.Channel, URL: value(server.URL), Command: value(server.Command), Args: server.Arguments, CWD: value(server.Cwd), BearerTokenEnvVar: value(server.BearerTokenEnvVar), Env: sourceValues(server.Environment), Headers: sourceValues(server.Headers), EnabledTools: server.EnabledTools, DisabledTools: server.DisabledTools, StartupTimeoutMs: int(server.StartupTimeoutMs), CallTimeoutMs: int(server.CallTimeoutMs), MaxCallTimeoutMs: int(value(server.MaxCallTimeoutMs)), ProtocolVersion: value(server.ProtocolVersion)}
 		result.Credentials.MCP[name] = MCPSecretNames{BearerToken: server.SecretPresence.BearerToken, Headers: server.SecretPresence.Headers, Env: server.SecretPresence.Environment, Auth: mcpAuth(server.Auth)}
 	}
 	result.Capabilities = config.CapabilityPrefs{Global: map[string]map[string]bool{"mcp": {}}, Sessions: map[string]map[string]map[string]bool{}}
@@ -293,23 +293,33 @@ func SaveMCP(ctx context.Context, conn *Connection, session string, request MCPU
 			Environment: protocol.SetNullablePatch(mcpValueSources(server.Env)), Headers: protocol.SetNullablePatch(mcpValueSources(server.Headers)),
 			BearerTokenEnvVar: nullablePatch(optionalText(server.BearerTokenEnvVar)),
 			EnabledTools:      protocol.ClearPatch[[]string](), DisabledTools: protocol.SetPatch(nonNil(server.DisabledTools)),
-			Secrets: protocol.SetPatch(secretPatch),
+			Secrets: protocol.SetPatch(secretPatch), ProtocolVersion: keptPatch(server.ProtocolVersion),
 		}
 		if len(server.EnabledTools) > 0 {
 			definition.EnabledTools = protocol.SetNullablePatch(server.EnabledTools)
 		}
-		if server.StartupTimeoutMs != 0 {
-			definition.StartupTimeoutMs = protocol.SetPatch(int64(server.StartupTimeoutMs))
-		}
-		if server.CallTimeoutMs != 0 {
-			definition.CallTimeoutMs = protocol.SetPatch(int64(server.CallTimeoutMs))
-		}
+		setTimeouts(definition, server)
 	}
 	var change protocol.MCPSettingsChange
 	err := patchSettingsGroup(ctx, conn, "mcp", request.ETag, protocol.MCPSettingsPatch{
 		Definitions: protocol.SetPatch(map[string]*protocol.MCPDefinitionPatch{request.Name: definition}),
 	}, &change)
 	return applicationResult(change.Application), err
+}
+
+// setTimeouts sends the timeouts a server sets. A server without its own
+// ceiling keeps none: sending the default would save it and change the
+// server's fingerprint.
+func setTimeouts(definition *protocol.MCPDefinitionPatch, server *config.MCPServer) {
+	if server.StartupTimeoutMs != 0 {
+		definition.StartupTimeoutMs = protocol.SetPatch(int64(server.StartupTimeoutMs))
+	}
+	if server.CallTimeoutMs != 0 {
+		definition.CallTimeoutMs = protocol.SetPatch(int64(server.CallTimeoutMs))
+	}
+	if server.MaxCallTimeoutMs != 0 {
+		definition.MaxCallTimeoutMs = protocol.SetNullablePatch(int64(server.MaxCallTimeoutMs))
+	}
 }
 
 // SignOutMCP drops an MCP server's OAuth tokens; the server stays saved and
@@ -328,7 +338,7 @@ func StartMCPSignIn(ctx context.Context, conn *Connection, name string) (Started
 }
 
 func mcpAuth(wire protocol.MCPAuth) MCPAuth {
-	auth := MCPAuth{State: wire.State, Account: value(wire.Account), Scope: value(wire.Scope), StepUp: value(wire.StepUp), Reason: value(wire.Reason), Client: value(wire.Client)}
+	auth := MCPAuth{State: wire.State, Account: value(wire.Account), Scope: value(wire.Scope), StepUp: value(wire.StepUp), Reason: value(wire.Reason), Client: value(wire.Client), ClientIssuer: value(wire.ClientIssuer)}
 	if at := value(wire.ExpiresAt); at != "" {
 		auth.ExpiresAt, _ = time.Parse(time.RFC3339, at)
 	}
@@ -689,6 +699,15 @@ func nullablePatch[T any](value *T) protocol.NullablePatchField[T] {
 		return protocol.ClearPatch[T]()
 	}
 	return protocol.SetNullablePatch(*value)
+}
+
+// keptPatch sets a field only when value is not empty, so a save that does not
+// name one leaves the saved value alone.
+func keptPatch(value string) protocol.NullablePatchField[string] {
+	if value == "" {
+		return protocol.NullablePatchField[string]{}
+	}
+	return protocol.SetNullablePatch(value)
 }
 
 func nullableSlicePatch[T any](value []T) protocol.NullablePatchField[[]T] {

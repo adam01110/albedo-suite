@@ -1,51 +1,55 @@
-//// A session's prepared MCP servers: their catalogue, one connector per
-//// joined server, and the watcher. Preparation returns the bundle unadopted;
+//// A session's prepared MCP servers: one connector per joined server, which
+//// holds that server's catalogue, and the watcher. Preparation returns the bundle unadopted;
 //// the composition adopts it from the runtime and closes it when the
 //// contribution closes. See extensions/mcp/README.md.
 
 import albedo_clock
 import albedo_ext_mcp/catalogue
 import albedo_ext_mcp/client
+import albedo_ext_mcp/client_progress
 import albedo_ext_mcp/connection.{type Link}
 import albedo_ext_mcp/dispatch
 import albedo_ext_mcp/endpoint.{type Seams}
 import albedo_ext_mcp/preparation.{type Joined}
+import albedo_ext_mcp/progress
 import albedo_ext_mcp/secrets
 import albedo_ext_mcp/servers
 import albedo_ext_mcp/watcher.{type Watcher}
-import albedo_model as types
 import albedo_protect
 import albedo_sdk/capabilities
 import albedo_sdk/editor_mcp
 import albedo_sdk/extension
 import albedo_sdk/network_context
 import albedo_sdk/worker
+import gleam/bool
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, None}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-
-/// Precomputed in-memory tool definitions and operation lookup for one bundle.
-pub opaque type Definitions {
-  Definitions(
-    operations: List(catalogue.Operation),
-    encoded: Result(json.Json, String),
-  )
-}
 
 pub opaque type Bundle {
   Bundle(
     links: List(Link),
-    definitions: Definitions,
-    offline: List(String),
+    offline: List(#(String, Option(String))),
     sign_in: List(String),
+    warnings: List(String),
     watcher: Watcher,
     context: String,
   )
+}
+
+/// What the routes need: the connectors, which hold the catalogue and answer
+/// lookups in their own processes. The composition is copied into each
+/// process that holds it, so a route that captured the operations would copy
+/// every schema with it; 5,000 tools cost 11 MiB a copy that way.
+pub opaque type Servers {
+  Servers(links: List(Link))
 }
 
 /// What adoption and close need: the processes, not the catalogue, since
@@ -60,10 +64,6 @@ pub type Lookup =
 const invalid_configuration = "MCP configuration is invalid"
 
 const invalid_overlay = "editor MCP servers are invalid"
-
-const invalid_definitions = "MCP discovery returned invalid tool definitions"
-
-const invalid_catalogue_error = #("mcp", "MCP catalogue is invalid")
 
 const unknown_operation_error = #(
   "unknown",
@@ -239,6 +239,8 @@ pub fn check_candidate(
         }
         Error(endpoint.SignIn(_)) -> Ok(Nil)
         Error(endpoint.Unreachable) -> Error(dispatch.unavailable(name))
+        Error(endpoint.Incompatible(reason)) ->
+          Error(dispatch.unavailable(name) <> ": " <> reason)
       }
   }
 }
@@ -291,6 +293,7 @@ fn join(
       case refusal {
         endpoint.Unreachable -> preparation.Unavailable
         endpoint.SignIn(reason) -> preparation.NeedsSignIn(reason)
+        endpoint.Incompatible(reason) -> preparation.Incompatible(reason)
       }
     })
   }
@@ -312,9 +315,7 @@ fn finish(
 ) -> Result(Bundle, String) {
   let offline =
     list.sort(offline, fn(left, right) { string.compare(left.0, right.0) })
-  use #(operations, context, unavailable, sign_in) <- result.try(
-    preparation.describe(joined, offline, label),
-  )
+  let described = preparation.describe(joined, offline, label)
   let offline = list.map(offline, fn(server) { #(server.0, server.1) })
   case watcher.start(owner, offline, retry, session) {
     Error(Nil) -> {
@@ -324,6 +325,7 @@ fn finish(
     Ok(watcher) -> {
       let link = fn(server: Joined) {
         let #(name, config, secrets, found, start) = server
+        let limit = dict.get(described.limits, name) |> result.unwrap(0)
         albedo_protect.attempt(fn() {
           seams.before_link(name)
           connection.start(
@@ -331,6 +333,7 @@ fn finish(
             config,
             secrets,
             found,
+            limit,
             start,
             watcher,
             owner,
@@ -342,16 +345,15 @@ fn finish(
         |> result.replace_error("MCP connector did not start")
       }
       let close_links = fn(links) { close(Closer(links, watcher)) }
-      let compiled = compile_definitions(operations)
       case preparation.links(joined, link, close_links) {
         Ok(links) ->
           Ok(Bundle(
             links:,
-            definitions: compiled,
-            offline: unavailable,
-            sign_in:,
+            offline: described.unavailable,
+            sign_in: described.sign_in,
+            warnings: described.warnings,
             watcher:,
-            context:,
+            context: described.context,
           ))
         Error(_) -> Error(invalid)
       }
@@ -359,136 +361,279 @@ fn finish(
   }
 }
 
-/// Validates `operations` and builds their JSON definition list once in
-/// memory so `mcp.list` and `mcp.call` never serialize and re-parse the
-/// full catalogue.
-pub fn compile_definitions(
-  operations: List(catalogue.Operation),
-) -> Definitions {
-  let encoded =
-    albedo_protect.attempt(fn() {
-      list.try_map(operations, operation_definition)
-      |> result.map(json.preprocessed_array)
-    })
-    |> result.unwrap(Error(invalid_definitions))
-  Definitions(operations:, encoded:)
-}
-
-fn operation_definition(
-  operation: catalogue.Operation,
-) -> Result(json.Json, String) {
-  case
-    decode.run(operation.schema, decode.dict(decode.string, decode.dynamic))
-  {
-    Error(_) -> Error(invalid_definitions)
-    Ok(_) -> {
-      let parameters = types.encode_value(operation.schema)
-      Ok(
-        json.object([
-          #("name", json.string(operation.advertised)),
-          #("server", json.string(operation.server)),
-          #("kind", json.string(catalogue.kind_name(operation.kind))),
-          #("tool", json.string(operation.raw)),
-          #("description", json.string(operation.description)),
-          #("parameters", parameters),
-        ]),
-      )
-    }
-  }
-}
-
-/// Validates a bundle's precomputed definitions once before exposing routes.
-pub fn validate_definitions(bundle: Bundle) -> Result(Nil, String) {
-  validate_compiled_definitions(bundle.definitions)
-}
-
-/// Validates precomputed `Definitions`.
-pub fn validate_compiled_definitions(
-  definitions: Definitions,
-) -> Result(Nil, String) {
-  definitions.encoded |> result.replace(Nil)
-}
-
-/// Returns the precomputed JSON definition list for `mcp.list`.
-pub fn definitions_json(
-  bundle: Bundle,
-) -> Result(json.Json, #(String, String)) {
-  compiled_definitions_json(bundle.definitions)
-}
-
-/// Returns the precomputed JSON definition list from compiled `Definitions`.
-pub fn compiled_definitions_json(
-  definitions: Definitions,
-) -> Result(json.Json, #(String, String)) {
-  definitions.encoded |> result.replace_error(invalid_catalogue_error)
-}
-
-/// Resolves `name` (an exact advertised operation name or `server/tool`)
-/// directly from the bundle's in-memory operations.
-pub fn resolve_name(
-  bundle: Bundle,
-  name: String,
-) -> Result(String, #(String, String)) {
-  resolve_definition_name(bundle.definitions, name)
-}
-
-/// Resolves `name` against compiled in-memory `Definitions`, returning
-/// `"unknown"` when missing or ambiguous.
-pub fn resolve_definition_name(
-  definitions: Definitions,
-  name: String,
-) -> Result(String, #(String, String)) {
-  use _ <- result.try(
-    definitions.encoded |> result.replace_error(unknown_operation_error),
-  )
-  let matches = case string.split(name, "/") {
-    [server, tool] ->
-      list.filter(definitions.operations, fn(operation) {
-        operation.advertised == name
-        || { operation.server == server && operation.raw == tool }
-      })
-    _ ->
-      list.filter(definitions.operations, fn(operation) {
-        operation.advertised == name
-      })
-  }
-  case matches {
-    [operation] -> Ok(operation.advertised)
-    _ -> Error(unknown_operation_error)
-  }
-}
-
-/// Builds a bundle directly from `operations` for tests of `Bundle` definition
-/// validation and lookup without external servers.
-@internal
-pub fn test_bundle(
-  operations: List(catalogue.Operation),
-  owner: extension.PreparationOwner,
-) -> Result(Bundle, Nil) {
-  use watcher <- result.map(watcher.start(owner, [], 30_000, None))
-  Bundle(
-    links: [],
-    definitions: compile_definitions(operations),
-    offline: [],
-    sign_in: [],
-    watcher:,
-    context: "",
-  )
-}
-
-pub fn definitions(bundle: Bundle) -> String {
-  case bundle.definitions.encoded {
-    Ok(encoded) -> json.to_string(encoded)
-    Error(_) -> catalogue.definitions(bundle.definitions.operations)
-  }
-}
-
 pub fn context(bundle: Bundle) -> String {
   bundle.context
 }
 
-/// The servers that were configured and enabled but could not be reached.
-pub fn offline(bundle: Bundle) -> List(String) {
+/// Why servers lost operations to the catalogue bounds.
+pub fn warnings(bundle: Bundle) -> List(String) {
+  bundle.warnings
+}
+
+pub fn servers(bundle: Bundle) -> Servers {
+  Servers(bundle.links)
+}
+
+/// Where a listing continues: a server's name, an offset into its
+/// operations, and the generation of the catalogue the offset counts in.
+pub type Cursor {
+  Cursor(server: String, offset: Int, generation: Int)
+}
+
+/// One page of the operations the servers offer, or only `server`'s, from
+/// `cursor`, as `mcp.list` answers it: `operations`, with each `parameters`
+/// schema when `schemas` and else only the argument names, and the `next`
+/// cursor, null after the last page. The whole reply is at most
+/// `catalogue.page_bytes`. A timeout when the one server asked for does not
+/// answer; listing every server leaves out one that does not. `changed`
+/// when the cursor's catalogue was replaced since, so its offset could skip
+/// or repeat operations: the listing starts again.
+pub fn definitions(
+  served: Servers,
+  schemas: Bool,
+  server: Option(String),
+  cursor: Option(Cursor),
+) -> Result(json.Json, #(String, String)) {
+  definitions_within(served, schemas, server, cursor, catalogue.page_bytes)
+}
+
+/// `definitions` with replies of at most `bytes`, wrapper and cursor
+/// included. A page holds at least one entry, so a reply is larger only when
+/// one entry alone is, which the catalogue bounds keep under
+/// `catalogue.page_bytes`.
+pub fn definitions_within(
+  served: Servers,
+  schemas: Bool,
+  server: Option(String),
+  cursor: Option(Cursor),
+  bytes: Int,
+) -> Result(json.Json, #(String, String)) {
+  let asked = list.filter(served.links, asked(_, server))
+  let links = case cursor {
+    None -> asked
+    Some(cursor) ->
+      list.drop_while(asked, fn(link) { connection.name(link) != cursor.server })
+  }
+  let budget = bytes - reply_bytes(asked)
+  use #(entries, next) <- result.map(
+    listing(links, cursor, schemas, server, budget, []),
+  )
+  reply(entries, next)
+}
+
+fn reply(entries: List(json.Json), next: Option(Cursor)) -> json.Json {
+  json.object([
+    #("operations", json.preprocessed_array(entries)),
+    #(
+      "next",
+      json.nullable(next, fn(cursor: Cursor) {
+        json.object([
+          #("server", json.string(cursor.server)),
+          #("offset", json.int(cursor.offset)),
+          #("generation", json.int(cursor.generation)),
+        ])
+      }),
+    ),
+  ])
+}
+
+/// The bytes of a reply with no operations and the widest cursor `links`
+/// can give: the longest name and the widest numbers.
+fn reply_bytes(links: List(Link)) -> Int {
+  let name =
+    list.fold(links, "", fn(longest, link) {
+      let name = connection.name(link)
+      case string.code_unit_size(name) > string.code_unit_size(longest) {
+        True -> name
+        False -> longest
+      }
+    })
+  reply([], Some(Cursor(name, widest, widest)))
+  |> json.to_string
+  |> string.code_unit_size
+}
+
+/// No catalogue holds this many operations, and no generation reaches it.
+const widest = 99_999_999_999_999_999_999
+
+const catalogue_changed = #(
+  "changed",
+  "the MCP catalogue changed while it was listed; list it again from the start",
+)
+
+/// The entries `links` add to a page from `cursor` in the first of them,
+/// within `budget` bytes, and where the next page starts.
+fn listing(
+  links: List(Link),
+  cursor: Option(Cursor),
+  schemas: Bool,
+  server: Option(String),
+  budget: Int,
+  taken: List(json.Json),
+) -> Result(#(List(json.Json), Option(Cursor)), #(String, String)) {
+  case links {
+    [] -> Ok(#(taken, None))
+    [link, ..rest] -> {
+      let first = taken == []
+      let offset = option.map(cursor, fn(cursor) { cursor.offset })
+      let answer =
+        connection.inspect_generation(link, fn(operations, generation) {
+          use <- bool.guard(
+            when: replaced(cursor, generation),
+            return: Error(Nil),
+          )
+          let page =
+            catalogue.page(
+              operations,
+              option.unwrap(offset, 0),
+              schemas,
+              budget,
+              first,
+            )
+          Ok(#(page, generation))
+        })
+      case answer, server {
+        Error(Nil), Some(_) -> Error(not_answering([connection.name(link)]))
+        Error(Nil), None -> listing(rest, None, schemas, server, budget, taken)
+        Ok(Error(Nil)), _ -> Error(catalogue_changed)
+        Ok(Ok(#(#(entries, _, Some(next)), generation))), _ ->
+          Ok(#(
+            list.append(taken, entries),
+            Some(Cursor(connection.name(link), next, generation)),
+          ))
+        Ok(Ok(#(#(entries, used, None), _))), _ ->
+          listing(
+            rest,
+            None,
+            schemas,
+            server,
+            budget - used,
+            list.append(taken, entries),
+          )
+      }
+    }
+  }
+}
+
+/// Whether `cursor` counts in a catalogue the connector has replaced since.
+fn replaced(cursor: Option(Cursor), generation: Int) -> Bool {
+  case cursor {
+    Some(cursor) -> cursor.generation != generation
+    None -> False
+  }
+}
+
+/// The `limit` operations best matching `query` across the servers, or
+/// across only `server`'s, as `catalogue.search` ranks them. A timeout as
+/// for `definitions`.
+pub fn search(
+  served: Servers,
+  query: String,
+  server: Option(String),
+  limit: Int,
+) -> Result(json.Json, #(String, String)) {
+  use found <- result.map(
+    gather(served, server, catalogue.search(_, query, limit)),
+  )
+  catalogue.rank(found, limit) |> json.array(catalogue.found_json)
+}
+
+/// `run`'s answers from every connector, or only `server`'s. A connector
+/// that does not answer is left out when every server is asked, and is the
+/// answer when only it is.
+fn gather(
+  served: Servers,
+  server: Option(String),
+  run: fn(List(catalogue.Operation)) -> List(a),
+) -> Result(List(a), #(String, String)) {
+  let asked = list.filter(served.links, asked(_, server))
+  let answers =
+    list.map(asked, fn(link) { #(link, connection.inspect(link, run)) })
+  case server, silent(answers) {
+    Some(_), [_, ..] as names -> Error(not_answering(names))
+    _, _ ->
+      Ok(list.flat_map(answers, fn(answer) { result.unwrap(answer.1, []) }))
+  }
+}
+
+/// Whether a lookup limited to `server` asks `link`.
+fn asked(link: Link, server: Option(String)) -> Bool {
+  case server {
+    Some(name) -> name == connection.name(link)
+    None -> True
+  }
+}
+
+/// The servers whose connectors gave no answer.
+fn silent(answers: List(#(Link, Result(a, Nil)))) -> List(String) {
+  list.filter_map(answers, fn(answer) {
+    case answer.1 {
+      Ok(_) -> Error(Nil)
+      Error(Nil) -> Ok(connection.name(answer.0))
+    }
+  })
+}
+
+fn not_answering(servers: List(String)) -> #(String, String) {
+  let names = list.map(servers, fn(name) { "'" <> name <> "'" })
+  #(
+    "timeout",
+    "MCP server "
+      <> string.join(names, ", ")
+      <> " did not answer; its operations could not be looked up. Try again.",
+  )
+}
+
+/// One operation with its `parameters` schema, by advertised name or
+/// `server/tool`.
+pub fn describe(
+  served: Servers,
+  name: String,
+) -> Result(json.Json, #(String, String)) {
+  use #(operation, _) <- result.map(resolve(served, name))
+  catalogue.definition(operation, True)
+}
+
+/// The operation `name` means and the connector serving it. A `server/tool`
+/// name asks only that server's connector. Unknown only when every
+/// connector asked answered and none knew it; a timeout when one that
+/// might have known it did not answer.
+fn resolve(
+  served: Servers,
+  name: String,
+) -> Result(#(catalogue.Operation, Link), #(String, String)) {
+  let candidates = case string.split_once(name, "/") {
+    Ok(#(server, _)) ->
+      list.filter(served.links, fn(link) { connection.name(link) == server })
+    Error(Nil) -> served.links
+  }
+  let answers =
+    list.map(candidates, fn(link) {
+      #(link, connection.inspect(link, catalogue.named(_, name)))
+    })
+  let found =
+    list.find_map(answers, fn(answer) {
+      let #(link, named) = answer
+      named
+      |> result.flatten
+      |> result.map(fn(operation) { #(operation, link) })
+    })
+  case found, silent(answers) {
+    Ok(found), _ -> Ok(found)
+    Error(Nil), [] -> Error(unknown_operation_error)
+    Error(Nil), names -> Error(not_answering(names))
+  }
+}
+
+/// `links` as the routes hold them, for tests of what a route answers.
+@internal
+pub fn test_servers(links: List(Link)) -> Servers {
+  Servers(links)
+}
+
+/// The servers that were configured and enabled but could not be reached,
+/// each with why when albedo knows it.
+pub fn offline(bundle: Bundle) -> List(#(String, Option(String))) {
   bundle.offline
 }
 
@@ -527,41 +672,60 @@ pub fn close(closer: Closer) -> Nil {
   worker.close_all(handles(closer), endpoint.close_ms + close_slack_ms)
 }
 
-/// Calls one advertised operation with `arguments`, a JSON object's text,
-/// and answers the server's result as JSON.
+/// A call's answer: the server's result as JSON, the operation called, and
+/// whether the server speaks a revision before 2026-07-28, which returns
+/// `structuredContent` as a JSON object (2025-11-25
+/// server/tools#structured-content).
+pub type Called {
+  Called(result: String, operation: catalogue.Operation, legacy: Bool)
+}
+
+/// Calls the operation `name` means with `arguments`, a JSON object's text.
+/// `key` lets the caller `cancel` the call while it runs, and the progress its
+/// server reports goes to `forward`, at most once a second
+/// (`client_progress.report_gap_ms`).
 pub fn call(
-  bundle: Bundle,
-  advertised: String,
+  served: Servers,
+  name: String,
   arguments: String,
-) -> Result(String, String) {
-  let found = {
-    use operation <- result.try(catalogue.find(
-      bundle.definitions.operations,
-      advertised,
-    ))
-    use link <- result.map(
-      list.find(bundle.links, fn(link) {
-        connection.name(link) == operation.server
-      }),
-    )
-    #(operation, link)
-  }
-  case found {
-    Error(Nil) ->
-      Error(
-        "This MCP tool is unavailable in the current session. The request did not run.",
-      )
-    Ok(#(operation, link)) ->
-      albedo_protect.attempt(fn() { call_link(link, operation, arguments) })
-      |> result.unwrap(Error("MCP request failed before dispatch"))
+  key: String,
+  forward: fn(progress.Progress) -> Nil,
+) -> Result(Called, #(String, String)) {
+  use #(operation, link) <- result.try(resolve(served, name))
+  albedo_protect.attempt(fn() {
+    call_link(link, operation, arguments, key, forward)
+  })
+  |> result.unwrap(Error("MCP request failed before dispatch"))
+  |> result.map(fn(answer) { Called(answer.0, operation, answer.1) })
+  |> result.map_error(fn(message) { #("mcp", message) })
+}
+
+/// Cancels the running call to the operation `name` means, made with `key`:
+/// the server is told, and the call answers that it failed. False when the
+/// operation's server is not connected; a call that already ended is left
+/// alone.
+pub fn cancel(served: Servers, name: String, key: String) -> Bool {
+  case resolve(served, name) {
+    Ok(#(_, link)) ->
+      case connection.current(link) {
+        Some(server) -> {
+          client.cancel_call(server.client, key)
+          True
+        }
+        None -> False
+      }
+    Error(_) -> False
   }
 }
 
+/// The server's result as JSON, and whether the server is legacy (`Called`).
 fn call_link(
   link: Link,
   operation: catalogue.Operation,
   arguments: String,
-) -> Result(String, String) {
+  key: String,
+  forward: fn(progress.Progress) -> Nil,
+) -> Result(#(String, Bool), String) {
   let name = connection.name(link)
   let decoded =
     json.parse(arguments, decode.dynamic)
@@ -576,8 +740,10 @@ fn call_link(
     Ok(arguments) ->
       case connection.request(link) {
         connection.Available(server) ->
-          case timed_dispatch(operation, server, arguments) {
-            Ok(value) -> dispatch.encode_result(value)
+          case timed_dispatch(operation, server, arguments, key, forward) {
+            Ok(value) ->
+              dispatch.encode_result(value)
+              |> result.map(fn(text) { #(text, !client.modern(server.client)) })
             Error(client.Timeout) ->
               Error(
                 "MCP request timed out; outcome unknown. Inspect effects before any retry.",
@@ -596,35 +762,77 @@ fn call_link(
   }
 }
 
-/// Runs the call in a worker this caller kills at the operation's deadline,
-/// closing the server's client with it: a request the server never answered
-/// leaves its connection in an unknown state.
+/// `name`'s opened server in this bundle, for a request beside its
+/// operations, waiting while its connector dials. `not_found` when the
+/// bundle has no server of that name.
+pub fn server(
+  served: Servers,
+  name: String,
+) -> Result(endpoint.Endpoint, #(String, String)) {
+  case list.find(served.links, fn(link) { connection.name(link) == name }) {
+    Error(Nil) -> Error(#("not_found", "unknown MCP server " <> name))
+    Ok(link) ->
+      case connection.request(link) {
+        connection.Available(server) -> Ok(server)
+        connection.NeedsSignIn(reason) ->
+          Error(#("mcp", dispatch.needs_sign_in(name, reason)))
+        connection.Unavailable -> Error(#("mcp", dispatch.unavailable(name)))
+      }
+  }
+}
+
+/// What the caller of a dispatched call hears while it waits.
+type Heard {
+  Finished(Result(Dynamic, client.Failure))
+  Progressed(progress.Progress)
+  WorkerDown
+}
+
+/// Runs the call in a worker this caller kills, closing the server's client
+/// with it, once the worker has gone the operation's timeout without an
+/// answer or progress, or past the server's ceiling: a request the server never
+/// answered leaves its connection in an unknown state. The client expires the
+/// request itself just before, so this stops a client that stopped answering.
 pub fn timed_dispatch(
   operation: catalogue.Operation,
   server: endpoint.Endpoint,
   arguments: Dynamic,
+  key: String,
+  forward: fn(progress.Progress) -> Nil,
 ) -> Result(Dynamic, client.Failure) {
+  let ceiling = int.max(operation.timeout, servers.call_ceiling(server.config))
   let results = process.new_subject()
+  let progressed = process.new_subject()
+  let report = process.send(progressed, _)
+  let reporting = client_progress.Reporting(ceiling:, key:, report:)
   let worker =
     network_context.spawn_unlinked(fn() {
       albedo_protect.attempt(fn() {
-        dispatch.dispatch(operation, server.client, arguments)
+        dispatch.dispatch(operation, server.client, arguments, reporting)
       })
       |> result.unwrap(Error(lost))
       |> process.send(results, _)
     })
   let monitor = process.monitor(worker)
-  let outcome =
+  let selector =
     process.new_selector()
-    |> process.select_map(results, Ok)
-    |> process.select_specific_monitor(monitor, fn(_) { Error(Nil) })
-    |> process.selector_receive(albedo_clock.delay_ms(operation.timeout + 250))
-  case outcome {
-    Ok(Ok(result)) -> {
+    |> process.select_map(results, Finished)
+    |> process.select_map(progressed, Progressed)
+    |> process.select_specific_monitor(monitor, fn(_) { WorkerDown })
+  // Reports come at most a gap apart however often the server reports, so
+  // the wait between them is never shorter than one.
+  let idle =
+    albedo_clock.delay_ms(
+      int.max(operation.timeout, client_progress.report_gap_ms) + 250,
+    )
+  let deadline =
+    albedo_clock.monotonic_ms() + albedo_clock.delay_ms(ceiling + 250)
+  let waiting = Waiting(selector, idle, deadline, forward)
+  case await_dispatch(waiting) {
+    Ok(result) -> {
       process.demonitor_process(monitor)
       result
     }
-    Ok(Error(Nil)) -> Error(lost)
     Error(Nil) -> {
       process.kill(worker)
       let _down =
@@ -636,6 +844,37 @@ pub fn timed_dispatch(
       endpoint.close(server)
       Error(client.Timeout)
     }
+  }
+}
+
+/// What a dispatching caller waits on: the worker's messages, how long it may
+/// go without one, the monotonic time it gives up at in all, and where the
+/// progress it hears goes.
+type Waiting {
+  Waiting(
+    selector: process.Selector(Heard),
+    idle: Int,
+    deadline: Int,
+    forward: fn(progress.Progress) -> Nil,
+  )
+}
+
+/// The dispatched call's result, waiting `idle` ms again after each progress
+/// report, which it forwards, and never past `deadline`. Error when the wait
+/// runs out.
+fn await_dispatch(
+  waiting: Waiting,
+) -> Result(Result(Dynamic, client.Failure), Nil) {
+  let left = waiting.deadline - albedo_clock.monotonic_ms()
+  let wait = int.max(int.min(waiting.idle, left), 0)
+  case process.selector_receive(waiting.selector, wait) {
+    Ok(Progressed(update)) -> {
+      waiting.forward(update)
+      await_dispatch(waiting)
+    }
+    Ok(Finished(result)) -> Ok(result)
+    Ok(WorkerDown) -> Ok(Error(lost))
+    Error(Nil) -> Error(Nil)
   }
 }
 

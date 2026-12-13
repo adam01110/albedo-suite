@@ -17,6 +17,30 @@ class HostError(ApiHostError):
         super().__init__(code, code)
 
 
+def page(operations: list[dict[str, Any]], args: dict[str, Any]) -> dict[str, Any]:
+    """One `<source>.list` page holding every operation, or one server's."""
+    server = args.get("server")
+    return {
+        "operations": [
+            item for item in operations if server is None or item["server"] == server
+        ],
+        "next": None,
+    }
+
+
+def named(operations: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    """The operation `name` means, as `<source>.describe` answers it."""
+    for item in operations:
+        if name in (item["name"], f"{item['server']}/{item['tool']}"):
+            return item
+    raise HostError("unknown")
+
+
+def result(text: str) -> dict[str, Any]:
+    """A `<source>.call` answer without an outputSchema."""
+    return {"result": {"isError": False, "content": [{"type": "text", "text": text}]}}
+
+
 class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.calls = []
@@ -41,19 +65,27 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
         if method == "mcp.servers":
             return [{"name": "docs", "loaded": self.loaded}]
         if method == "mcp.list":
-            return [self.operation] if self.loaded else []
+            return page([self.operation] if self.loaded else [], args)
         if method == "mcp.load":
             self.loaded = True
-            return [self.operation]
+            return {"server": args["server"]}
+        if method == "mcp.describe":
+            # The lazy daemon loads the server a server/tool name names.
+            self.loaded = self.loaded or str(args["name"]).startswith("docs/")
+            return named([self.operation] if self.loaded else [], str(args["name"]))
         if method == "mcp.call":
-            return {"isError": False, "content": [{"type": "text", "text": "echoed"}]}
-        if method == "editor_mcp.list":
+            return result("echoed")
+        if method.startswith("editor_mcp."):
             raise HostError("unavailable")
         raise AssertionError(method)
 
     async def test_setup_and_listing_never_load(self) -> None:
         api = SimpleNamespace(
-            host=self.host, HostError=HostError, on_event=None, owns_resources=None
+            host=self.host,
+            HostError=HostError,
+            on_event=None,
+            owns_resources=None,
+            on_shutdown=lambda _: None,
         )
         bindings = await setup(api)
         self.assertFalse(hasattr(bindings["mcp"], "docs"))
@@ -72,20 +104,22 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_tools_load_only_named_server(self) -> None:
+    async def test_tools_load_only_the_named_server(self) -> None:
         tools = await self.mcp.tools("docs")
         self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
         self.assertEqual(tools[0].tool, "echo")
 
-    async def test_describe_requests_schema_on_demand(self) -> None:
+    async def test_load_returns_schemas(self) -> None:
+        schemas = await self.mcp.load("docs")
+        self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
+        self.assertEqual(schemas[0].parameters["type"], "object")
+
+    async def test_describe_and_call_leave_loading_to_the_daemon(self) -> None:
         schema = await self.mcp.describe("docs/echo")
         self.assertEqual(schema.parameters["type"], "object")
-        self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
-
-    async def test_call_loads_and_preserves_result_records(self) -> None:
         result = await self.mcp.call("docs/echo", {"message": "old"}, message="new")
-        self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
         self.assertFalse(result.isError)
+        self.assertNotIn("mcp.load", [m for m, _ in self.calls])
 
     async def test_known_operations_are_not_reloaded(self) -> None:
         await self.mcp.load("docs")
@@ -125,20 +159,12 @@ class Catalogue:
     async def __call__(self, method: str, args: dict[str, object]) -> object:
         self.calls.append((method, args))
         if method == "mcp.list":
-            return self.operations
+            return page(self.operations, args)
         if method == "mcp.load":
-            return [
-                item for item in self.operations if item["server"] == args["server"]
-            ]
+            return {"server": args["server"]}
         if method == "mcp.call":
-            for item in self.operations:
-                if args["name"] in (item["name"], f"{item['server']}/{item['tool']}"):
-                    return {
-                        "isError": False,
-                        "content": [{"type": "text", "text": item["name"]}],
-                    }
-            raise AssertionError(args)
-        if method == "editor_mcp.list":
+            return result(str(named(self.operations, str(args["name"]))["name"]))
+        if method.startswith("editor_mcp."):
             raise HostError("unavailable")
         raise AssertionError(method)
 
@@ -151,6 +177,7 @@ class McpSetupTests(unittest.IsolatedAsyncioTestCase):
             HostError=HostError,
             on_event=None,
             owns_resources=None,
+            on_shutdown=lambda _: None,
         )
 
     async def minted(self) -> Mcp:
@@ -192,22 +219,29 @@ class EditorMcpTests(unittest.IsolatedAsyncioTestCase):
         ) -> dict[str, bool | list[Any]] | list[dict[str, Any]]:
             self.calls.append((method, args))
             if method == "editor_mcp.list":
-                return [self.editor]
+                return page([self.editor], args)
             if method == "mcp.list":
-                return []
-            if method == "mcp.call":
+                return page([], args)
+            if method in ("mcp.describe", "mcp.call"):
                 raise HostError(self.failure)
+            if method == "editor_mcp.describe":
+                return named([self.editor], str(args["name"]))
+            if method == "mcp.search":
+                return []
+            if method == "editor_mcp.search":
+                return [{**self.editor, "score": 2}]
             if method == "editor_mcp.call":
-                return {
-                    "isError": False,
-                    "content": [{"type": "text", "text": "editor"}],
-                }
+                return result("editor")
             raise AssertionError(method)
 
         self.mcp = (
             await setup(
                 SimpleNamespace(
-                    host=host, HostError=HostError, on_event=None, owns_resources=None
+                    host=host,
+                    HostError=HostError,
+                    on_event=None,
+                    owns_resources=None,
+                    on_shutdown=lambda _: None,
                 )
             )
         )["mcp"]

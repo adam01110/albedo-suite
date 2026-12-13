@@ -225,6 +225,9 @@ fn startup_contacts_nothing_and_loads_once(
     == [#("a", False, False), #("b", False, False)]
   let assert Error(_) = lazy.load(source, "disabled")
   let assert Error(_) = lazy.load(source, "blocked")
+  // A server/tool name of a server the session lacks is unknown, so the
+  // next MCP source may know it.
+  let assert Error(#("unknown", _)) = lazy.describe(source, "blocked/echo")
   assert mcp_fixture.read(control <> "/pid") == Error(Nil)
 
   // Concurrent first loads start one client.
@@ -248,6 +251,10 @@ fn startup_contacts_nothing_and_loads_once(
   assert mcp_fixture.listing(source)
     == [#("a", True, True), #("b", False, False)]
 
+  // A server/tool name of a loaded operation does not reload its server.
+  let assert Ok(_) = lazy.describe(source, "a/echo")
+  assert mcp_fixture.seen(control, "initialize") == 1
+
   // A failed call is reported, never replayed.
   let assert Ok(echoed) = lazy.call(source, tool, "{\"message\":\"hi\"}")
   assert string.contains(echoed, "hi")
@@ -268,6 +275,7 @@ fn startup_contacts_nothing_and_loads_once(
   await_state(source, [#("a", True, False), #("b", False, False)], 50)
   let assert Error(dropped) = lazy.call(source, tool, "{\"message\":\"hi\"}")
   assert string.contains(dropped, "mcp.load")
+  let assert Ok(_) = lazy.describe(source, "a/echo")
   assert mcp_fixture.seen(control, "tools/call") == 2
   assert mcp_fixture.seen(control, "initialize") == 1
   let assert Ok(_) = lazy.load(source, "a")

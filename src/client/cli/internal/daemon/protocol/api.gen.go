@@ -2316,11 +2316,14 @@ type MCPAuth struct {
 	Account *string `json:"account" nullable:"true"`
 
 	// Client configured when the user set a client id, registered when albedo registered itself.
-	Client    *string `json:"client" nullable:"true"`
-	ExpiresAt *string `json:"expires_at" nullable:"true"`
-	Reason    *string `json:"reason" nullable:"true"`
-	Scope     *string `json:"scope" nullable:"true"`
-	State     string  `json:"state"`
+	Client *string `json:"client" nullable:"true"`
+
+	// ClientIssuer The authorization server issuer a configured client is bound to; null until its first sign-in binds it, and a bound client is offered to no other.
+	ClientIssuer *string `json:"client_issuer" nullable:"true"`
+	ExpiresAt    *string `json:"expires_at" nullable:"true"`
+	Reason       *string `json:"reason" nullable:"true"`
+	Scope        *string `json:"scope" nullable:"true"`
+	State        string  `json:"state"`
 
 	// StepUp The wider scope a signed-in server asked for; signing in again grants it.
 	StepUp *string `json:"step_up" nullable:"true"`
@@ -2345,8 +2348,14 @@ type MCPDefinition struct {
 	Environment   map[string]ValueSource `json:"environment"`
 	Headers       map[string]ValueSource `json:"headers"`
 
+	// MaxCallTimeoutMs The longest a call may run while the server reports progress; at least call_timeout_ms, which is how long a call may go without an answer or progress. Null when the saved server names none, which runs calls for at most 3600000.
+	MaxCallTimeoutMs *int64 `json:"max_call_timeout_ms" nullable:"true"`
+
 	// Oauth False never signs in with OAuth, so an HTTP server that asks for authorization fails to connect. Stdio and socket servers keep it true.
-	Oauth            bool           `json:"oauth"`
+	Oauth bool `json:"oauth"`
+
+	// ProtocolVersion The protocol version the settings pin for an older server that publishes no protected resource metadata, so its sign-in may use the authorization server at its origin. Null when the settings pin none; the connection finds the version itself either way.
+	ProtocolVersion  *string        `json:"protocol_version" nullable:"true"`
 	SecretPresence   SecretPresence `json:"secret_presence"`
 	Socket           *string        `json:"socket" nullable:"true"`
 	StartupTimeoutMs int64          `json:"startup_timeout_ms"`
@@ -2370,8 +2379,14 @@ type MCPDefinitionPatch struct {
 	Environment   NullablePatchField[map[string]*ValueSource] `json:"environment,omitempty" nullable:"true"`
 	Headers       NullablePatchField[map[string]*ValueSource] `json:"headers,omitempty" nullable:"true"`
 
+	// MaxCallTimeoutMs The longest a call may run while the server reports progress. A value below the server's call_timeout_ms is refused; null removes the server's own, leaving the default 3600000.
+	MaxCallTimeoutMs NullablePatchField[int64] `json:"max_call_timeout_ms,omitempty" nullable:"true"`
+
 	// Oauth False never signs in with OAuth, so an HTTP server that asks for authorization fails to connect. Stdio and socket servers keep it true.
-	Oauth            PatchField[bool]            `json:"oauth,omitempty"`
+	Oauth PatchField[bool] `json:"oauth,omitempty"`
+
+	// ProtocolVersion Pins the protocol version of an older server that publishes no protected resource metadata; null removes the pin.
+	ProtocolVersion  NullablePatchField[string]  `json:"protocol_version,omitempty" nullable:"true"`
 	Secrets          PatchField[MCPSecretsPatch] `json:"secrets,omitempty"`
 	Socket           NullablePatchField[string]  `json:"socket,omitempty" nullable:"true"`
 	StartupTimeoutMs PatchField[int64]           `json:"startup_timeout_ms,omitempty"`
@@ -2389,7 +2404,8 @@ type MCPSecretsPatch struct {
 	Oauth NullablePatchField[any] `json:"oauth,omitempty" nullable:"true"`
 
 	// OauthClient A client the user registered with the server's authorization server, used instead of registering albedo; null forgets it.
-	OauthClient NullablePatchField[MCPSecretsPatchOauthClient] `json:"oauth_client,omitempty" nullable:"true"`
+	OauthClient NullablePatchField[MCPSecretsPatchOauthClient] `json:"oauth_client,omitempty" nullable:"true"` // Issuer The issuer of the authorization server the client was registered with. Without one, the client's first sign-in binds it.
+
 }
 
 // MCPSettings defines model for MCPSettings.
@@ -16523,4 +16539,6 @@ type
 MCPSecretsPatchOauthClient struct {
 	ClientID     string                     `json:"client_id"`
 	ClientSecret NullablePatchField[string] `json:"client_secret,omitempty" nullable:"true"`
+
+	Issuer NullablePatchField[string] `json:"issuer,omitempty" nullable:"true"`
 }

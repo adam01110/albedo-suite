@@ -144,6 +144,7 @@ def _framework_and_api_symbols(
         mcp.Events.clear_filter,
         mcp.Events.subscriptions,
         mcp.Channels.subscriptions,
+        mcp.Resources.templates,
         memory.Memory.journal,
         memory.Memory.grep,
         paperclips.Paperclips.vent,

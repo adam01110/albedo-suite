@@ -1,7 +1,7 @@
 # Source attribution
 
 The files under `src/server/` and `src/client/` replace files from Albedo at
-revision `fe03654820bb7608a6a946f4ffda3c1e7e65eb66`,
+revision `72d5b160113c5465859b5f5dafef554e67bf8fe2`,
 <https://tangled.org/okami.mom/albedo>. Albedo is copyright 2026 okami.mom,
 ptr.pet, aly.codes and the other contributors in its git history, licensed under
 the GNU Affero General Public License v3.0 only with the Classpath exception.

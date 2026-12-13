@@ -95,6 +95,11 @@ retrying.
 One manager runs load and call operations sequentially within a session.
 Concurrent first loads start one client. Idle cleanup cannot interrupt a
 dispatched call, and MCP calls in that session do not run in parallel.
+Server progress reaches the calling cell as in eager mode. Cancelling the cell
+cancels its running call on the server; the cancel bypasses the manager's
+queue, so it reaches a call the manager is waiting on. The daemon loads a
+server when `describe()` or `call()` names a `server/tool` it does not list
+yet; listings and searches read the loaded catalogues only.
 
 Queued requests belong to their requesting Erlang process. If it dies before
 execution, the manager discards the request without loading or calling a
