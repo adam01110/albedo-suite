@@ -3,16 +3,17 @@
 import json
 import threading
 import unittest
+from typing import Any
 
 from harness import Albedo, Provider, python, system_prompt, text, wait_until
 
 
 class ContextInspectionTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.release = threading.Event()
         self.addCleanup(self.release.set)
 
-        def reply(request):
+        def reply(request: dict[str, Any]) -> Any:
             items = request.get("input", [])
             if items and items[-1].get("type") == "function_call_output":
                 # The turn waits on its model past rest_ms with its kernel idle.
@@ -25,16 +26,15 @@ class ContextInspectionTests(unittest.TestCase):
         self.provider = Provider(reply)
         self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.session = self.app.session()
         self.route = f"/sessions/{self.session}/context"
 
-    def read(self):
+    def read(self) -> dict[str, Any]:
         with self.app.api(self.route) as response:
             return json.load(response)
 
-    def test_a_resting_turn_keeps_its_prepared_request(self):
+    def test_a_resting_turn_keeps_its_prepared_request(self) -> None:
         self.app.prompt(self.session, "hold the kernel").close()
         wait_until(lambda: len(self.provider.requests) >= 2, 20, "tool result not sent")
         # The idle kernel rests (checkpoints its state) while the reply is held.
@@ -48,7 +48,7 @@ class ContextInspectionTests(unittest.TestCase):
         self.assertEqual(snapshot["state"], "ready", snapshot)
         self.assertIn("history", [section["id"] for section in snapshot["sections"]])
 
-    def test_an_unstarted_session_previews_its_first_request(self):
+    def test_an_unstarted_session_previews_its_first_request(self) -> None:
         wait_until(
             lambda: self.read()["state"] == "ready",
             20,
@@ -69,7 +69,7 @@ class ContextInspectionTests(unittest.TestCase):
             first = json.load(response)["text"]
         self.assertTrue(system_prompt(sent).startswith(first))
 
-    def test_a_restarted_daemon_rebuilds_the_last_request(self):
+    def test_a_restarted_daemon_rebuilds_the_last_request(self) -> None:
         self.release.set()
         self.app.prompt(self.session, "plain turn").close()
         self.app.idle(self.session)

@@ -22,7 +22,8 @@ for path, names in by_file.items():
     found = [
         node
         for node in ast.parse("".join(lines)).body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name in names
     ]
     missing = names - {node.name for node in found}
     if missing:

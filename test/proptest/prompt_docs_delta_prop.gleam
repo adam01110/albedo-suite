@@ -22,12 +22,7 @@ import proptest
 import qcheck
 
 pub type Item {
-  Item(
-    name: String,
-    text: String,
-    modules: List(String),
-    route: Option(String),
-  )
+  Item(name: String, text: String, modules: List(String), route: Option(String))
 }
 
 // Extension names with a startup summary, the only ones that can compact.
@@ -257,13 +252,12 @@ fn compacted_list(items: List(Item)) -> Nil {
         proptest.bump("compacted")
         // Its prose is gone unless another contribution says the same text
         // verbatim and keeps it.
-        let shown = list.any(items, fn(other) {
-          other.text == item.text
+        let shown =
+          list.any(items, fn(other) {
+            other.text == item.text
             && nonblank(other.text)
-            && !{
-              compact && summarized(other)
-            }
-        })
+            && !{ compact && summarized(other) }
+          })
         assert list.contains(content, item.text) == shown
       }
       False -> Nil
@@ -276,7 +270,8 @@ fn route_items(items: List(Item)) -> Nil {
   let context = unused_context(Nil)
   let topics = model_topics(items)
   let assert Ok(catalog) = call(context, "api_docs.catalog", no_args())
-  assert json.to_string(catalog) == json.to_string(json.array(topics, json.string))
+  assert json.to_string(catalog)
+    == json.to_string(json.array(topics, json.string))
   proptest.bump(case topics {
     [] -> "empty_catalog"
     _ -> "catalog"
@@ -314,7 +309,17 @@ fn route_items(items: List(Item)) -> Nil {
 
 pub fn main() -> Nil {
   proptest.check("api_docs projection availability", 20, items(), availability)
-  proptest.check("unprojected instructions keep their order and dedupe", 20, items(), plain_list)
-  proptest.check("projected instructions compact, order and dedupe", 20, items(), compacted_list)
+  proptest.check(
+    "unprojected instructions keep their order and dedupe",
+    20,
+    items(),
+    plain_list,
+  )
+  proptest.check(
+    "projected instructions compact, order and dedupe",
+    20,
+    items(),
+    compacted_list,
+  )
   proptest.check("api_docs route catalog and reads", 20, items(), route_items)
 }

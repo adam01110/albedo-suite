@@ -58,7 +58,11 @@ fn optional_text(values: List(String)) -> qcheck.Generator(Option(String)) {
 }
 
 fn saved() -> qcheck.Generator(Saved) {
-  use #(extension, model, protocol), #(effort, image_edge), #(project, key, pinned, disabled) <- qcheck.map3(
+  use
+    #(extension, model, protocol),
+    #(effort, image_edge),
+    #(project, key, pinned, disabled)
+  <- qcheck.map3(
     qcheck.tuple3(
       pick(["openai", "anthropic-api", "bedrock"]),
       pick(["m1", "m2"]),
@@ -66,10 +70,9 @@ fn saved() -> qcheck.Generator(Saved) {
     ),
     qcheck.tuple2(
       optional_text(["low", "medium", "high"]),
-      qcheck.from_weighted_generators(
-        #(2, qcheck.return(None)),
-        [#(1, qcheck.bounded_int(1, 65_536) |> qcheck.map(Some))],
-      ),
+      qcheck.from_weighted_generators(#(2, qcheck.return(None)), [
+        #(1, qcheck.bounded_int(1, 65_536) |> qcheck.map(Some)),
+      ]),
     ),
     qcheck.map3(
       optional_text(["p", "q"]),
@@ -77,10 +80,15 @@ fn saved() -> qcheck.Generator(Saved) {
       qcheck.bool(),
       fn(project, key, pinned) {
         // Pinning moves the key into an account; a profile keeps one or the other.
-        #(project, case pinned {
-          True -> False
-          False -> key
-        }, pinned, pinned)
+        #(
+          project,
+          case pinned {
+            True -> False
+            False -> key
+          },
+          pinned,
+          pinned,
+        )
       },
     ),
   )
@@ -120,44 +128,42 @@ fn case_generator() -> qcheck.Generator(List(Saved)) {
 }
 
 fn saved_json(profile: Saved) -> json.Json {
-  json.object(
+  json.object(list.append(
     list.append(
+      case profile.disabled {
+        True -> [#("enabled", json.bool(False))]
+        False -> []
+      },
       list.append(
-        case profile.disabled {
-          True -> [#("enabled", json.bool(False))]
+        [
+          #("extension", json.string(profile.extension)),
+          #("baseUrl", json.string(profile.endpoint)),
+          #("model", json.string(profile.model)),
+          #("protocol", json.string(profile.protocol)),
+        ],
+        case profile.pinned {
+          True -> [#("accountId", json.string(account_id(profile)))]
           False -> []
-        },
-        list.append(
-          [
-            #("extension", json.string(profile.extension)),
-            #("baseUrl", json.string(profile.endpoint)),
-            #("model", json.string(profile.model)),
-            #("protocol", json.string(profile.protocol)),
-          ],
-          case profile.pinned {
-            True -> [#("accountId", json.string(account_id(profile)))]
-            False -> []
-          },
-        ),
-      ),
-      list.append(
-        list.append(
-          case profile.effort {
-            None -> []
-            Some(value) -> [#("effort", json.string(value))]
-          },
-          case profile.image_edge {
-            None -> []
-            Some(value) -> [#("imageEdge", json.int(value))]
-          },
-        ),
-        case profile.project {
-          None -> []
-          Some(value) -> [#("project", json.string(value))]
         },
       ),
     ),
-  )
+    list.append(
+      list.append(
+        case profile.effort {
+          None -> []
+          Some(value) -> [#("effort", json.string(value))]
+        },
+        case profile.image_edge {
+          None -> []
+          Some(value) -> [#("imageEdge", json.int(value))]
+        },
+      ),
+      case profile.project {
+        None -> []
+        Some(value) -> [#("project", json.string(value))]
+      },
+    ),
+  ))
 }
 
 fn account_id(profile: Saved) -> String {
@@ -198,9 +204,8 @@ fn creds_json(profiles: List(Saved)) -> String {
 }
 
 fn config_json(profiles: List(Saved)) -> String {
-  let entries = list.map(profiles, fn(profile) {
-    #(profile.name, saved_json(profile))
-  })
+  let entries =
+    list.map(profiles, fn(profile) { #(profile.name, saved_json(profile)) })
   json.object([
     #("active", json.string("p0")),
     #("providers", json.object(entries)),
@@ -211,10 +216,11 @@ fn config_json(profiles: List(Saved)) -> String {
 // The projection, read as text field values from the group alone.
 
 fn profiles_of(value: Dynamic) -> dict.Dict(String, Dynamic) {
-  let assert Ok(profiles) = decode.run(
-    value,
-    decode.at(["profiles"], decode.dict(decode.string, decode.dynamic)),
-  )
+  let assert Ok(profiles) =
+    decode.run(
+      value,
+      decode.at(["profiles"], decode.dict(decode.string, decode.dynamic)),
+    )
   profiles
 }
 
@@ -228,10 +234,8 @@ fn field_names() -> List(String) {
 fn field_text(profile_value: Dynamic) -> List(#(String, String)) {
   field_names()
   |> list.map(fn(name) {
-    let assert Ok(value) = decode.run(
-      profile_value,
-      decode.at([name], decode.dynamic),
-    )
+    let assert Ok(value) =
+      decode.run(profile_value, decode.at([name], decode.dynamic))
     #(name, albedo_json.encode(value))
   })
 }
@@ -349,14 +353,10 @@ fn patch(
     None,
     key_environment.empty(),
   ))
-  let assert Ok(value) = json.parse(
-    response,
-    decode.at(["resource", "value"], decode.dynamic),
-  )
-  let assert Ok(next) = json.parse(
-    response,
-    decode.at(["resource", "etag"], decode.string),
-  )
+  let assert Ok(value) =
+    json.parse(response, decode.at(["resource", "value"], decode.dynamic))
+  let assert Ok(next) =
+    json.parse(response, decode.at(["resource", "etag"], decode.string))
   Ok(#(value, next))
 }
 
@@ -408,12 +408,7 @@ fn enabled_text(enabled: Bool) -> String {
   }
 }
 
-fn toggle(
-  home: String,
-  etag: String,
-  profile: Saved,
-  enabled: Bool,
-) -> String {
+fn toggle(home: String, etag: String, profile: Saved, enabled: Bool) -> String {
   let label = "enabled=" <> enabled_text(enabled) <> " on " <> profile.name
   let #(value, etag) =
     expect_ok(label, patch(home, etag, toggle_body(profile.name, enabled)))
@@ -422,7 +417,11 @@ fn toggle(
     True -> "enable"
     False -> "disable"
   })
-  expect_fields(label, field_text(projected), with_enabled(model_fields(profile), enabled))
+  expect_fields(
+    label,
+    field_text(projected),
+    with_enabled(model_fields(profile), enabled),
+  )
   etag
 }
 
@@ -432,7 +431,8 @@ pub fn main() -> Nil {
     5,
     case_generator(),
     fn(profiles) {
-      let home = "/tmp/albedo-proptest-settings-" <> int.to_string(proptest.unique())
+      let home =
+        "/tmp/albedo-proptest-settings-" <> int.to_string(proptest.unique())
       proptest.remove_tree(home)
       proptest.putenv("ALBEDO_HOME", home)
       proptest.write_file(
@@ -442,7 +442,8 @@ pub fn main() -> Nil {
       )
       let creds = creds_json(profiles)
       proptest.write_file(home <> "/creds.json", <<creds:utf8>>, 1_700_000_000)
-      let assert Ok(snapshot) = settings.observe_group(home, "providers", [], None)
+      let assert Ok(snapshot) =
+        settings.observe_group(home, "providers", [], None)
       let assert Some(etag) = snapshot.etag
       let assert Ok(initial) = json.parse(snapshot.value, decode.dynamic)
 
@@ -464,9 +465,7 @@ pub fn main() -> Nil {
         let etag = toggle(home, etag, profile, False)
         case list.contains(selectable(home), profile.name) {
           True ->
-            panic as {
-              profile.name <> " stayed selectable while disabled"
-            }
+            panic as { profile.name <> " stayed selectable while disabled" }
           False -> Nil
         }
         case configuration.named(home, profile.name) {
@@ -484,18 +483,14 @@ pub fn main() -> Nil {
           True -> Nil
           False ->
             panic as {
-              "disabling "
-              <> profile.name
-              <> " changed the default profile"
+              "disabling " <> profile.name <> " changed the default profile"
             }
         }
         let etag = toggle(home, etag, profile, True)
         case list.contains(selectable(home), profile.name) {
           True -> Nil
           False ->
-            panic as {
-              profile.name <> " stayed unavailable after re-enabling"
-            }
+            panic as { profile.name <> " stayed unavailable after re-enabling" }
         }
         etag
       })
@@ -519,30 +514,52 @@ pub fn main() -> Nil {
 /// One profile's patch: the API fields and values, and the projection fields
 /// they must show afterwards.
 pub type Edit {
-  Edit(name: String, api: List(#(String, json.Json)), shown: List(#(String, String)))
+  Edit(
+    name: String,
+    api: List(#(String, json.Json)),
+    shown: List(#(String, String)),
+  )
 }
 
 fn edit_set() -> qcheck.Generator(List(#(String, json.Json, String))) {
   let effort =
     qcheck.from_weighted_generators(
       #(2, qcheck.return(#("effort", json.null(), "null"))),
-      [#(2, pick(["low", "high"]) |> qcheck.map(fn(level) {
-        #("effort", json.string(level), quoted(level))
-      }))],
+      [
+        #(
+          2,
+          pick(["low", "high"])
+            |> qcheck.map(fn(level) {
+              #("effort", json.string(level), quoted(level))
+            }),
+        ),
+      ],
     )
   let image_edge =
     qcheck.from_weighted_generators(
       #(2, qcheck.return(#("image_edge", json.null(), "null"))),
-      [#(2, qcheck.bounded_int(1, 65_536) |> qcheck.map(fn(edge) {
-        #("image_edge", json.int(edge), int.to_string(edge))
-      }))],
+      [
+        #(
+          2,
+          qcheck.bounded_int(1, 65_536)
+            |> qcheck.map(fn(edge) {
+              #("image_edge", json.int(edge), int.to_string(edge))
+            }),
+        ),
+      ],
     )
   let project =
     qcheck.from_weighted_generators(
       #(2, qcheck.return(#("project", json.null(), "null"))),
-      [#(2, pick(["r", "s"]) |> qcheck.map(fn(value) {
-        #("project", json.string(value), quoted(value))
-      }))],
+      [
+        #(
+          2,
+          pick(["r", "s"])
+            |> qcheck.map(fn(value) {
+              #("project", json.string(value), quoted(value))
+            }),
+        ),
+      ],
     )
   let model =
     pick(["m3", "m4"])
@@ -585,22 +602,20 @@ fn field_patch_property() -> Nil {
   proptest.check(
     "a providers patch overrides only the fields it names",
     5,
-    qcheck.bind(
-      qcheck.generic_list(saved(), qcheck.bounded_int(1, 3)),
-      fn(raw) {
-        let profiles =
-          list.index_map(raw, fn(profile, index) {
-            Saved(..profile, name: "p" <> int.to_string(index))
-          })
-        qcheck.map(
-          qcheck.fixed_length_list_from(edit_set(), list.length(profiles)),
-          fn(edits) { #(profiles, edits) },
-        )
-      },
-    ),
+    qcheck.bind(qcheck.generic_list(saved(), qcheck.bounded_int(1, 3)), fn(raw) {
+      let profiles =
+        list.index_map(raw, fn(profile, index) {
+          Saved(..profile, name: "p" <> int.to_string(index))
+        })
+      qcheck.map(
+        qcheck.fixed_length_list_from(edit_set(), list.length(profiles)),
+        fn(edits) { #(profiles, edits) },
+      )
+    }),
     fn(input) {
       let #(profiles, edits) = input
-      let home = "/tmp/albedo-proptest-fields-" <> int.to_string(proptest.unique())
+      let home =
+        "/tmp/albedo-proptest-fields-" <> int.to_string(proptest.unique())
       proptest.remove_tree(home)
       proptest.putenv("ALBEDO_HOME", home)
       proptest.write_file(
@@ -610,15 +625,17 @@ fn field_patch_property() -> Nil {
       )
       let creds = creds_json(profiles)
       proptest.write_file(home <> "/creds.json", <<creds:utf8>>, 1_700_000_000)
-      let assert Ok(snapshot) = settings.observe_group(home, "providers", [], None)
+      let assert Ok(snapshot) =
+        settings.observe_group(home, "providers", [], None)
       let assert Some(etag) = snapshot.etag
       let assert Ok(initial) = json.parse(snapshot.value, decode.dynamic)
       let members =
         list.map(list.zip(profiles, edits), fn(pair) {
           let #(profile, changes) = pair
-          #(profile.name, json.object(list.map(changes, fn(change) {
-            #(change.0, change.1)
-          })))
+          #(
+            profile.name,
+            json.object(list.map(changes, fn(change) { #(change.0, change.1) })),
+          )
         })
       let #(after, _) =
         expect_ok(

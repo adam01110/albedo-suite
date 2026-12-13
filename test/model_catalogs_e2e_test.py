@@ -18,6 +18,7 @@ import shutil
 import time
 import unittest
 import urllib.parse
+from typing import Any
 
 from harness import Albedo, Provider, operation_id, text, wait_until
 
@@ -94,7 +95,7 @@ CLAUDE_MODELS = [
 
 
 class ModelCatalogReloadTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.provider = Provider(lambda _request: text("ok"), catalog=FIXTURE_MODELS)
         self.addCleanup(self.provider.release)
         self.catalog = Provider(lambda _request: text("ok"), catalog=MODELS_CATALOG)
@@ -108,7 +109,7 @@ class ModelCatalogReloadTests(unittest.TestCase):
         )
         self.addCleanup(self.opencode_zen.release)
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             (app.home / "claude-models.json").write_text(json.dumps(CLAUDE_MODELS))
             (app.home / "models.json").unlink(missing_ok=True)
             app.write_extensions({"models": {"url": self.catalog.url + "/models.json"}})
@@ -139,21 +140,24 @@ class ModelCatalogReloadTests(unittest.TestCase):
                 },
             },
         )
-        self.app.__enter__()
-        self.addCleanup((self.app.home / "claude-models.json").unlink, missing_ok=True)
-        self.addCleanup(
-            shutil.rmtree, self.app.home / "model-lists", ignore_errors=True
-        )
-        self.addCleanup(self.app.__exit__, None, None, None)
+        # Registered first, so it runs after the daemon stops.
+        self.addCleanup(self.remove_saved_lists)
+        self.enterContext(self.app)
 
-    def listed(self, provider, endpoint=""):
+    def remove_saved_lists(self) -> None:
+        (self.app.home / "claude-models.json").unlink(missing_ok=True)
+        shutil.rmtree(self.app.home / "model-lists", ignore_errors=True)
+
+    def listed(self, provider: str, endpoint: str = "") -> list[dict[str, Any]]:
         query = urllib.parse.urlencode(
             {"provider": provider, **({"endpoint": endpoint} if endpoint else {})}
         )
         with self.app.api(f"/models?{query}") as response:
             return json.load(response)["items"]
 
-    def reload(self, target):
+    def reload(
+        self, target: str
+    ) -> dict[str, dict[str, str | None] | list[Any] | None]:
         session = self.app.session()
         with self.app.api(
             f"/sessions/{session}/reload",
@@ -161,14 +165,14 @@ class ModelCatalogReloadTests(unittest.TestCase):
         ) as response:
             return json.load(response)
 
-    def opencode_go_listed(self):
+    def opencode_go_listed(self) -> list[dict[str, Any]]:
         return self.listed("opencode-go", self.opencode_go.url)
 
-    def opencode_zen_listed(self):
+    def opencode_zen_listed(self) -> list[dict[str, Any]]:
         return self.listed("opencode-zen", self.opencode_zen.url)
 
-    def test_reload_models_refetches_provider_lists_and_names_failures(self):
-        def ids(items):
+    def test_reload_models_refetches_provider_lists_and_names_failures(self) -> None:
+        def ids(items: list[dict[str, Any]]) -> list[str]:
             return [item["id"] for item in items]
 
         # Non-chat entitlements stay filtered, as on any other fetch.
@@ -209,11 +213,11 @@ class ModelCatalogReloadTests(unittest.TestCase):
             ids(self.listed("claude")), ["claude-fixture-6", "claude-fixture-small"]
         )
 
-    def test_generic_openai_endpoint_answers_from_its_saved_list(self):
+    def test_generic_openai_endpoint_answers_from_its_saved_list(self) -> None:
         gateway = Provider(lambda _request: text("ok"), catalog=GATEWAY_MODELS)
         self.addCleanup(gateway.release)
 
-        def listed(endpoint):
+        def listed(endpoint: str) -> list[str]:
             return [item["id"] for item in self.listed("openai", endpoint)]
 
         # A trailing slash names the same endpoint as the bare URL.
@@ -234,7 +238,7 @@ class ModelCatalogReloadTests(unittest.TestCase):
             "the saved list was never refreshed",
         )
 
-    def test_claude_picker_offers_the_api_list_with_its_facts(self):
+    def test_claude_picker_offers_the_api_list_with_its_facts(self) -> None:
         self.reload("models")
         newest, small = self.listed("claude")
         self.assertEqual(
@@ -253,11 +257,11 @@ class ModelCatalogReloadTests(unittest.TestCase):
 
 
 class ModelCatalogWarmTests(unittest.TestCase):
-    def test_a_fresh_home_fetches_the_catalog_on_its_first_boot(self):
+    def test_a_fresh_home_fetches_the_catalog_on_its_first_boot(self) -> None:
         catalog = Provider(lambda _request: text("ok"), catalog=MODELS_CATALOG)
         self.addCleanup(catalog.release)
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             app.write_extensions(
                 {"models": {"url": catalog.url + "/models.json", "refreshHours": 24}}
             )
@@ -273,7 +277,7 @@ class ModelCatalogWarmTests(unittest.TestCase):
 class ModelCatalogSelectionTests(unittest.TestCase):
     """Disputed gateway facts must not borrow one provider's larger limits."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.provider = Provider(lambda _request: text("ok"))
         self.addCleanup(self.provider.release)
         catalog = {
@@ -317,23 +321,24 @@ class ModelCatalogSelectionTests(unittest.TestCase):
             },
         }
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             (app.home / "models.json").write_text(json.dumps(catalog))
             (app.home / "models.json.index").unlink(missing_ok=True)
             app.write_extensions({"models": {"refreshHours": 0}})
 
         self.app = Albedo(self.provider, prepare=prepare)
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
 
-    def listed(self, provider, endpoint=""):
+    def listed(self, provider: str, endpoint: str = "") -> list[dict[str, Any]]:
         query = urllib.parse.urlencode(
             {"provider": provider, **({"endpoint": endpoint} if endpoint else {})}
         )
         with self.app.api(f"/models?{query}") as response:
             return json.load(response)["items"]
 
-    def test_gateway_uses_smallest_window_and_shared_reported_capabilities(self):
+    def test_gateway_uses_smallest_window_and_shared_reported_capabilities(
+        self,
+    ) -> None:
         gateway = "https://gateway.example/v1"
         [shared] = self.listed("openai", gateway)
         self.assertEqual(shared["default_context_tokens"], 200000)
@@ -341,16 +346,14 @@ class ModelCatalogSelectionTests(unittest.TestCase):
         # cut its answers short, so the limit stays unknown.
         self.assertIsNone(shared["max_output_tokens"])
         self.assertEqual(shared["input_modalities"], ["image", "text"])
-        self.assertEqual(
-            shared["efforts"], ["medium", "high"]
-        )
+        self.assertEqual(shared["efforts"], ["medium", "high"])
         self.assertEqual(self.listed("openai"), [shared])
         # The reduced index must give the same answer after a daemon restart.
         self.assertTrue((self.app.home / "models.json.index").exists())
         self.app.restart()
         self.assertEqual(self.listed("openai", gateway), [shared])
 
-    def test_endpoint_selects_provider_facts_and_model_list(self):
+    def test_endpoint_selects_provider_facts_and_model_list(self) -> None:
         listed = self.listed("openai", "https://MIRROR.example/other-path")
         self.assertEqual(
             [item["id"] for item in listed],
@@ -371,7 +374,7 @@ class ModelCatalogSelectionTests(unittest.TestCase):
             ["low", "medium", "high"],
         )
 
-    def test_known_reasoning_models_keep_empty_catalog_efforts(self):
+    def test_known_reasoning_models_keep_empty_catalog_efforts(self) -> None:
         catalog = {
             "openai": {
                 "models": {
@@ -399,7 +402,9 @@ class ModelCatalogSelectionTests(unittest.TestCase):
         self.app.restart()
         self.assertEqual(self.listed("openai"), listed)
 
-    def test_efforts_are_inferred_only_for_a_model_absent_from_a_valid_catalog(self):
+    def test_efforts_are_inferred_only_for_a_model_absent_from_a_valid_catalog(
+        self,
+    ) -> None:
         session = operation_id()
         self.app.api(
             f"/sessions/{session}",
@@ -415,9 +420,7 @@ class ModelCatalogSelectionTests(unittest.TestCase):
         query = urllib.parse.urlencode({"provider": "openai", "model": "o3-unlisted"})
         with self.app.api(f"/models?{query}") as response:
             [model] = json.load(response)["items"]
-        self.assertEqual(
-            model["efforts"], ["low", "medium", "high"]
-        )
+        self.assertEqual(model["efforts"], ["low", "medium", "high"])
         # A corrupt catalog cannot establish that the model is absent.
         (self.app.home / "models.json").write_text("{")
         self.app.restart()
@@ -429,7 +432,7 @@ class ModelCatalogSelectionTests(unittest.TestCase):
 class CodexCachedCatalogTests(unittest.TestCase):
     """Account caches keep picker precedence and facts across restart."""
 
-    def test_cache_deduplicates_before_visibility_and_survives_restart(self):
+    def test_cache_deduplicates_before_visibility_and_survives_restart(self) -> None:
         provider = Provider(lambda _request: text("ok"))
         self.addCleanup(provider.release)
         # The list is fresh for the selected account's token, so nothing is
@@ -466,7 +469,7 @@ class CodexCachedCatalogTests(unittest.TestCase):
             },
         }
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             app.store_secrets(
                 "accounts",
                 {
@@ -489,7 +492,7 @@ class CodexCachedCatalogTests(unittest.TestCase):
 
         with Albedo(provider, prepare=prepare) as app:
 
-            def listed():
+            def listed() -> list[dict[str, Any]]:
                 with app.api("/models?provider=codex") as response:
                     return json.load(response)["items"]
 
@@ -506,9 +509,7 @@ class CodexCachedCatalogTests(unittest.TestCase):
             self.assertEqual(model["default_context_tokens"], 200000)
             self.assertEqual(model["max_context_tokens"], 400000)
             self.assertEqual(model["input_modalities"], ["text", "image"])
-            self.assertEqual(
-                model["efforts"], ["low", "high"]
-            )
+            self.assertEqual(model["efforts"], ["low", "high"])
             app.restart()
             self.assertEqual([item["id"] for item in listed()], expected)
             self.assertEqual(listed(), facts)

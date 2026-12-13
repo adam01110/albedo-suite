@@ -11,9 +11,9 @@ Run it against a writable Python tree and the packaged worker:
   export ALBEDO_FFF_SOURCE=/path/to/python       # upstream python/ + suite files
   export ALBEDO_FFF_COMMAND=/path/to/albedo-fff
   export ALBEDO_FFF_ERLANG=$PWD/src/server/extensions/files/src/albedo_fff.erl
+  export ALBEDO_UPSTREAM_SOURCE=/path/to/pristine/upstream
   python3 test/fff_scope_property_test.py -v
 
-ALBEDO_FFF_SCOPE_EXAMPLES changes the Hypothesis example count (default 40).
 ALBEDO_FFF_SCOPE_IGNORE names mismatch families the run tolerates, so a known
 defect does not hide new ones: "classes" (glob character classes, pending change
 puvozwkx) and "case" (paths wildcard patterns fold case in the worker while
@@ -26,14 +26,19 @@ import shutil
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-from hypothesis import HealthCheck, assume, given, settings, strategies as st
+from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import strategies as st
+
+from suite_paths import hypothesis_profiles
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fff_test import DaemonRpc, module, search  # noqa: E402
+from fff_test import DaemonRpc, module, search
 
-EXAMPLES = int(os.environ.get("ALBEDO_FFF_SCOPE_EXAMPLES", "40"))
+cases = hypothesis_profiles().cases
 IGNORED = {
     family.strip()
     for family in os.environ.get("ALBEDO_FFF_SCOPE_IGNORE", "").split(",")
@@ -41,10 +46,7 @@ IGNORED = {
 }
 NEEDLE = "SCOPENEEDLE"
 SETTINGS = settings(
-    max_examples=EXAMPLES,
-    deadline=None,
-    database=None,
-    derandomize=True,
+    max_examples=cases(40),
     suppress_health_check=list(HealthCheck),
 )
 
@@ -52,7 +54,7 @@ SETTINGS = settings(
 # ---------- independent reference for the documented glob subset ----------
 
 
-def _class(pat):
+def _class(pat: str) -> tuple[Callable[..., Any], str]:
     """Parse one [...] at the start of `pat` into a predicate and the rest."""
     j = 1
     negate = pat[j : j + 1] == "!"
@@ -74,13 +76,13 @@ def _class(pat):
         raise ValueError("unclosed character class")
     j += 1
 
-    def member(char):
+    def member(char: str) -> bool:
         return any(low <= char <= high for low, high in items) != negate
 
     return member, pat[j:]
 
 
-def _segment(pat, name):
+def _segment(pat: str, name: str) -> bool:
     """One path segment: * and ? stay inside it, [] is a shell class."""
     if not pat:
         return not name
@@ -95,18 +97,16 @@ def _segment(pat, name):
     return bool(name) and name[0] == char and _segment(pat[1:], name[1:])
 
 
-def _segments(pat, parts):
+def _segments(pat: list[str], parts: list[str]) -> bool:
     """A whole path: a "**" segment matches zero or more segments."""
     if not pat:
         return not parts
     if pat[0] == "**":
-        return _segments(pat[1:], parts) or (
-            bool(parts) and _segments(pat, parts[1:])
-        )
+        return _segments(pat[1:], parts) or (bool(parts) and _segments(pat, parts[1:]))
     return bool(parts) and _segment(pat[0], parts[0]) and _segments(pat[1:], parts[1:])
 
 
-def reference_match(pattern, relative_path):
+def reference_match(pattern: str, relative_path: str) -> bool:
     """Root-relative globs; a pattern without a separator matches any basename."""
     rooted = pattern.startswith(("./", "/")) or "/" in pattern
     pat = pattern.removeprefix("./").removeprefix("/")
@@ -116,7 +116,7 @@ def reference_match(pattern, relative_path):
     return _segments(pat.split("/"), parts[-1:])
 
 
-def reference_select(relative_path, globs):
+def reference_select(relative_path: str, globs: list[str]) -> bool:
     """Later globs win; a list holding only exclusions allows the rest."""
     if not globs:
         return True
@@ -128,33 +128,38 @@ def reference_select(relative_path, globs):
     return allowed
 
 
-def visible(relative_path):
+def visible(relative_path: str) -> bool:
     return not any(part.startswith(".") for part in relative_path.split("/"))
 
 
-def astral(text):
+def astral(text: str) -> bool:
     return any(ord(char) > 0xFFFF for char in text)
 
 
-def family(spec, expected, found, folded):
+def family(
+    spec: list[str], expected: set[str], found: set[str], folded: set[str]
+) -> str:
     """Name the mismatch family so a known defect cannot hide a new one."""
     if any("[" in one for one in spec):
         return "classes"
-    if astral("".join(spec)) or any(
-        astral(path) for path in expected ^ found
-    ):
+    if astral("".join(spec)) or any(astral(path) for path in expected ^ found):
         return "astral"
     if found == folded:
         return "case"
     return "unknown"
 
 
-def check(spec, expected, found, truncated=False):
+def check(
+    spec: list[str], expected: set[str], found: set[str], truncated: bool = False
+) -> None:
     assert not truncated, f"{spec}: truncated before every match was listed"
     assert found == expected, "\n".join(
         [
             f"{spec}:",
-            f"  trees differ, missing={sorted(expected - found)} extra={sorted(found - expected)}",
+            (
+                f"  trees differ, missing={sorted(expected - found)} "
+                f"extra={sorted(found - expected)}"
+            ),
         ]
     )
 
@@ -162,7 +167,7 @@ def check(spec, expected, found, truncated=False):
 class Harness:
     """One worker session and one root whose contents are replaced per example."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -172,7 +177,7 @@ class Harness:
         search.worker = search.Worker(self.rpc)
         self.files = module.Files()
 
-    def build(self, paths):
+    def build(self, paths: list[str]) -> None:
         for entry in self.root.iterdir():
             if entry.is_dir():
                 shutil.rmtree(entry)
@@ -183,44 +188,46 @@ class Harness:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(NEEDLE + "\n")
 
-    def find_rows(self, globs, limit=200):
+    def find_rows(self, globs: list[str], limit: int = 200) -> tuple[list[str], bool]:
         rows = self.loop.run_until_complete(
             self.files.find(
                 NEEDLE, str(self.root), glob=globs, literal=True, max_results=limit
             )
         )
         return [
-            str(Path(row.path).relative_to(self.root)) for row in rows if not row.context
+            str(Path(row.path).relative_to(self.root))
+            for row in rows
+            if not row.context
         ], rows.truncated
 
-    def find(self, globs, limit=200):
+    def find(self, globs: list[str], limit: int = 200) -> tuple[set[str], bool]:
         rows, truncated = self.find_rows(globs, limit)
         return set(rows), truncated
 
-    def paths_rows(self, pattern, limit=200):
+    def paths_rows(self, pattern: str, limit: int = 200) -> tuple[list[str], bool]:
         rows = self.loop.run_until_complete(
             self.files.paths(pattern, str(self.root), max_results=limit)
         )
         return [str(Path(one).relative_to(self.root)) for one in rows], rows.truncated
 
-    def paths(self, pattern, limit=200):
+    def paths(self, pattern: str, limit: int = 200) -> tuple[set[str], bool]:
         rows, truncated = self.paths_rows(pattern, limit)
         return set(rows), truncated
 
-    def close(self):
+    def close(self) -> None:
         self.loop.run_until_complete(self.rpc.close())
         self.rpc_temp.cleanup()
         self.temp.cleanup()
 
 
-HARNESS = None
+# The module's one harness, started on first use.
+HARNESSES: list[Harness] = []
 
 
-def harness():
-    global HARNESS
-    if HARNESS is None:
-        HARNESS = Harness()
-    return HARNESS
+def harness() -> Harness:
+    if not HARNESSES:
+        HARNESSES.append(Harness())
+    return HARNESSES[0]
 
 
 # ---------- generators ----------
@@ -229,7 +236,7 @@ def harness():
 ALPHABET = list("abABz019-_. éü€😀[]#&~{}+@!,'")
 
 
-def _usable(name):
+def _usable(name: str) -> bool:
     return (
         name not in ("", ".", "..")
         and "/" not in name
@@ -264,11 +271,22 @@ SEGMENTS = [
     "😀.txt",
     "0",
 ]
-LITERALS = ["a", "b", "A", "0", "file", "notes.md", "a.txt", "space name", "é", "😀.txt"]
+LITERALS = [
+    "a",
+    "b",
+    "A",
+    "0",
+    "file",
+    "notes.md",
+    "a.txt",
+    "space name",
+    "é",
+    "😀.txt",
+]
 
 
 @st.composite
-def trees(draw):
+def trees(draw: Callable[..., Any]) -> list[str]:
     """Files, optionally under one or two directories; empty means unusable."""
     directories = list(
         dict.fromkeys(
@@ -294,7 +312,7 @@ SEGMENT = st.sampled_from(SEGMENTS + LITERALS)
 
 
 @st.composite
-def patterns(draw):
+def patterns(draw: Callable[..., Any]) -> str:
     """Paths of one or two matching segments; "**" only where it cannot trail.
 
     A trailing "**" is left out: "a/**" keeps a separator before the recursive
@@ -312,14 +330,14 @@ def patterns(draw):
 
 
 @st.composite
-def glob_lists(draw):
+def glob_lists(draw: Callable[..., Any]) -> list[str]:
     return [
         ("!" if draw(st.booleans()) else "") + draw(patterns())
         for _ in range(draw(st.integers(1, 2)))
     ]
 
 
-def derived_specs(path):
+def derived_specs(path: str) -> list[str]:
     """Globs that select `path` itself, so an example always has matches.
 
     The subset has no escapes, so a name holding a wildcard or class character
@@ -345,7 +363,7 @@ def derived_specs(path):
 
 
 @st.composite
-def tree_globs(draw):
+def tree_globs(draw: Callable[..., Any]) -> tuple[list[str], list[str]]:
     """A tree plus globs, derived from the tree about half of the time."""
     tree = draw(trees())
     if not tree or not draw(st.booleans()):
@@ -362,8 +380,8 @@ def tree_globs(draw):
 
 
 @st.composite
-def tree_pattern(draw):
-    """A tree plus one wildcard pattern, derived from the tree about half of the time."""
+def tree_pattern(draw: Callable[..., Any]) -> tuple[list[str], str]:
+    """A tree plus one wildcard pattern, derived from the tree half of the time."""
     tree = draw(trees())
     if not tree or not draw(st.booleans()):
         return tree, draw(
@@ -382,7 +400,13 @@ def tree_pattern(draw):
     return tree, draw(st.sampled_from(specs))
 
 
-def _mismatch(description, spec, expected, found, folded):
+def _mismatch(
+    description: str,
+    spec: list[str],
+    expected: set[str],
+    found: set[str],
+    folded: set[str],
+) -> str | None:
     missing, extra = expected - found, found - expected
     if not missing and not extra:
         return None
@@ -399,7 +423,7 @@ def _mismatch(description, spec, expected, found, folded):
 
 
 class ScopeProperties(unittest.TestCase):
-    def test_reference_matcher_table(self):
+    def test_reference_matcher_table(self) -> None:
         """The oracle itself follows shell member and separator rules."""
         cases = [
             ("*.txt", "a/b.txt", True),
@@ -423,7 +447,7 @@ class ScopeProperties(unittest.TestCase):
             with self.subTest(pattern=pattern, path=path):
                 self.assertEqual(reference_match(pattern, path), expected)
 
-    def test_glob_list_order_and_exclusions(self):
+    def test_glob_list_order_and_exclusions(self) -> None:
         paths = ["a.txt", "src/b.txt", "src/c.md", "docs/d.md"]
         self.assertEqual(
             [one for one in paths if reference_select(one, ["*.txt", "!src/**"])],
@@ -444,7 +468,9 @@ class ScopeProperties(unittest.TestCase):
 
     @SETTINGS
     @given(spec=tree_globs())
-    def test_find_globs_select_the_reference_files(self, spec):
+    def test_find_globs_select_the_reference_files(
+        self, spec: tuple[list[str], list[str]]
+    ) -> None:
         tree, globs = spec
         assume(tree)
         worker = harness()
@@ -465,7 +491,9 @@ class ScopeProperties(unittest.TestCase):
 
     @SETTINGS
     @given(spec=tree_pattern())
-    def test_paths_wildcards_select_the_reference_files(self, spec):
+    def test_paths_wildcards_select_the_reference_files(
+        self, spec: tuple[list[str], str]
+    ) -> None:
         tree, pattern = spec
         assume(tree)
         assume(any(char in pattern for char in "*?["))
@@ -490,7 +518,9 @@ class ScopeProperties(unittest.TestCase):
         spec=tree_globs(),
         limit=st.integers(min_value=1, max_value=4),
     )
-    def test_find_limit_lists_a_prefix_and_flags_truncation(self, spec, limit):
+    def test_find_limit_lists_a_prefix_and_flags_truncation(
+        self, spec: tuple[list[str], list[str]], limit: int
+    ) -> None:
         """A capped search lists part of the uncapped result and flags the cap."""
         tree, globs = spec
         assume(tree)
@@ -508,7 +538,9 @@ class ScopeProperties(unittest.TestCase):
         spec=tree_pattern(),
         limit=st.integers(min_value=1, max_value=4),
     )
-    def test_paths_limit_lists_a_prefix_and_flags_truncation(self, spec, limit):
+    def test_paths_limit_lists_a_prefix_and_flags_truncation(
+        self, spec: tuple[list[str], str], limit: int
+    ) -> None:
         """A capped listing is the prefix of an uncapped one and flags the cap."""
         tree, pattern = spec
         assume(tree)
@@ -523,21 +555,19 @@ class ScopeProperties(unittest.TestCase):
 class ScopeRequestTests(unittest.TestCase):
     """The request built for the worker encodes the glob subset faithfully."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "src").mkdir()
         (self.root / "src/main.txt").write_text("x")
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def scope(self, glob):
-        return search.scope(
-            self.root, module._globs(glob), hidden=False, limit=10
-        )
+    def scope(self, glob: str | list[str] | None) -> dict[str, Any]:
+        return search.scope(self.root, module._globs(glob), hidden=False, limit=10)
 
-    def test_only_a_wildcard_free_single_glob_becomes_native(self):
+    def test_only_a_wildcard_free_single_glob_becomes_native(self) -> None:
         self.assertEqual(self.scope("src/main.txt")["nativeGlob"], "src/main.txt")
         self.assertEqual(self.scope("main.txt")["nativeGlob"], "**/main.txt")
         self.assertEqual(self.scope("./main.txt")["nativeGlob"], "main.txt")
@@ -546,7 +576,7 @@ class ScopeRequestTests(unittest.TestCase):
         self.assertIsNone(self.scope(None)["nativeGlob"])
         self.assertIsNone(self.scope("src/main.txt")["fileGlob"])
 
-    def test_filters_mark_exclusions_and_follow_the_reference(self):
+    def test_filters_mark_exclusions_and_follow_the_reference(self) -> None:
         globs = ["*.txt", "!src/**", "src/**"]
         filters = self.scope(globs)["filters"]
         self.assertEqual([one["include"] for one in filters], [True, False, True])
@@ -564,22 +594,26 @@ class ScopeRequestTests(unittest.TestCase):
             else:
                 self.assertEqual(expected, not any(one["include"] for one in filters))
 
-    def test_support_boundaries_raise(self):
+    def test_support_boundaries_raise(self) -> None:
         for glob in ("{a,b}", "a\\b"):
-            with self.subTest(glob=glob):
-                with self.assertRaisesRegex(ValueError, "braces and escapes"):
-                    self.scope(glob)["filters"]
+            with (
+                self.subTest(glob=glob),
+                self.assertRaisesRegex(ValueError, "braces and escapes"),
+            ):
+                self.scope(glob)["filters"]
         with self.assertRaisesRegex(ValueError, "hidden=True"):
             search.scope(self.root, [], hidden=True, limit=10)
         for limit in (0, 10001):
-            with self.subTest(limit=limit):
-                with self.assertRaisesRegex(ValueError, "max_results"):
-                    search.scope(self.root, [], hidden=False, limit=limit)
+            with (
+                self.subTest(limit=limit),
+                self.assertRaisesRegex(ValueError, "max_results"),
+            ):
+                search.scope(self.root, [], hidden=False, limit=limit)
 
 
-def tearDownModule():
-    if HARNESS is not None:
-        HARNESS.close()
+def tearDownModule() -> None:
+    for started in HARNESSES:
+        started.close()
 
 
 if __name__ == "__main__":

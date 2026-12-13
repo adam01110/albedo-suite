@@ -6,27 +6,31 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
-from updater_support import IDENTITIES, LOCK, execute, prepare_suite, updater as u
+from updater_support import IDENTITIES, LOCK, execute, prepare_suite
+from updater_support import updater as u
 
 
-def suite_root():
+def suite_root() -> Path:
     """The checkout, when the runner copied only this file into a store path."""
-    return Path(os.environ.get("ALBEDO_SUITE_SOURCE", Path(__file__).resolve().parents[1]))
+    return Path(
+        os.environ.get("ALBEDO_SUITE_SOURCE", Path(__file__).resolve().parents[1])
+    )
 
 
 class NoticeTests(unittest.TestCase):
     """The source attribution names the pinned upstream revision."""
 
-    def test_notices_name_the_pinned_revision(self):
+    def test_notices_name_the_pinned_revision(self) -> None:
         root = suite_root()
         pin = json.loads((root / "upstream/pin.json").read_text())
         self.assertIn(pin["rev"], (root / "THIRD_PARTY_NOTICES.md").read_text())
 
 
 class UpdateTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -47,7 +51,7 @@ class UpdateTests(unittest.TestCase):
         for component in ("server", "client"):
             (self.suite / f"upstream/{component}.sha256").write_text("")
 
-    def write(self, root, name, content):
+    def write(self, root: Path, name: str, content: bytes) -> Path:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
@@ -55,12 +59,12 @@ class UpdateTests(unittest.TestCase):
 
     def replacement(
         self,
-        ours=b"suite\n",
-        base=b"base\n",
-        theirs=b"new\n",
-        name="file",
-        component="server",
-    ):
+        ours: bytes = b"suite\n",
+        base: bytes = b"base\n",
+        theirs: bytes = b"new\n",
+        name: str = "file",
+        component: str = "server",
+    ) -> Path:
         self.write(self.old, name, base)
         self.write(self.new, name, theirs)
         p = self.write(self.suite / f"src/{component}", name, ours)
@@ -68,10 +72,10 @@ class UpdateTests(unittest.TestCase):
             file.write(f"{hashlib.sha256(base).hexdigest()}  {name}\n")
         return p
 
-    def plan(self):
+    def plan(self) -> tuple[dict[Path, bytes], list[str], list[str]]:
         return u.merge_overlay(self.suite, self.old, self.new)
 
-    def test_clean_three_way_and_repeat(self):
+    def test_clean_three_way_and_repeat(self) -> None:
         base = b"one\ntwo\nthree\nfour\nfive\n"
         p = self.replacement(
             b"suite\ntwo\nthree\nfour\nfive\n",
@@ -90,7 +94,7 @@ class UpdateTests(unittest.TestCase):
         )
         self.assertEqual(p.read_bytes(), b"suite\ntwo\nthree\nfour\nfive\n")
 
-    def test_upstream_only_changes_remain_sparse(self):
+    def test_upstream_only_changes_remain_sparse(self) -> None:
         p = self.replacement(ours=b"base\n")
         self.write(self.new, "unrelated", b"new upstream file")
         writes, _, conflicts = self.plan()
@@ -98,7 +102,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(writes[p], b"new\n")
         self.assertFalse((self.suite / "src/server/unrelated").exists())
 
-    def test_generated_bytecode_is_not_an_overlay_addition(self):
+    def test_generated_bytecode_is_not_an_overlay_addition(self) -> None:
         self.write(
             self.suite / "src/server", "priv/python/__pycache__/file.pyc", b"bytecode"
         )
@@ -106,27 +110,29 @@ class UpdateTests(unittest.TestCase):
         self.replacement(ours=b"base\n")
         self.assertEqual(self.execute()[1]["status"], "updated")
         manifest = (self.suite / "upstream/server.sha256").read_text()
-        self.assertEqual([line.split("  ", 1)[1] for line in manifest.splitlines()], ["file"])
+        self.assertEqual(
+            [line.split("  ", 1)[1] for line in manifest.splitlines()], ["file"]
+        )
 
-    def test_suite_only_addition_is_preserved(self):
+    def test_suite_only_addition_is_preserved(self) -> None:
         p = self.write(self.suite / "src/server", "addition", b"suite")
         writes, _, conflicts = self.plan()
         self.assertFalse(conflicts)
         self.assertNotIn(p, writes)
 
-    def test_collision_even_when_content_identical(self):
+    def test_collision_even_when_content_identical(self) -> None:
         self.write(self.suite / "src/client", "addition", b"suite")
         self.write(self.new, "addition", b"suite")
         self.assertIn("collides", self.plan()[2][0])
 
-    def test_directory_and_parent_collisions(self):
+    def test_directory_and_parent_collisions(self) -> None:
         for name in ("dir", "parent/child"):
             self.write(self.suite / "src/server", name, b"suite")
         self.write(self.new, "dir/child", b"upstream")
         self.write(self.new, "parent", b"upstream")
         self.assertEqual(len(self.plan()[2]), 2)
 
-    def test_deletion_or_rename_requires_review(self):
+    def test_deletion_or_rename_requires_review(self) -> None:
         self.replacement()
         (self.new / "file").rename(self.new / "renamed")
         self.assertIn("deletion, rename", self.plan()[2][0])
@@ -135,24 +141,24 @@ class UpdateTests(unittest.TestCase):
         (self.new / "file").symlink_to(self.old / "file")
         self.assertIn("type change", self.plan()[2][0])
 
-    def test_binary_and_mode_changes_require_review(self):
+    def test_binary_and_mode_changes_require_review(self) -> None:
         self.replacement(base=b"base\0", theirs=b"new\0")
         self.assertIn("binary", self.plan()[2][0])
         (self.new / "file").chmod(0o755)
         self.assertIn("mode change", self.plan()[2][0])
 
-    def test_bad_baseline_fails_closed(self):
+    def test_bad_baseline_fails_closed(self) -> None:
         self.replacement()
         (self.old / "file").write_bytes(b"wrong")
         self.assertIn("baseline mismatch", self.plan()[2][0])
 
-    def test_lock_rejects_unrelated_updates(self):
+    def test_lock_rejects_unrelated_updates(self) -> None:
         other = json.loads(json.dumps(self.lock))
         other["nodes"]["nixpkgs"]["locked"]["rev"] = "changed"
         with self.assertRaises(ValueError):
             u.check_lock(self.lock, other)
 
-    def test_conflict_details_and_no_delta(self):
+    def test_conflict_details_and_no_delta(self) -> None:
         conflicted = self.replacement()
         self.replacement(ours=b"new\n", name="adopted")
         self.replacement(ours=b"base\n", theirs=b"base\n", name="pristine")
@@ -166,7 +172,7 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(b">>>>>>> new-upstream", marked)
         self.assertEqual(details["noDelta"], ["server/adopted", "server/pristine"])
 
-    def test_sync_manifests_hashes_pristine_files_for_the_overlay(self):
+    def test_sync_manifests_hashes_pristine_files_for_the_overlay(self) -> None:
         self.write(self.new, "ported.gleam", b"pristine\n")
         self.write(self.suite / "src/server", "ported.gleam", b"suite edit\n")
         self.write(self.suite / "src/server", "suite_only.gleam", b"suite\n")
@@ -178,18 +184,28 @@ class UpdateTests(unittest.TestCase):
         server = (self.suite / "upstream/server.sha256").read_text()
         expected = hashlib.sha256(b"pristine\n").hexdigest()
         self.assertEqual(server, f"{expected}  ported.gleam\n")
-        self.assertIn("  cli/x.go\n", (self.suite / "upstream/client.sha256").read_text())
+        self.assertIn(
+            "  cli/x.go\n", (self.suite / "upstream/client.sha256").read_text()
+        )
         pin = json.loads((self.suite / "upstream/pin.json").read_text())
         self.assertEqual(pin, self.identities[1])
 
-    def test_rename_hints_follow_rare_identifiers_across_languages(self):
-        base = self.write(self.old, "legacy.erl", b"lazy_catalogue_entry(X) -> discover_operations(X).")
-        self.write(self.new, "ported.gleam", b"fn lazy_catalogue_entry(x) { discover_operations(x) }")
+    def test_rename_hints_follow_rare_identifiers_across_languages(self) -> None:
+        base = self.write(
+            self.old,
+            "legacy.erl",
+            b"lazy_catalogue_entry(X) -> discover_operations(X).",
+        )
+        self.write(
+            self.new,
+            "ported.gleam",
+            b"fn lazy_catalogue_entry(x) { discover_operations(x) }",
+        )
         self.write(self.new, "other.gleam", b"fn unrelated_function() { 1 }")
         hints = u.rename_hints([("server/legacy.erl", base)], self.new)
         self.assertEqual(hints["server/legacy.erl"][0], [1.0, "ported.gleam"])
 
-    def test_upstream_changes_list_added_removed_modified(self):
+    def test_upstream_changes_list_added_removed_modified(self) -> None:
         self.write(self.old, "same", b"x")
         self.write(self.new, "same", b"x")
         self.write(self.old, "gone", b"x")
@@ -201,7 +217,7 @@ class UpdateTests(unittest.TestCase):
             {"added": ["added"], "removed": ["gone"], "modified": ["edited"]},
         )
 
-    def test_apply_conflicts_writes_markers_pin_and_review(self):
+    def test_apply_conflicts_writes_markers_pin_and_review(self) -> None:
         p = self.replacement()
         clean = self.replacement(ours=b"base\n", name="clean")
         result, report = self.execute(apply_conflicts=True)
@@ -216,7 +232,7 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(b"<<<<<<< suite", (review / "src/server/file").read_bytes())
         self.assertEqual(report["conflicts"], ["src/server/file"])
 
-    def test_apply_conflicts_sets_aside_vanished_and_colliding_files(self):
+    def test_apply_conflicts_sets_aside_vanished_and_colliding_files(self) -> None:
         gone = self.replacement(ours=b"base\nsuite delta\n")
         (self.new / "file").rename(self.new / "renamed")
         addition = self.write(self.suite / "src/client", "added.go", b"suite\n")
@@ -233,11 +249,13 @@ class UpdateTests(unittest.TestCase):
         review = Path(report["review"]) / "set-aside"
         patch = (review / "src/server/file.patch").read_text()
         self.assertIn("+suite delta", patch)
-        self.assertEqual((review / "src/server/file").read_bytes(), b"base\nsuite delta\n")
+        self.assertEqual(
+            (review / "src/server/file").read_bytes(), b"base\nsuite delta\n"
+        )
         manifest = (self.suite / "upstream/server.sha256").read_text()
         self.assertNotIn("  file\n", manifest)
 
-    def test_apply_conflicts_still_refuses_non_text_review(self):
+    def test_apply_conflicts_still_refuses_non_text_review(self) -> None:
         self.replacement()
         (self.new / "file").chmod(0o755)
         before = {p: p.read_bytes() for p in self.suite.rglob("*") if p.is_file()}
@@ -245,7 +263,11 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual((result, report["status"]), (2, "review-required"))
         self.assertEqual(before, {p: p.read_bytes() for p in before})
 
-    def execute(self, candidate_identity=None, apply_conflicts=False):
+    def execute(
+        self,
+        candidate_identity: dict[str, str] | None = None,
+        apply_conflicts: bool = False,
+    ) -> tuple[int, dict[str, Any]]:
         return execute(
             self.suite,
             self.old,
@@ -256,7 +278,9 @@ class UpdateTests(unittest.TestCase):
             apply_conflicts,
         )
 
-    def test_transaction_conflict_preserves_pin_lock_and_other_clean_files(self):
+    def test_transaction_conflict_preserves_pin_lock_and_other_clean_files(
+        self,
+    ) -> None:
         self.replacement()
         self.replacement(ours=b"base\n", name="clean")
         before = {p: p.read_bytes() for p in self.suite.rglob("*") if p.is_file()}
@@ -265,7 +289,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(report["status"], "review-required")
         self.assertEqual(before, {p: p.read_bytes() for p in before})
 
-    def test_success_and_noop_repeat(self):
+    def test_success_and_noop_repeat(self) -> None:
         p = self.replacement(ours=b"base\n")
         self.assertEqual(self.execute()[1]["status"], "updated")
         self.assertEqual(p.read_bytes(), b"new\n")
@@ -278,14 +302,14 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(report["status"], "no-change")
         self.assertEqual((self.suite / "flake.lock").read_bytes(), before)
 
-    def test_clean_jj_checkout_updates_without_copying_metadata(self):
+    def test_clean_jj_checkout_updates_without_copying_metadata(self) -> None:
         (self.suite / ".jj").mkdir()
         (self.suite / ".jj" / "metadata").write_text("private")
         self.replacement(ours=b"base\n")
         self.assertEqual(self.execute()[1]["status"], "updated")
         self.assertTrue((self.suite / ".jj" / "metadata").exists())
 
-    def test_report_cannot_overwrite_checkout(self):
+    def test_report_cannot_overwrite_checkout(self) -> None:
         report = self.suite / "flake.lock"
         before = report.read_bytes()
         with (
@@ -296,13 +320,13 @@ class UpdateTests(unittest.TestCase):
         source.assert_not_called()
         self.assertEqual(report.read_bytes(), before)
 
-    def test_report_symlink_cannot_overwrite_checkout(self):
+    def test_report_symlink_cannot_overwrite_checkout(self) -> None:
         report = self.root / "linked-report"
         report.symlink_to(self.suite / "flake.lock")
         with self.assertRaisesRegex(ValueError, "outside"):
             u.update(self.suite, None, report)
 
-    def test_dirty_jj_checkout_is_rejected_without_git(self):
+    def test_dirty_jj_checkout_is_rejected_without_git(self) -> None:
         (self.suite / ".jj").mkdir()
         with (
             patch.object(u, "run", return_value="M src/server/file") as run,
@@ -311,13 +335,13 @@ class UpdateTests(unittest.TestCase):
             u.update(self.suite, None, self.root / "report.json")
         run.assert_called_once_with("jj", "diff", "--summary", cwd=self.suite)
 
-    def test_apply_rolls_back_on_failure(self):
+    def test_apply_rolls_back_on_failure(self) -> None:
         p = self.write(self.suite, "one", b"before")
         q = self.write(self.suite, "two", b"before")
         original = Path.write_bytes
         calls = 0
 
-        def fail_once(path, data):
+        def fail_once(path: Path, data: bytes) -> int:
             nonlocal calls
             calls += 1
             if calls == 2:

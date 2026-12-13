@@ -3,10 +3,10 @@
 import asyncio
 import importlib
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -18,36 +18,44 @@ file_plugin: Any = importlib.import_module("albedo_plugins.files")
 importlib.import_module("albedo_plugins.linter")
 
 FIXTURE = str(Path(__file__).parent / "fixtures" / "linter-fixture.py")
-PATTERN = r"^(?P<path>[^:\n]+):(?P<line>\d+):(?P<column>\d+): (?P<severity>\w+)\[(?P<code>[^\]]+)\]: (?P<message>.*)$"
+PATTERN = (
+    r"^(?P<path>[^:\n]+):(?P<line>\d+):(?P<column>\d+): "
+    r"(?P<severity>\w+)\[(?P<code>[^\]]+)\]: (?P<message>.*)$"
+)
 
 
-def fake(mode, **extra):
+def fake(mode: str, **extra: bool | list[str]) -> dict[str, Any]:
     return {"command": [sys.executable, FIXTURE, mode], "pattern": PATTERN, **extra}
 
 
 class LinterTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.temp.name).resolve()  # noqa: ASYNC240  # setup before the code under test runs
         self.fs = file_plugin.Files()
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         linter._STATE.root = None
         linter._STATE.pending.clear()
         self.temp.cleanup()
 
-    def configure(self, linters, chains, **extra):
+    def configure(
+        self,
+        linters: dict[str, dict[str, Any]],
+        chains: dict[str, list[str]],
+        **extra: int,
+    ) -> None:
         linter.configure(
             {"linters": linters, "chains": chains, **extra}, str(self.root)
         )
 
-    def write(self, name="a.py", content="good\nbad line\n"):
+    def write(self, name: str = "a.py", content: str = "good\nbad line\n") -> Path:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         self.fs.write(str(path), content)
         return path
 
-    async def test_regex_findings_are_reported_for_the_target_only(self):
+    async def test_regex_findings_are_reported_for_the_target_only(self) -> None:
         self.configure({"fake": fake("regex")}, {".py": ["fake"]})
         path = self.write()
         result = await self.fs.check()
@@ -72,7 +80,7 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["pending"]["linting"], [])
         self.assertEqual(path.read_text(), "good\nbad line\n")
 
-    async def test_clean_file_and_disabled_stages(self):
+    async def test_clean_file_and_disabled_stages(self) -> None:
         self.configure({"fake": fake("regex")}, {".py": ["fake"]})
         self.write(content="good\n")
         result = await self.fs.check()
@@ -82,7 +90,7 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["formatting"]["status"], "disabled")
         self.assertEqual(result["diagnostics"]["status"], "disabled")
 
-    async def test_sarif_with_file_uri(self):
+    async def test_sarif_with_file_uri(self) -> None:
         self.configure(
             {
                 "sarif": {
@@ -111,7 +119,7 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_stdin_and_exact_file_name_chains(self):
+    async def test_stdin_and_exact_file_name_chains(self) -> None:
         self.configure(
             {"fake": fake("regex", stdin=True)},
             {"Dockerfile": ["fake"], ".py": ["fake"]},
@@ -120,7 +128,7 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         result = await self.fs.check(paths=[str(path)])
         self.assertEqual([f["line"] for f in result["linting"]["findings"]], [1])
 
-    async def test_unmatched_files_are_not_clean(self):
+    async def test_unmatched_files_are_not_clean(self) -> None:
         self.configure({"fake": fake("regex")}, {".py": ["fake"]})
         self.write("notes.txt", "bad\n")
         result = await self.fs.check()
@@ -128,7 +136,7 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["clean"])
         self.assertEqual(result["pending"]["linting"], [])
 
-    async def test_linter_runs_from_nearest_root_marker(self):
+    async def test_linter_runs_from_nearest_root_marker(self) -> None:
         self.configure(
             {"cwd": fake("cwd", rootMarkers=["selene.toml"])}, {".lua": ["cwd"]}
         )
@@ -144,7 +152,7 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
             {"project/src/init.lua": str(project), "loose.lua": str(self.root)},
         )
 
-    async def test_failure_without_findings_keeps_the_path_pending(self):
+    async def test_failure_without_findings_keeps_the_path_pending(self) -> None:
         self.configure(
             {"fail": fake("fail"), "fake": fake("regex")},
             {".py": ["fail", "fake"]},
@@ -158,13 +166,13 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         # Other linters still report.
         self.assertEqual(len(result["linting"]["findings"]), 1)
 
-    async def test_ignore_exit_code(self):
+    async def test_ignore_exit_code(self) -> None:
         self.configure({"fail": fake("fail", ignoreExitCode=True)}, {".py": ["fail"]})
         self.write()
         result = await self.fs.check()
         self.assertEqual(result["linting"]["status"], "ok", result)
 
-    async def test_timeout_kills_the_linter(self):
+    async def test_timeout_kills_the_linter(self) -> None:
         self.configure({"slow": fake("sleep")}, {".py": ["slow"]}, timeoutMs=200)
         self.write()
         started = asyncio.get_running_loop().time()
@@ -173,14 +181,16 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["linting"]["status"], "failed")
         self.assertIn("timed out", result["linting"]["error"])
 
-    async def test_edit_during_linting_is_a_conflict(self):
+    async def test_edit_during_linting_is_a_conflict(self) -> None:
         self.configure({"slow": fake("regex")}, {".py": ["slow"]})
         path = self.write()
         original = linter._run
 
-        async def edit_then_run(item, target, cwd):
+        async def edit_then_run(
+            item: linter.Linter, target: Path, cwd: Path
+        ) -> tuple[int, str, str, bool]:
             outcome = await original(item, target, cwd)
-            target.write_text("changed\n")
+            target.write_text("changed\n")  # noqa: ASYNC240  # the external edit lands between the run and the publish
             return outcome
 
         with patch.object(linter, "_run", edit_then_run):
@@ -189,7 +199,7 @@ class LinterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(str(path), result["conflicts"])
         self.assertEqual(result["pending"]["linting"], [str(path)])
 
-    def test_configuration_is_validated(self):
+    def test_configuration_is_validated(self) -> None:
         cases = [
             ({"x": fake("regex")}, {".py": ["missing"]}, "unknown linters"),
             (

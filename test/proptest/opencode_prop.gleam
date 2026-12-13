@@ -82,9 +82,9 @@ fn family_route(model: String) -> String {
     string.starts_with(id, "gemini-"),
     string.starts_with(id, "claude-") || id == "minimax-m2.7",
     string.starts_with(id, "gpt-")
-      || string.starts_with(id, "grok-")
-      || string.starts_with(id, "muse-spark-")
-      || string.starts_with(id, "subq-")
+    || string.starts_with(id, "grok-")
+    || string.starts_with(id, "muse-spark-")
+    || string.starts_with(id, "subq-")
   {
     True, _, _ -> "gemini"
     _, True, _ -> "messages"
@@ -131,7 +131,9 @@ fn request_root(base: String) -> String {
 
 // JSON helpers
 
-fn body_fields(body: string_tree.StringTree) -> Result(Dict(String, Dynamic), Nil) {
+fn body_fields(
+  body: string_tree.StringTree,
+) -> Result(Dict(String, Dynamic), Nil) {
   json.parse(
     string_tree.to_string(body),
     decode.dict(decode.string, decode.dynamic),
@@ -139,7 +141,10 @@ fn body_fields(body: string_tree.StringTree) -> Result(Dict(String, Dynamic), Ni
   |> result.replace_error(Nil)
 }
 
-fn text_field(object: Dict(String, Dynamic), name: String) -> Result(String, Nil) {
+fn text_field(
+  object: Dict(String, Dynamic),
+  name: String,
+) -> Result(String, Nil) {
   use value <- result.try(dict.get(object, name) |> result.replace_error(Nil))
   decode.run(value, decode.string) |> result.replace_error(Nil)
 }
@@ -151,9 +156,16 @@ fn int_field(object: Dict(String, Dynamic), name: String) -> Option(Int) {
   }
 }
 
-fn nested_text(object: Dict(String, Dynamic), field_name: String, name: String) -> Result(String, Nil) {
-  use value <- result.try(dict.get(object, field_name) |> result.replace_error(Nil))
-  decode.run(value, decode.at([name], decode.string)) |> result.replace_error(Nil)
+fn nested_text(
+  object: Dict(String, Dynamic),
+  field_name: String,
+  name: String,
+) -> Result(String, Nil) {
+  use value <- result.try(
+    dict.get(object, field_name) |> result.replace_error(Nil),
+  )
+  decode.run(value, decode.at([name], decode.string))
+  |> result.replace_error(Nil)
 }
 
 fn has_field(object: Dict(String, Dynamic), name: String) -> Bool {
@@ -168,7 +180,10 @@ fn count_of(haystack: String, needle: String) -> Int {
   list.length(string.split(haystack, needle)) - 1
 }
 
-fn headers_named(headers: List(#(String, String)), name: String) -> List(String) {
+fn headers_named(
+  headers: List(#(String, String)),
+  name: String,
+) -> List(String) {
   headers
   |> list.filter(fn(header) { string.lowercase(header.0) == name })
   |> list.map(fn(header) { header.1 })
@@ -215,7 +230,12 @@ fn family_routes(model: String) -> Nil {
   proptest.bump(expected)
   expect(
     route == expected,
-    "wire.route_for(" <> model <> ", None) = " <> route <> ", expected " <> expected,
+    "wire.route_for("
+      <> model
+      <> ", None) = "
+      <> route
+      <> ", expected "
+      <> expected,
   )
 }
 
@@ -240,7 +260,9 @@ fn endpoint_url() -> qcheck.Generator(String) {
     "" -> ""
     _ -> "/" <> tail
   }
-  base <> tail <> case slash {
+  base
+  <> tail
+  <> case slash {
     0 -> ""
     _ -> "/"
   }
@@ -259,11 +281,11 @@ fn endpoint_ownership(home: String, url: String) -> Nil {
   expect(
     owned == expected,
     "owns_endpoint(\""
-    <> url
-    <> "\") = "
-    <> bool_text(owned)
-    <> ", expected "
-    <> bool_text(expected),
+      <> url
+      <> "\") = "
+      <> bool_text(owned)
+      <> ", expected "
+      <> bool_text(expected),
   )
 }
 
@@ -288,16 +310,24 @@ pub type Shaped {
 fn input_gen() -> qcheck.Generator(types.Input) {
   // Provider encoders only accept a tool result after a call they can see, so
   // generated histories hold user and assistant text only.
-  qcheck.from_weighted_generators(#(8, alnum_text(12) |> qcheck.map(types.User)), [
-    #(4, alnum_text(12) |> qcheck.map(types.Assistant)),
-  ])
+  qcheck.from_weighted_generators(
+    #(8, alnum_text(12) |> qcheck.map(types.User)),
+    [
+      #(4, alnum_text(12) |> qcheck.map(types.Assistant)),
+    ],
+  )
 }
 
 fn tools_gen() -> qcheck.Generator(List(types.Tool)) {
   qcheck.generic_list(alnum_text(12), qcheck.bounded_int(0, 2))
   |> qcheck.map(fn(descriptions) {
     list.index_map(descriptions, fn(description, index) {
-      types.Tool("tool" <> int.to_string(index), description, json.object([]), False)
+      types.Tool(
+        "tool" <> int.to_string(index),
+        description,
+        json.object([]),
+        False,
+      )
     })
   })
 }
@@ -389,10 +419,11 @@ fn expected_marks(shaped: Shaped) -> Int {
         _ -> 1
       }
       let system = case shaped.instructions {
-        Some(text) if text != "" && shaped.shared > 0 -> case string.code_unit_size(text) > shaped.shared {
-          True -> 2
-          False -> 1
-        }
+        Some(text) if text != "" && shaped.shared > 0 ->
+          case string.code_unit_size(text) > shaped.shared {
+            True -> 2
+            False -> 1
+          }
         Some(text) if text != "" -> 1
         _ -> 0
       }
@@ -424,7 +455,8 @@ const messages_fields = [
 ]
 
 fn messages_shape(shaped: Shaped) -> Nil {
-  let client = albedo_openai.client(types.ChatCompletions, shaped.base, shaped.key)
+  let client =
+    albedo_openai.client(types.ChatCompletions, shaped.base, shaped.key)
   let request = case_request(shaped)
   case wire.encode_messages(client, [#("x-probe", "1")], request) {
     Error(_) ->
@@ -436,25 +468,25 @@ fn messages_shape(shaped: Shaped) -> Nil {
       proptest.bump("messages")
       let url = exchange.url
       let expected_url = request_root(shaped.base) <> "/messages"
-      expect(url == expected_url, "messages URL " <> url <> ", expected " <> expected_url)
+      expect(
+        url == expected_url,
+        "messages URL " <> url <> ", expected " <> expected_url,
+      )
       expect(
         shaped.key == "" || !string.contains(url, shaped.key),
         "messages URL carries the profile key: " <> url,
       )
-      expect(
-        !string.contains(url, " "),
-        "messages URL holds a space: " <> url,
-      )
+      expect(!string.contains(url, " "), "messages URL holds a space: " <> url)
       expect(
         headers_named(exchange.headers, "x-api-key") == [shaped.key],
         "x-api-key headers "
-        <> string.inspect(headers_named(exchange.headers, "x-api-key"))
-        <> ", expected the profile key once",
+          <> string.inspect(headers_named(exchange.headers, "x-api-key"))
+          <> ", expected the profile key once",
       )
       expect(
         headers_named(exchange.headers, "anthropic-version") == ["2023-06-01"],
         "anthropic-version headers "
-        <> string.inspect(headers_named(exchange.headers, "anthropic-version")),
+          <> string.inspect(headers_named(exchange.headers, "anthropic-version")),
       )
       expect(
         headers_named(exchange.headers, "x-probe") == ["1"],
@@ -478,22 +510,28 @@ fn messages_shape(shaped: Shaped) -> Nil {
           expect(
             text_field(fields, "model") == Ok(shaped.model),
             "messages model "
-            <> string.inspect(text_field(fields, "model"))
-            <> ", expected "
-            <> shaped.model,
+              <> string.inspect(text_field(fields, "model"))
+              <> ", expected "
+              <> shaped.model,
           )
           expect(
             int_field(fields, "max_tokens") == shaped.max_tokens,
             "messages max_tokens "
-            <> string.inspect(int_field(fields, "max_tokens"))
-            <> ", expected "
-            <> string.inspect(shaped.max_tokens),
+              <> string.inspect(int_field(fields, "max_tokens"))
+              <> ", expected "
+              <> string.inspect(shaped.max_tokens),
           )
-          expect(!has_field(fields, "service_tier"), "the messages body carries service_tier")
+          expect(
+            !has_field(fields, "service_tier"),
+            "the messages body carries service_tier",
+          )
           // A Claude model keeps the requested adaptive effort; any other
           // model on the Messages route sends no effort fields.
           let claude =
-            string.starts_with(string.lowercase(string.trim(shaped.model)), "claude-")
+            string.starts_with(
+              string.lowercase(string.trim(shaped.model)),
+              "claude-",
+            )
           // A Claude id the lowercased family routing recognizes but the
           // encoder's own case-sensitive prefix check does not: the effort
           // fields are dropped. Recorded, not asserted; see the report.
@@ -507,17 +545,24 @@ fn messages_shape(shaped: Shaped) -> Nil {
               expect(
                 nested_text(fields, "thinking", "type") == Ok("adaptive"),
                 "claude thinking on the Messages route: "
-                <> string.inspect(dict.get(fields, "thinking")),
+                  <> string.inspect(dict.get(fields, "thinking")),
               )
               expect(
-                nested_text(fields, "output_config", "effort") == Ok(types.effort_name(effort)),
+                nested_text(fields, "output_config", "effort")
+                  == Ok(types.effort_name(effort)),
                 "claude effort "
-                <> string.inspect(dict.get(fields, "output_config")),
+                  <> string.inspect(dict.get(fields, "output_config")),
               )
             }
             _, _ -> {
-              expect(!has_field(fields, "thinking"), "a non-Claude model kept thinking")
-              expect(!has_field(fields, "output_config"), "a non-Claude model kept output_config")
+              expect(
+                !has_field(fields, "thinking"),
+                "a non-Claude model kept thinking",
+              )
+              expect(
+                !has_field(fields, "output_config"),
+                "a non-Claude model kept output_config",
+              )
             }
           }
         }
@@ -528,11 +573,11 @@ fn messages_shape(shaped: Shaped) -> Nil {
       expect(
         sent == expected,
         "cache breakpoints sent "
-        <> int.to_string(sent)
-        <> ", expected "
-        <> int.to_string(expected)
-        <> " for "
-        <> shaped.model,
+          <> int.to_string(sent)
+          <> ", expected "
+          <> int.to_string(expected)
+          <> " for "
+          <> shaped.model,
       )
       let route = wire.route_for(shaped.model, None)
       let marks = list.length(wire.cache_marks(route, request))
@@ -542,16 +587,17 @@ fn messages_shape(shaped: Shaped) -> Nil {
           expect(
             marks == expected,
             "cache_marks reported "
-            <> int.to_string(marks)
-            <> ", breakpoints sent "
-            <> int.to_string(sent)
-            <> " for "
-            <> shaped.model,
+              <> int.to_string(marks)
+              <> ", breakpoints sent "
+              <> int.to_string(sent)
+              <> " for "
+              <> shaped.model,
           )
         False ->
           expect(
             marks == 0,
-            "cache_marks reported marks on another route: " <> int.to_string(marks),
+            "cache_marks reported marks on another route: "
+              <> int.to_string(marks),
           )
       }
     }
@@ -561,7 +607,8 @@ fn messages_shape(shaped: Shaped) -> Nil {
 /// The Gemini route puts the model in its path, unchanged, and never in a URL
 /// that carries the key.
 fn gemini_shape(shaped: Shaped) -> Nil {
-  let client = albedo_openai.client(types.ChatCompletions, shaped.base, shaped.key)
+  let client =
+    albedo_openai.client(types.ChatCompletions, shaped.base, shaped.key)
   let request = case_request(shaped)
   let expected =
     request_root(shaped.base)
@@ -576,7 +623,10 @@ fn gemini_shape(shaped: Shaped) -> Nil {
       )
     Ok(exchange) -> {
       proptest.bump("gemini")
-      expect(exchange.url == expected, "gemini URL " <> exchange.url <> ", expected " <> expected)
+      expect(
+        exchange.url == expected,
+        "gemini URL " <> exchange.url <> ", expected " <> expected,
+      )
       expect(
         shaped.key == "" || !string.contains(exchange.url, shaped.key),
         "gemini URL carries the profile key",
@@ -584,7 +634,10 @@ fn gemini_shape(shaped: Shaped) -> Nil {
       case body_fields(exchange.body) {
         Error(_) -> fail("the gemini body is not a JSON object")
         Ok(fields) -> {
-          expect(has_field(fields, "contents"), "the gemini body has no contents")
+          expect(
+            has_field(fields, "contents"),
+            "the gemini body has no contents",
+          )
           expect(
             has_field(fields, "generationConfig"),
             "the gemini body has no generationConfig",
@@ -598,11 +651,16 @@ fn gemini_shape(shaped: Shaped) -> Nil {
 /// Both OpenAI routes drop the service tier the gateway does not accept, and
 /// keep the model id the request names.
 fn openai_shapes(shaped: Shaped) -> Nil {
-  let chat = albedo_openai.client(types.ChatCompletions, shaped.base, shaped.key)
+  let chat =
+    albedo_openai.client(types.ChatCompletions, shaped.base, shaped.key)
   let responses = albedo_openai.client(types.Responses, shaped.base, shaped.key)
   let request = case_request(shaped)
   case albedo_openai.encode_request(chat, request, gateway.encode_openai) {
-    Error(_) -> expect(documented_refusal(shaped), "the chat route refused a documented shape")
+    Error(_) ->
+      expect(
+        documented_refusal(shaped),
+        "the chat route refused a documented shape",
+      )
     Ok(exchange) -> {
       proptest.bump("chat")
       let expected = request_root(shaped.base) <> "/chat/completions"
@@ -626,15 +684,24 @@ fn openai_shapes(shaped: Shaped) -> Nil {
       case body_fields(exchange.body) {
         Error(_) -> fail("the chat body is not a JSON object")
         Ok(fields) -> {
-          expect(text_field(fields, "model") == Ok(shaped.model), "chat model changed")
-          expect(!has_field(fields, "service_tier"), "the chat body carries service_tier")
+          expect(
+            text_field(fields, "model") == Ok(shaped.model),
+            "chat model changed",
+          )
+          expect(
+            !has_field(fields, "service_tier"),
+            "the chat body carries service_tier",
+          )
         }
       }
     }
   }
   case gateway.encode_responses(responses, [], request) {
     Error(_) ->
-      expect(documented_refusal(shaped), "the responses route refused a documented shape")
+      expect(
+        documented_refusal(shaped),
+        "the responses route refused a documented shape",
+      )
     Ok(exchange) -> {
       proptest.bump("responses")
       let expected = request_root(shaped.base) <> "/responses"
@@ -651,8 +718,14 @@ fn openai_shapes(shaped: Shaped) -> Nil {
       case body_fields(exchange.body) {
         Error(_) -> fail("the responses body is not a JSON object")
         Ok(fields) -> {
-          expect(text_field(fields, "model") == Ok(shaped.model), "responses model changed")
-          expect(!has_field(fields, "service_tier"), "the responses body carries service_tier")
+          expect(
+            text_field(fields, "model") == Ok(shaped.model),
+            "responses model changed",
+          )
+          expect(
+            !has_field(fields, "service_tier"),
+            "the responses body carries service_tier",
+          )
         }
       }
     }
@@ -665,7 +738,10 @@ fn listing_provider(provider: String) -> Bool {
   let model_catalog = catalog.catalog()
   case model_catalog.list(provider, None, key_environment.empty()) {
     extension.Unlisted -> {
-      expect(provider != "opencode-go", "the catalog unlisted its own provider " <> provider)
+      expect(
+        provider != "opencode-go",
+        "the catalog unlisted its own provider " <> provider,
+      )
       False
     }
     extension.Local(_) -> {
@@ -700,14 +776,18 @@ fn endpoints_listed() -> Nil {
         expect(
           key == expected,
           "list key "
-          <> key
-          <> ", expected "
-          <> expected
-          <> " for "
-          <> option_text(endpoint),
+            <> key
+            <> ", expected "
+            <> expected
+            <> " for "
+            <> option_text(endpoint),
         )
       }
-      _ -> fail("the catalog did not list its own provider for " <> option_text(endpoint))
+      _ ->
+        fail(
+          "the catalog did not list its own provider for "
+          <> option_text(endpoint),
+        )
     }
   })
 }
@@ -722,7 +802,11 @@ fn option_endpoint(endpoint: Option(String)) -> String {
 // Responses adapter: recorded reasoning replay
 
 pub type Recorded {
-  Recorded(text: String, calls: List(#(String, String)), details: List(#(String, List(String))))
+  Recorded(
+    text: String,
+    calls: List(#(String, String)),
+    details: List(#(String, List(String))),
+  )
 }
 
 fn recorded_gen() -> qcheck.Generator(Recorded) {
@@ -738,7 +822,9 @@ fn recorded_gen() -> qcheck.Generator(Recorded) {
     ),
   ))
   let calls =
-    list.index_map(head.1, fn(id, index) { #(id <> int.to_string(index), "tool" <> int.to_string(index)) })
+    list.index_map(head.1, fn(id, index) {
+      #(id <> int.to_string(index), "tool" <> int.to_string(index))
+    })
   qcheck.return(Recorded(head.0, calls, head.2))
 }
 
@@ -791,7 +877,9 @@ fn item_label(item: types.Input) -> String {
   case item {
     types.Replay(replayed) -> {
       let value = types.replay_value(replayed)
-      let kind = decode.run(value, decode.at(["type"], decode.string)) |> result.unwrap("")
+      let kind =
+        decode.run(value, decode.at(["type"], decode.string))
+        |> result.unwrap("")
       case kind {
         "reasoning" -> "reasoning:" <> string_field(value, ["id"])
         "function_call" -> "function_call:" <> string_field(value, ["call_id"])
@@ -812,12 +900,14 @@ fn string_field(value: Dynamic, path: List(String)) -> String {
 /// calls keep their order.
 fn reasoning_replay(recorded: Recorded) -> Nil {
   let reasoning =
-    list.flatten(list.map(recorded.details, fn(detail) {
-      case detail.0 == "openai.reasoning" {
-        True -> list.map(detail.1, fn(id) { "reasoning:" <> id })
-        False -> []
-      }
-    }))
+    list.flatten(
+      list.map(recorded.details, fn(detail) {
+        case detail.0 == "openai.reasoning" {
+          True -> list.map(detail.1, fn(id) { "reasoning:" <> id })
+          False -> []
+        }
+      }),
+    )
   let text = case recorded.text {
     "" -> []
     text -> ["text:" <> text]
@@ -832,11 +922,11 @@ fn reasoning_replay(recorded: Recorded) -> Nil {
       expect(
         found == expected,
         "replayed "
-        <> string.inspect(found)
-        <> ", expected "
-        <> string.inspect(expected)
-        <> " for "
-        <> string.inspect(recorded.details),
+          <> string.inspect(found)
+          <> ", expected "
+          <> string.inspect(expected)
+          <> " for "
+          <> string.inspect(recorded.details),
       )
     }
   }
@@ -879,7 +969,15 @@ pub fn main() -> Nil {
     "each endpoint keeps its own model list",
     40,
     qcheck.tuple2(
-      pick(["opencode-go", "opencode-go ", "OpenCode-Go", "opencode", "opencode-zen", "anthropic", ""]),
+      pick([
+        "opencode-go",
+        "opencode-go ",
+        "OpenCode-Go",
+        "opencode",
+        "opencode-zen",
+        "anthropic",
+        "",
+      ]),
       qcheck.nil(),
     ),
     fn(pair) {

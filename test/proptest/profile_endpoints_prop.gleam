@@ -26,7 +26,12 @@ fn pick(values: List(a)) -> qcheck.Generator(a) {
 fn saved() -> qcheck.Generator(Saved) {
   qcheck.map3(
     pick(["zed", "openai", "anthropic-api", "bedrock"]),
-    pick(["", "https://a.example/v1", "  https://b.example/v1  ", "https://c.example/v1/"]),
+    pick([
+      "",
+      "https://a.example/v1",
+      "  https://b.example/v1  ",
+      "https://c.example/v1/",
+    ]),
     qcheck.return(""),
     fn(extension, endpoint, _) { Saved("", extension, endpoint) },
   )
@@ -73,7 +78,8 @@ pub fn main() -> Nil {
     20,
     case_generator(),
     fn(profiles) {
-      let home = "/tmp/albedo-proptest-endpoints-" <> int.to_string(proptest.unique())
+      let home =
+        "/tmp/albedo-proptest-endpoints-" <> int.to_string(proptest.unique())
       proptest.remove_tree(home)
       proptest.putenv("ALBEDO_HOME", home)
       proptest.write_file(
@@ -118,9 +124,7 @@ pub fn main() -> Nil {
             // A Zed profile's catalog is its own: the endpoint names the
             // profile, and two Zed profiles never share it.
             proptest.bump("zed")
-            case
-              single == Some("albedo:zed:profile:" <> profile.name)
-            {
+            case single == Some("albedo:zed:profile:" <> profile.name) {
               True -> Nil
               False ->
                 panic as {
@@ -137,7 +141,9 @@ pub fn main() -> Nil {
               False ->
                 panic as {
                   profile.name
-                  <> " (" <> profile.extension <> ") is "
+                  <> " ("
+                  <> profile.extension
+                  <> ") is "
                   <> show(single)
                   <> " instead of its base URL "
                   <> show(ordinary)

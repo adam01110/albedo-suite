@@ -16,7 +16,7 @@ SCRIPT = Path(
 
 
 class SyncTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -41,18 +41,18 @@ class SyncTests(unittest.TestCase):
         (self.state / ".src").write_text(f"{self.pristine}\n")
         (self.state / ".tree").write_text(f"{self.tree}\n")
 
-    def write(self, root, name, content):
+    def write(self, root: Path, name: str, content: str) -> Path:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
         return path
 
-    def overlay(self, name, content):
+    def overlay(self, name: str, content: str) -> Path:
         return self.write(self.checkout / "src/server", name, content)
 
-    def sync(self, component="server"):
-        result = subprocess.run(
-            [
+    def sync(self, component: str = "server") -> None:
+        result = subprocess.run(  # noqa: S603  # the script under test
+            [  # noqa: S607  # bash from the check's PATH
                 "bash",
                 str(self.checkout / "scripts/overlay-tree.sh"),
                 "sync",
@@ -61,17 +61,18 @@ class SyncTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def contents(self):
+    def contents(self) -> dict[str, str]:
         return {
             path.relative_to(self.tree).as_posix(): path.read_text()
             for path in self.tree.rglob("*")
             if path.is_file()
         }
 
-    def test_sync_copies_the_overlay_onto_pristine(self):
+    def test_sync_copies_the_overlay_onto_pristine(self) -> None:
         self.overlay("a.txt", "overlay a\n")
         self.overlay("sub/b.txt", "overlay b\n")
         self.sync()
@@ -79,14 +80,14 @@ class SyncTests(unittest.TestCase):
             self.contents(), {"a.txt": "overlay a\n", "sub/b.txt": "overlay b\n"}
         )
 
-    def test_sync_restores_pristine_for_a_retired_replacement(self):
+    def test_sync_restores_pristine_for_a_retired_replacement(self) -> None:
         self.overlay("sub/b.txt", "overlay b\n")
         self.sync()
         (self.checkout / "src/server/sub/b.txt").unlink()
         self.sync()
         self.assertEqual(self.contents()["sub/b.txt"], "pristine b\n")
 
-    def test_sync_removes_a_retired_suite_only_file(self):
+    def test_sync_removes_a_retired_suite_only_file(self) -> None:
         self.overlay("added.txt", "suite only\n")
         self.sync()
         self.assertEqual(self.contents()["added.txt"], "suite only\n")
@@ -94,7 +95,7 @@ class SyncTests(unittest.TestCase):
         self.sync()
         self.assertNotIn("added.txt", self.contents())
 
-    def test_sync_keeps_unrelated_build_output(self):
+    def test_sync_keeps_unrelated_build_output(self) -> None:
         self.overlay("a.txt", "overlay a\n")
         self.write(self.tree, "build/out.o", "object\n")
         self.sync()

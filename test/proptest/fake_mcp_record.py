@@ -13,6 +13,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 CONTROL = Path(os.environ.get("FAKE_MCP_CONTROL") or "/nonexistent")
 
@@ -25,7 +26,7 @@ DEFAULT_TOOLS = [
 ]
 
 
-def control(name):
+def control(name: str) -> str | None:
     path = CONTROL / name
     if not path.exists():
         return None
@@ -42,12 +43,14 @@ if CONTROL.exists():
     (CONTROL / "pid").write_text(str(os.getpid()))
 
 
-def record(name, line):
+def record(name: str, line: str) -> None:
     with (CONTROL / name).open("a") as handle:
         handle.write(line + "\n")
 
 
-def reply(id, result=None, error=None):
+def reply(
+    id: object, result: object = None, error: dict[str, Any] | None = None
+) -> None:
     body = {"jsonrpc": "2.0", "id": id}
     body["error" if error else "result"] = error or result
     sys.stdout.write(json.dumps(body) + "\n")

@@ -74,10 +74,8 @@ PROPTEST_FIND_READ_LINES=1 python3 test/files_line_number_prop_test.py  # needs 
 The `python-properties` check in `nix/modules/checks.nix` sets the environment
 these files need, and also runs the FFF, LSP and `files.check` property files
 there. `glob_translation_property_test.py` needs Python 3.13 or newer for its
-`pathlib` cross-check. The FFF, LSP, `files.check` and
-`py_lsp_formatter_rtk.py` files still take their example counts from their own
-`settings`; `PROPTEST_COUNT`, `PROPTEST_EXAMPLES` and
-`ALBEDO_FFF_SCOPE_EXAMPLES` raise them where the file reads one.
+`pathlib` cross-check. Every hypothesis file loads the same profiles, so
+`ALBEDO_PROPERTY_SEED` and `ALBEDO_PROPERTY_CASES` apply to all of them.
 
 ## Known upstream limitations
 

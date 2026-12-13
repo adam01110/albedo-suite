@@ -34,7 +34,11 @@ pub fn main() -> Nil {
   let home = proptest.scratch_home("albedo-proptest-mcp-call")
   proptest.putenv("ALBEDO_HOME", home)
   let assert Ok(ledger) =
-    store.start(home <> "/preferences.db", fn(_) { Ok(Nil) }, core_store.tables())
+    store.start(
+      home <> "/preferences.db",
+      fn(_) { Ok(Nil) },
+      core_store.tables(),
+    )
   let scope = storage.host(ledger)
   let assert Ok(Nil) =
     storage.query(scope, fn(db) {
@@ -82,13 +86,14 @@ fn open_servers(
   let session = label <> "-" <> int.to_string(proptest.unique())
   let assert Ok(Nil) =
     storage.query(scope, fn(db) {
-      albedo_sqlite.exec("INSERT INTO sessions(id) VALUES('" <> session <> "');", on: db)
+      albedo_sqlite.exec(
+        "INSERT INTO sessions(id) VALUES('" <> session <> "');",
+        on: db,
+      )
     })
   let runtime = mcp_owner_support.start_runtime()
   let configured =
-    list.map(servers, fn(entry) {
-      #(entry.0, server_fixture(entry.1, entry.2))
-    })
+    list.map(servers, fn(entry) { #(entry.0, server_fixture(entry.1, entry.2)) })
   let default_idle = case servers {
     [first, ..] -> first.2
     [] -> 0
@@ -210,15 +215,12 @@ fn value_at(depth: Int) -> qcheck.Generator(Value) {
 }
 
 fn scalar() -> qcheck.Generator(Value) {
-  qcheck.from_weighted_generators(
-    #(6, qcheck.map(int_value(), VInt)),
-    [
-      #(4, qcheck.map(string_value(), VString)),
-      #(1, qcheck.map(float_value(), VFloat)),
-      #(1, qcheck.map(qcheck.bool(), VBool)),
-      #(1, qcheck.return(VNull)),
-    ],
-  )
+  qcheck.from_weighted_generators(#(6, qcheck.map(int_value(), VInt)), [
+    #(4, qcheck.map(string_value(), VString)),
+    #(1, qcheck.map(float_value(), VFloat)),
+    #(1, qcheck.map(qcheck.bool(), VBool)),
+    #(1, qcheck.return(VNull)),
+  ])
 }
 
 /// Integers around the double and 64-bit boundaries, plus ordinary ones.
@@ -236,7 +238,7 @@ fn int_value() -> qcheck.Generator(Int) {
 }
 
 fn float_value() -> qcheck.Generator(Float) {
-  qcheck.from_generators(qcheck.bounded_float(-1_000.0, 1_000.0), [
+  qcheck.from_generators(qcheck.bounded_float(-1000.0, 1000.0), [
     qcheck.return(0.0),
     qcheck.return(1.5),
     qcheck.return(-2.25),
@@ -249,10 +251,7 @@ fn float_value() -> qcheck.Generator(Float) {
 /// Text that JSON must escape or keep as multibyte UTF-8.
 fn string_value() -> qcheck.Generator(String) {
   qcheck.from_generators(
-    qcheck.generic_string(
-      qcheck.uniform_codepoint(),
-      qcheck.bounded_int(0, 8),
-    ),
+    qcheck.generic_string(qcheck.uniform_codepoint(), qcheck.bounded_int(0, 8)),
     [
       qcheck.return(""),
       qcheck.return("plain text"),
@@ -332,7 +331,10 @@ fn arguments_property(home: String, scope: storage.Storage) -> Nil {
       // Exactly one dispatch, carrying the structure the caller sent.
       assert call_count(control) == before + 1
       let received =
-        decode.run(parsed(last_call(control)), decode.at(["arguments"], decode.dynamic))
+        decode.run(
+          parsed(last_call(control)),
+          decode.at(["arguments"], decode.dynamic),
+        )
       assert received == Ok(expected)
       // The server's own view comes back through the result unchanged.
       assert parsed(result_text(result)) == expected
@@ -379,7 +381,6 @@ fn invalid_arguments() -> qcheck.Generator(String) {
   ])
 }
 
-
 fn is_multibyte(value: Value) -> Bool {
   case value {
     VString(text) -> string.code_unit_size(text) > string.length(text)
@@ -391,7 +392,8 @@ fn is_multibyte(value: Value) -> Bool {
 
 fn is_big_int(value: Value) -> Bool {
   case value {
-    VInt(number) -> number > 9_007_199_254_740_992 || number < -9_007_199_254_740_992
+    VInt(number) ->
+      number > 9_007_199_254_740_992 || number < -9_007_199_254_740_992
     VList(items) -> list.any(items, is_big_int)
     VObject(pairs) -> list.any(pairs, fn(pair) { is_big_int(pair.1) })
     _ -> False
@@ -406,7 +408,8 @@ fn value_depth(value: Value) -> Int {
   case value {
     VList(items) -> 1 + list.fold(list.map(items, value_depth), 0, int.max)
     VObject(pairs) ->
-      1 + list.fold(list.map(pairs, fn(pair) { value_depth(pair.1) }), 0, int.max)
+      1
+      + list.fold(list.map(pairs, fn(pair) { value_depth(pair.1) }), 0, int.max)
     _ -> 0
   }
 }
@@ -540,7 +543,7 @@ fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
       // A killed transport keeps a deadline far away, so the manager cannot
       // classify its death as idle cleanup while another call is in flight.
       let idle_b = case killed {
-        True -> 5_000
+        True -> 5000
         False -> idle_b
       }
       let control_a = home <> "/queued-a-" <> int.to_string(proptest.unique())
@@ -571,7 +574,11 @@ fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
         True -> {
           let pid = mcp_fixture.server_pid(control_b)
           mcp_fixture.kill(pid)
-          mcp_fixture.await_dead(pid, 200, "a killed MCP server outlived its kill")
+          mcp_fixture.await_dead(
+            pid,
+            200,
+            "a killed MCP server outlived its kill",
+          )
           mcp_fixture.await_disconnected(
             fixture.source,
             "b",
@@ -580,7 +587,8 @@ fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
         }
         False -> Nil
       }
-      let b_answer = lazy.call(fixture.source, tool_b, "{\"message\":\"queued\"}")
+      let b_answer =
+        lazy.call(fixture.source, tool_b, "{\"message\":\"queued\"}")
       let assert Ok(a_answer) = process.receive(results, 60_000)
       let assert Ok(_) = a_answer
       case killed {
@@ -591,7 +599,8 @@ fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
           assert call_count(control_b) == 0
           // An explicit load redials; the next call is the first dispatch.
           let assert Ok(_) = lazy.load(fixture.source, "b")
-          let assert Ok(_) = lazy.call(fixture.source, tool_b, "{\"message\":\"after\"}")
+          let assert Ok(_) =
+            lazy.call(fixture.source, tool_b, "{\"message\":\"after\"}")
           assert call_count(control_b) == 1
         }
         False -> {
@@ -668,7 +677,8 @@ fn dead_caller_property(home: String, scope: storage.Storage) -> Nil {
       assert mcp_fixture.seen(control_b, "initialize") == 1
       proptest.bump("dead_caller_discarded")
       // The manager still serves live callers.
-      let assert Ok(_) = lazy.call(fixture.source, tool_b, "{\"message\":\"alive\"}")
+      let assert Ok(_) =
+        lazy.call(fixture.source, tool_b, "{\"message\":\"alive\"}")
       assert call_count(control_b) == 1
       close_fixture(fixture)
       Nil
@@ -690,7 +700,11 @@ fn reconnect_ownership_property(home: String, scope: storage.Storage) -> Nil {
       let assert Ok(_) = lazy.load(fixture.source, server_name)
       let tool = advertised(fixture.source)
       let pid = mcp_fixture.server_pid(control)
-      mcp_fixture.await_dead(pid, 200, "an idle MCP transport outlived its timeout")
+      mcp_fixture.await_dead(
+        pid,
+        200,
+        "an idle MCP transport outlived its timeout",
+      )
       await_disconnected(fixture.source, albedo_clock.monotonic_ms() + 5000)
       // The reconnect's handshake takes long enough to kill the caller in it.
       mcp_fixture.write(control <> "/delay", seconds(delay_ms))
@@ -706,7 +720,8 @@ fn reconnect_ownership_property(home: String, scope: storage.Storage) -> Nil {
       assert call_count(control) == 0
       proptest.bump("reconnect_ownership")
       // A live caller then dispatches exactly once.
-      let assert Ok(_) = lazy.call(fixture.source, tool, "{\"message\":\"alive\"}")
+      let assert Ok(_) =
+        lazy.call(fixture.source, tool, "{\"message\":\"alive\"}")
       assert call_count(control) == 1
       close_fixture(fixture)
       Nil
@@ -728,7 +743,10 @@ fn await_initialize(control: String, target: Int, deadline: Int) -> Nil {
 
 // Property: reading catalogues does not keep a connection alive.
 
-fn reads_do_not_keep_alive_property(home: String, scope: storage.Storage) -> Nil {
+fn reads_do_not_keep_alive_property(
+  home: String,
+  scope: storage.Storage,
+) -> Nil {
   proptest.check(
     "reading catalogues does not keep a connection alive",
     1,
@@ -752,7 +770,8 @@ fn reads_do_not_keep_alive_property(home: String, scope: storage.Storage) -> Nil
       mcp_fixture.await_dead(pid, 50, "reads kept an idle MCP transport alive")
       assert !connected(fixture.source)
       // The call still reconnects once and dispatches once.
-      let assert Ok(_) = lazy.call(fixture.source, tool, "{\"message\":\"after\"}")
+      let assert Ok(_) =
+        lazy.call(fixture.source, tool, "{\"message\":\"after\"}")
       assert call_count(control) == 1
       assert mcp_fixture.seen(control, "initialize") == 2
       proptest.bump("reads_" <> int.to_string(reads / 10 * 10))
@@ -820,7 +839,11 @@ fn idle_in_flight_property(home: String, scope: storage.Storage) -> Nil {
       // The call refreshed the last use, so the transport is still up.
       assert connected(fixture.source)
       // Once idle past its own timeout it still closes.
-      mcp_fixture.await_dead(pid, 200, "an idle MCP transport outlived its timeout")
+      mcp_fixture.await_dead(
+        pid,
+        200,
+        "an idle MCP transport outlived its timeout",
+      )
       assert !connected(fixture.source)
       proptest.bump("in_flight_" <> int.to_string(idle_ms))
       close_fixture(fixture)
@@ -841,9 +864,7 @@ fn sample(
 }
 
 fn seconds(milliseconds: Int) -> String {
-  int.to_string(milliseconds / 1000)
-  <> "."
-  <> pad3(milliseconds % 1000)
+  int.to_string(milliseconds / 1000) <> "." <> pad3(milliseconds % 1000)
 }
 
 fn pad3(value: Int) -> String {
@@ -880,10 +901,9 @@ fn drift_case() -> qcheck.Generator(#(List(Tool), List(Tool))) {
 
 fn tool_list() -> qcheck.Generator(List(Tool)) {
   qcheck.bind(qcheck.bounded_int(1, 3), fn(size) {
-    qcheck.map(
-      qcheck.generic_list(tool(), qcheck.return(size)),
-      fn(tools) { unique_names(tools, []) },
-    )
+    qcheck.map(qcheck.generic_list(tool(), qcheck.return(size)), fn(tools) {
+      unique_names(tools, [])
+    })
   })
 }
 
@@ -945,10 +965,7 @@ fn schema() -> qcheck.Generator(Json) {
       fn(properties) {
         json.object([
           #("type", json.string("object")),
-          #(
-            "properties",
-            json.object(unique_properties(properties)),
-          ),
+          #("properties", json.object(unique_properties(properties))),
         ])
       },
     ),
@@ -993,18 +1010,15 @@ fn json_type() -> qcheck.Generator(String) {
 }
 
 fn mutation() -> qcheck.Generator(Mutation) {
-  qcheck.from_weighted_generators(
-    #(4, qcheck.return(Same)),
-    [
-      #(4, qcheck.map(qcheck.bounded_int(0, 3), ChangeDescription)),
-      #(4, qcheck.map(qcheck.bounded_int(0, 3), ChangeSchema)),
-      #(2, qcheck.map(qcheck.bounded_int(0, 3), Rename)),
-      #(2, qcheck.return(Add)),
-      #(2, qcheck.map(qcheck.bounded_int(0, 3), Drop)),
-      #(1, qcheck.return(Reverse)),
-      #(2, qcheck.return(Replace)),
-    ],
-  )
+  qcheck.from_weighted_generators(#(4, qcheck.return(Same)), [
+    #(4, qcheck.map(qcheck.bounded_int(0, 3), ChangeDescription)),
+    #(4, qcheck.map(qcheck.bounded_int(0, 3), ChangeSchema)),
+    #(2, qcheck.map(qcheck.bounded_int(0, 3), Rename)),
+    #(2, qcheck.return(Add)),
+    #(2, qcheck.map(qcheck.bounded_int(0, 3), Drop)),
+    #(1, qcheck.return(Reverse)),
+    #(2, qcheck.return(Replace)),
+  ])
 }
 
 fn apply_mutation(
@@ -1043,7 +1057,11 @@ fn apply_mutation(
   }
 }
 
-fn update_at(tools: List(Tool), index: Int, update: fn(Tool) -> Tool) -> List(Tool) {
+fn update_at(
+  tools: List(Tool),
+  index: Int,
+  update: fn(Tool) -> Tool,
+) -> List(Tool) {
   let position = index % list.length(tools)
   tools
   |> list.index_map(fn(tool, at) { #(at, tool) })
@@ -1102,11 +1120,19 @@ fn drift_property(home: String, scope: storage.Storage) -> Nil {
         True -> {
           proptest.bump("drift_after_kill")
           mcp_fixture.kill(pid)
-          mcp_fixture.await_dead(pid, 200, "a killed MCP server outlived its kill")
+          mcp_fixture.await_dead(
+            pid,
+            200,
+            "a killed MCP server outlived its kill",
+          )
         }
         False -> {
           proptest.bump("drift_after_idle")
-          mcp_fixture.await_dead(pid, 200, "an idle MCP transport outlived its timeout")
+          mcp_fixture.await_dead(
+            pid,
+            200,
+            "an idle MCP transport outlived its timeout",
+          )
         }
       }
       await_disconnected(fixture.source, albedo_clock.monotonic_ms() + 5000)
@@ -1115,7 +1141,8 @@ fn drift_property(home: String, scope: storage.Storage) -> Nil {
       let drifted = parsed(tools_text(first)) != parsed(tools_text(second))
       let answer = case killed {
         True -> lazy.load(fixture.source, server_name)
-        False -> lazy.call(fixture.source, oldest.advertised, "{\"message\":\"hi\"}")
+        False ->
+          lazy.call(fixture.source, oldest.advertised, "{\"message\":\"hi\"}")
       }
       case drifted {
         True -> {
@@ -1129,7 +1156,11 @@ fn drift_property(home: String, scope: storage.Storage) -> Nil {
             [] -> Nil
             [newest, ..] -> {
               let assert Ok(_) =
-                lazy.call(fixture.source, newest.advertised, "{\"message\":\"hi\"}")
+                lazy.call(
+                  fixture.source,
+                  newest.advertised,
+                  "{\"message\":\"hi\"}",
+                )
               assert call_count(control) == dispatched + 1
             }
           }
@@ -1144,7 +1175,11 @@ fn drift_property(home: String, scope: storage.Storage) -> Nil {
             False -> Nil
             True -> {
               let assert Ok(_) =
-                lazy.call(fixture.source, oldest.advertised, "{\"message\":\"hi\"}")
+                lazy.call(
+                  fixture.source,
+                  oldest.advertised,
+                  "{\"message\":\"hi\"}",
+                )
               Nil
             }
           }
@@ -1172,7 +1207,12 @@ fn expected(tools: List(Tool)) -> List(#(String, Dynamic)) {
 // The manager's own view.
 
 pub type Definition {
-  Definition(advertised: String, server: String, tool: String, parameters: Dynamic)
+  Definition(
+    advertised: String,
+    server: String,
+    tool: String,
+    parameters: Dynamic,
+  )
 }
 
 fn definitions(source: lazy.Source) -> List(Definition) {
@@ -1196,7 +1236,9 @@ fn advertised(source: lazy.Source) -> String {
 
 fn advertised_for(source: lazy.Source, server: String) -> String {
   let assert Ok(definition) =
-    list.find(definitions(source), fn(definition) { definition.server == server })
+    list.find(definitions(source), fn(definition) {
+      definition.server == server
+    })
   definition.advertised
 }
 

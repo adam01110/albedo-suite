@@ -1,12 +1,13 @@
 """RTK argv grammar and supervised-job output regressions."""
 
 import asyncio
-from collections import OrderedDict
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(
@@ -20,7 +21,7 @@ import albedo_rtk
 
 
 class RtkRoutingTests(unittest.TestCase):
-    def test_agent_instructions_do_not_expose_routing(self):
+    def test_agent_instructions_do_not_expose_routing(self) -> None:
         # The run instructions are upstream's, with the suite's wording applied
         # by the prompt_docs overrides.
         prompt_docs = (
@@ -35,7 +36,7 @@ class RtkRoutingTests(unittest.TestCase):
         self.assertTrue(marker, "instruction overrides moved")
         self.assertNotIn("rtk", overrides.partition("\n]\n")[0].lower())
 
-    def test_supported_grammar(self):
+    def test_supported_grammar(self) -> None:
         for argv in (
             ["cargo", "test", "a b", "--", "--nocapture"],
             ["go", "build", "./..."],
@@ -45,13 +46,13 @@ class RtkRoutingTests(unittest.TestCase):
             ["ls", "-lah", "a b"],
             ["pytest", "tests/a b.py"],
         ):
-            with self.subTest(argv=argv):
-                with patch("albedo_rtk.shutil.which", return_value="/tools/rtk"):
-                    self.assertEqual(
-                        albedo_rtk.route(argv, None), ["/tools/rtk", *argv]
-                    )
+            with (
+                self.subTest(argv=argv),
+                patch("albedo_rtk.shutil.which", return_value="/tools/rtk"),
+            ):
+                self.assertEqual(albedo_rtk.route(argv, None), ["/tools/rtk", *argv])
 
-    def test_native_identity_and_unsupported_grammar(self):
+    def test_native_identity_and_unsupported_grammar(self) -> None:
         for argv in (
             ["rtk", "ls"],
             ["/tools/rtk", "ls"],
@@ -79,13 +80,13 @@ class RtkRoutingTests(unittest.TestCase):
             ):
                 self.assertEqual(albedo_rtk.route(argv, {}), argv)
 
-    def test_missing_required_rtk_is_not_native_fallback(self):
+    def test_missing_required_rtk_is_not_native_fallback(self) -> None:
         with patch("albedo_rtk.shutil.which", return_value=None) as which:
             with self.assertRaisesRegex(FileNotFoundError, "no native fallback"):
                 albedo_rtk.route(["ls"], {"PATH": "/empty"})
             which.assert_called_once_with("rtk", path="/empty")
 
-    def test_stdin_grammar(self):
+    def test_stdin_grammar(self) -> None:
         self.assertTrue(albedo_rtk.supported(["rg", "match"], stdin=True))
         self.assertTrue(albedo_rtk.supported(["wc", "-l"], stdin=True))
         for argv in (["cargo", "test"], ["go", "build"], ["ls"], ["pytest"]):
@@ -93,7 +94,7 @@ class RtkRoutingTests(unittest.TestCase):
 
 
 class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         from rtk_e2e_test import albedo_capture, plugin
 
         self.plugin = plugin
@@ -116,13 +117,13 @@ class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
         state.start()
         self.addCleanup(state.stop)
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         await self.plugin.close()
         if self.plugin.announcer is not None:
             self.plugin.announcer.cancel()
             await asyncio.gather(self.plugin.announcer, return_exceptions=True)
 
-    async def partial_job(self, after):
+    async def partial_job(self, after: str) -> Any:
         job = self.plugin.start(
             [
                 sys.executable,
@@ -134,15 +135,15 @@ class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
             traced=False,
         )
 
-        async def captured():
-            while job.capture.seen == 0:
+        async def captured() -> None:
+            while job.capture.seen == 0:  # noqa: ASYNC110  # polls subprocess output bytes
                 await asyncio.sleep(0.001)
 
         await asyncio.wait_for(captured(), 2)
         self.assertEqual(job.capture.tail(), b"\xc3")
         return job
 
-    async def test_wait_for_partial_utf8_times_out_without_stopping_job(self):
+    async def test_wait_for_partial_utf8_times_out_without_stopping_job(self) -> None:
         job = await self.partial_job("time.sleep(3)")
         with self.assertRaisesRegex(TimeoutError, "it is still running"):
             await job.wait_for("ready", timeout=0.02)
@@ -150,7 +151,7 @@ class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(job.task.done())
         await job.stop()
 
-    async def test_wait_for_split_utf8_yields_until_character_completes(self):
+    async def test_wait_for_split_utf8_yields_until_character_completes(self) -> None:
         job = await self.partial_job("time.sleep(0.2); os.write(1, b'\\xa9 ready\\n')")
         self.assertEqual(await job.wait_for("é ready", timeout=2), "é ready")
         await job
@@ -160,7 +161,7 @@ class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
 class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
     """A finished job that a restarted kernel restored from its spill file."""
 
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         from rtk_e2e_test import albedo_capture, plugin
 
         self.plugin = plugin
@@ -189,13 +190,13 @@ class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
         state.start()
         self.addCleanup(state.stop)
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         await self.plugin.close()
         if self.plugin.announcer is not None:
             self.plugin.announcer.cancel()
             await asyncio.gather(self.plugin.announcer, return_exceptions=True)
 
-    async def restored_job(self):
+    async def restored_job(self) -> Any:
         job = self.plugin.run(
             sys.executable,
             "-u",
@@ -218,7 +219,7 @@ class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.tail().strip(), "hello")
         return restored
 
-    async def test_restored_job_keeps_inert_routing_state(self):
+    async def test_restored_job_keeps_inert_routing_state(self) -> None:
         job = await self.restored_job()
         self.assertFalse(job._routed)
         self.assertEqual(job.timeout, 30)
@@ -227,7 +228,7 @@ class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job.requested_command, job.command)
         self.assertEqual(job._executed_argv, job.argv)
 
-    async def test_legacy_record_uses_default_pipeline_timeout(self):
+    async def test_legacy_record_uses_default_pipeline_timeout(self) -> None:
         job = await self.restored_job()
         saved = job._saved()
         saved.pop("timeout")
@@ -235,7 +236,7 @@ class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.timeout, 300)
         self.assertIsNone(restored.cell)
 
-    async def test_restored_job_pipe_and_stdin_report_retention(self):
+    async def test_restored_job_pipe_and_stdin_report_retention(self) -> None:
         job = await self.restored_job()
         with self.assertRaisesRegex(ValueError, "exceeded the pipe replay limit"):
             job.pipe(sys.executable, "-c", "pass", env=dict(os.environ))

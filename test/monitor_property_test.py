@@ -7,7 +7,6 @@ and the never-crash/json-safe rules for arbitrary daemon payloads.
     ALBEDO_UPSTREAM_SOURCE=<pristine upstream> python3 test/monitor_property_test.py -v
 """
 
-import importlib.util
 import json
 import math
 import os
@@ -16,18 +15,24 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from suite_paths import hypothesis_profiles, load_script
 
 cases = hypothesis_profiles().cases
 
-from hypothesis import HealthCheck, given, settings, strategies as st  # noqa: E402
 
-monitor = load_script("monitor_props", "ALBEDO_MONITOR_SOURCE", "scripts/albedo-monitor.py")
+monitor = load_script(
+    "monitor_props", "ALBEDO_MONITOR_SOURCE", "scripts/albedo-monitor.py"
+)
 
 SECRET = "credential-canary-secret"
 SETTINGS = settings(
@@ -66,45 +71,49 @@ SNAPSHOT_KEYS = {
     "accounts",
     "accounts_error",
 }
-STALE_REASONS = {"", "observation_missing", "observation_old", "clock_skew", "reset_passed"}
+STALE_REASONS = {
+    "",
+    "observation_missing",
+    "observation_old",
+    "clock_skew",
+    "reset_passed",
+}
 CODE = re.compile(r"[a-z][a-z0-9_]*")
 WORKING_PHASES = {"preparing", "generating", "running", "compacting", "interrupting"}
 
 
-def as_text(value):
+def as_text(value: float | str | None) -> str:
     """Strings pass through (bounded); anything else becomes the empty default."""
     return value[:4096] if isinstance(value, str) else ""
 
 
-def renderable_sessions():
+def renderable_sessions() -> Any:
     """Sessions the monitor can render: an object status with a phase."""
-    return session_items().filter(
-        lambda item: isinstance(item["status"], dict)
-    )
+    return session_items().filter(lambda item: isinstance(item["status"], dict))
 
 
-def iso(epoch):
+def iso(epoch: float) -> str:
     try:
         return datetime.fromtimestamp(epoch, UTC).isoformat()
-    except (OSError, OverflowError, ValueError):
+    except OSError, OverflowError, ValueError:
         return "out-of-range"
 
 
 # ---- generators ---------------------------------------------------------
 
 
-def scalars():
+def scalars() -> Any:
     return st.one_of(
         st.none(),
         st.booleans(),
         st.integers(),
-        st.integers(min_value=-10**6, max_value=10**6).map(lambda n: n * 10**380),
+        st.integers(min_value=-(10**6), max_value=10**6).map(lambda n: n * 10**380),
         st.floats(),
         st.text(),
     )
 
 
-def values():
+def values() -> Any:
     return st.recursive(
         scalars(),
         lambda child: st.one_of(
@@ -115,7 +124,7 @@ def values():
     )
 
 
-def timestamps():
+def timestamps() -> Any:
     return st.one_of(
         st.none(),
         st.just(""),
@@ -131,7 +140,9 @@ def timestamps():
 
 
 @st.composite
-def readings(draw, account="a", provider="p"):
+def readings(
+    draw: Callable[..., Any], account: str = "a", provider: str = "p"
+) -> dict[str, Any]:
     reading = {
         "provider": draw(st.one_of(st.just(provider), st.text(max_size=4), scalars())),
         "account_id": draw(st.one_of(st.just(account), st.text(max_size=4), scalars())),
@@ -140,12 +151,40 @@ def readings(draw, account="a", provider="p"):
         "window_label": draw(st.one_of(st.text(max_size=6), st.none(), scalars())),
     }
     for key, strategy in (
-        ("used_percent", st.one_of(st.none(), st.floats(), st.integers(), st.text(max_size=3), st.booleans())),
-        ("status", st.one_of(st.just("ok"), st.just("error"), st.just("unknown"), st.just("warning"), st.text(max_size=5))),
-        ("error", st.one_of(st.none(), st.text(max_size=5), st.dictionaries(st.text(max_size=4), scalars(), max_size=2))),
+        (
+            "used_percent",
+            st.one_of(
+                st.none(),
+                st.floats(),
+                st.integers(),
+                st.text(max_size=3),
+                st.booleans(),
+            ),
+        ),
+        (
+            "status",
+            st.one_of(
+                st.just("ok"),
+                st.just("error"),
+                st.just("unknown"),
+                st.just("warning"),
+                st.text(max_size=5),
+            ),
+        ),
+        (
+            "error",
+            st.one_of(
+                st.none(),
+                st.text(max_size=5),
+                st.dictionaries(st.text(max_size=4), scalars(), max_size=2),
+            ),
+        ),
         ("observed_at", timestamps()),
         ("resets_at", timestamps()),
-        ("sequence", st.one_of(st.none(), st.integers(), st.booleans(), st.text(max_size=3))),
+        (
+            "sequence",
+            st.one_of(st.none(), st.integers(), st.booleans(), st.text(max_size=3)),
+        ),
     ):
         if draw(st.booleans()):
             reading[key] = draw(strategy)
@@ -157,8 +196,8 @@ def readings(draw, account="a", provider="p"):
 
 
 @st.composite
-def session_items(draw):
-    item = {
+def session_items(draw: Callable[..., Any]) -> dict[str, Any]:
+    return {
         "id": draw(st.one_of(st.text(max_size=8), scalars())),
         "name": draw(st.one_of(st.text(max_size=8), scalars())),
         "automatic_name": draw(st.one_of(st.text(max_size=8), st.none())),
@@ -190,7 +229,9 @@ def session_items(draw):
                         )
                     },
                     optional={
-                        "blocking_reason": st.one_of(st.none(), st.text(max_size=5), scalars())
+                        "blocking_reason": st.one_of(
+                            st.none(), st.text(max_size=5), scalars()
+                        )
                     },
                 ),
             )
@@ -198,18 +239,25 @@ def session_items(draw):
         "preview": {"text": SECRET},
         "transcript": SECRET,
     }
-    return item
 
 
 @st.composite
-def accounts_inventory(draw):
+def accounts_inventory(draw: Callable[..., Any]) -> dict[str, list[Any]]:
     return {
         "accounts": [
             {
                 "id": draw(st.one_of(st.text(max_size=8), scalars())),
                 "provider": draw(
                     st.sampled_from(
-                        ["claude", "codex", "antigravity", "opencode-go", "openai", "", "weird"]
+                        [
+                            "claude",
+                            "codex",
+                            "antigravity",
+                            "opencode-go",
+                            "openai",
+                            "",
+                            "weird",
+                        ]
                     )
                 ),
                 "label": draw(st.text(max_size=8)),
@@ -227,9 +275,9 @@ def accounts_inventory(draw):
 
 
 @st.composite
-def credentials(draw):
-    def credential():
-        value = {
+def credentials(draw: Callable[..., Any]) -> dict[str, dict[str, Any]]:
+    def credential() -> dict[str, float | str | None]:
+        return {
             "_albedo_account_id": draw(st.one_of(st.text(max_size=6), scalars())),
             "accountId": draw(st.one_of(st.text(max_size=6), scalars())),
             "email": draw(st.one_of(st.text(max_size=8), scalars())),
@@ -238,7 +286,6 @@ def credentials(draw):
             "refresh": SECRET,
             "apiKey": SECRET,
         }
-        return value
 
     accounts = {}
     for store in ("anthropic", "openai-codex", "google-antigravity", "opencode-go"):
@@ -252,7 +299,7 @@ def credentials(draw):
 
 
 @st.composite
-def server_payloads(draw):
+def server_payloads(draw: Callable[..., Any]) -> dict[str, str | int | None]:
     payload = {
         "protocol": draw(st.sampled_from([5, 5, 5, 4, "5", None])),
         "state": draw(st.sampled_from(["ready", "ready", "draining", None, 7])),
@@ -264,7 +311,7 @@ def server_payloads(draw):
 
 
 @st.composite
-def quota_payloads(draw):
+def quota_payloads(draw: Callable[..., Any]) -> dict[str, Any]:
     """GET /usage/quota bodies: a reading list, or any malformed items value."""
     if draw(st.booleans()):
         return {"items": draw(values())}
@@ -272,20 +319,22 @@ def quota_payloads(draw):
 
 
 @st.composite
-def collection_pages(draw):
+def collection_pages(draw: Callable[..., Any]) -> dict[str, Any]:
     items = [draw(session_items()) for _ in range(draw(st.integers(max_value=3)))]
-    next_cursor = draw(st.one_of(st.none(), st.text(max_size=4), st.integers(), st.just("")))
+    next_cursor = draw(
+        st.one_of(st.none(), st.text(max_size=4), st.integers(), st.just(""))
+    )
     page = {"items": items, "next": next_cursor}
     if draw(st.booleans()):
         page["items"] = draw(values())
     return page
 
 
-def assert_json_default(value):
+def assert_json_default(value: dict[str, str | None] | list[dict[str, Any]]) -> None:
     json.dumps(value, allow_nan=False)
 
 
-def assert_code(value):
+def assert_code(value: str) -> None:
     assert isinstance(value, str), value
     assert value == "" or CODE.fullmatch(value), value
 
@@ -296,7 +345,9 @@ def assert_code(value):
 class AccountRowsPropertyTests(unittest.TestCase):
     @SETTINGS
     @given(st.lists(readings(), max_size=5))
-    def test_never_crashes_and_keeps_the_documented_schema(self, rows):
+    def test_never_crashes_and_keeps_the_documented_schema(
+        self, rows: list[dict[str, Any]]
+    ) -> None:
         try:
             accounts = monitor.account_rows(rows)
         except monitor.MonitorError as error:
@@ -313,15 +364,26 @@ class AccountRowsPropertyTests(unittest.TestCase):
                 self.assertIs(window["stale"], bool(window["stale_reason"]))
                 self.assertIsInstance(window["status"], str)
                 self.assertIsInstance(window["label"], str)
-                self.assertTrue(window["resets_at"] is None or isinstance(window["resets_at"], str))
-                self.assertTrue(window["observed_at"] is None or isinstance(window["observed_at"], str))
-                for key in ("resets_at_epoch", "observed_at_epoch", "remaining_percent"):
+                self.assertTrue(
+                    window["resets_at"] is None or isinstance(window["resets_at"], str)
+                )
+                self.assertTrue(
+                    window["observed_at"] is None
+                    or isinstance(window["observed_at"], str)
+                )
+                for key in (
+                    "resets_at_epoch",
+                    "observed_at_epoch",
+                    "remaining_percent",
+                ):
                     value = window[key]
                     self.assertTrue(value is None or math.isfinite(value), (key, value))
 
     @SETTINGS
     @given(st.lists(readings(), max_size=5))
-    def test_rows_are_a_function_of_their_inputs(self, rows):
+    def test_rows_are_a_function_of_their_inputs(
+        self, rows: list[dict[str, Any]]
+    ) -> None:
         try:
             first = monitor.account_rows(rows)
         except monitor.MonitorError as error:
@@ -332,7 +394,7 @@ class AccountRowsPropertyTests(unittest.TestCase):
 
         # Windows follow the daemon's row order, which docs/monitor.md leaves
         # open, so reversed input is compared as sets of windows.
-        def unordered(accounts):
+        def unordered(accounts: list[dict[str, Any]]) -> list[str]:
             return sorted(
                 json.dumps(
                     {
@@ -354,7 +416,9 @@ class AccountRowsPropertyTests(unittest.TestCase):
 
     @SETTINGS
     @given(st.lists(readings(), max_size=5))
-    def test_incomplete_account_keys_are_rejected_together(self, rows):
+    def test_incomplete_account_keys_are_rejected_together(
+        self, rows: list[dict[str, Any]]
+    ) -> None:
         try:
             monitor.account_rows(rows)
         except monitor.MonitorError:
@@ -370,7 +434,7 @@ class AccountRowsPropertyTests(unittest.TestCase):
 
     @SETTINGS
     @given(st.lists(readings(), max_size=5))
-    def test_no_secret_reaches_the_output(self, rows):
+    def test_no_secret_reaches_the_output(self, rows: list[dict[str, Any]]) -> None:
         try:
             accounts = monitor.account_rows(rows)
         except monitor.MonitorError:
@@ -395,17 +459,23 @@ class AccountRowsPropertyTests(unittest.TestCase):
             st.just(float("inf")),
             st.just("50"),
             st.just(10**400),
-            st.floats(allow_nan=False, allow_infinity=False, min_value=0, max_value=100),
-            st.floats(allow_nan=False, allow_infinity=False, min_value=-2, max_value=102),
+            st.floats(
+                allow_nan=False, allow_infinity=False, min_value=0, max_value=100
+            ),
+            st.floats(
+                allow_nan=False, allow_infinity=False, min_value=-2, max_value=102
+            ),
         )
     )
-    def test_remaining_percent_is_an_exact_inversion_in_range(self, used):
-        rows = monitor.account_rows([{"provider": "p", "account_id": "a", "used_percent": used}])
+    def test_remaining_percent_is_an_exact_inversion_in_range(
+        self, used: float | str | None
+    ) -> None:
+        rows = monitor.account_rows(
+            [{"provider": "p", "account_id": "a", "used_percent": used}]
+        )
         window = rows[0]["windows"][0]
         documented = (
-            type(used) in (int, float)
-            and 0 <= used <= 100
-            and math.isfinite(used)
+            type(used) in (int, float) and 0 <= used <= 100 and math.isfinite(used)
         )
         if documented:
             self.assertEqual(window["remaining_percent"], 100 - used)
@@ -426,17 +496,29 @@ class AccountRowsPropertyTests(unittest.TestCase):
             st.just(60.0),
             st.just(60.000001),
             st.just(59.999999),
-            st.floats(allow_nan=False, allow_infinity=False, min_value=-10**6, max_value=10**6),
+            st.floats(
+                allow_nan=False,
+                allow_infinity=False,
+                min_value=-(10**6),
+                max_value=10**6,
+            ),
         ),
         resets=st.one_of(
             st.none(),
             st.just(0.0),
             st.just(-0.000001),
             st.just(0.000001),
-            st.floats(allow_nan=False, allow_infinity=False, min_value=-10**6, max_value=10**6),
+            st.floats(
+                allow_nan=False,
+                allow_infinity=False,
+                min_value=-(10**6),
+                max_value=10**6,
+            ),
         ),
     )
-    def test_stale_reason_thresholds_are_exact(self, observed, resets):
+    def test_stale_reason_thresholds_are_exact(
+        self, observed: float | None, resets: float | None
+    ) -> None:
         now = 1_800_000_000.0
         reason = monitor.stale_reason(observed, resets, now)
         if resets is not None and resets <= now:
@@ -451,33 +533,41 @@ class AccountRowsPropertyTests(unittest.TestCase):
             self.assertEqual(reason, "")
         self.assertIs(monitor.stale_window(observed, resets, now), bool(reason))
         # RFC3339 strings of whole seconds give the same staleness as epochs.
-        if all(value is None or float(value).is_integer() for value in (observed, resets)):
+        if all(
+            value is None or float(value).is_integer() for value in (observed, resets)
+        ):
             self.assertIs(
                 monitor.stale_window(iso_or_none(observed), iso_or_none(resets), now),
                 bool(reason),
             )
 
-    def test_staleness_boundaries_at_the_documented_edges(self):
+    def test_staleness_boundaries_at_the_documented_edges(self) -> None:
         now = 1_800_000_000.0
         # Older than 30 minutes is stale; exactly 30 minutes is not.
         self.assertEqual(monitor.stale_reason(now - 1800, None, now), "")
-        self.assertEqual(monitor.stale_reason(now - 1800 - 0.001, None, now), "observation_old")
+        self.assertEqual(
+            monitor.stale_reason(now - 1800 - 0.001, None, now), "observation_old"
+        )
         # A minute of future skew is tolerated; more is not.
         self.assertEqual(monitor.stale_reason(now + 60, None, now), "")
         self.assertEqual(monitor.stale_reason(now + 60.001, None, now), "clock_skew")
         # An elapsed reset outranks every observation reason.
         self.assertEqual(monitor.stale_reason(None, now, now), "reset_passed")
-        self.assertEqual(monitor.stale_reason(None, now + 0.001, now), "observation_missing")
+        self.assertEqual(
+            monitor.stale_reason(None, now + 0.001, now), "observation_missing"
+        )
 
     @SETTINGS
     @given(
         older=st.lists(readings(), max_size=3),
         fresh_used=st.one_of(st.none(), st.integers(min_value=0, max_value=100)),
     )
-    def test_only_the_newest_report_contributes_windows(self, older, fresh_used):
+    def test_only_the_newest_report_contributes_windows(
+        self, older: list[dict[str, Any]], fresh_used: int | None
+    ) -> None:
         now = time.time()
         epochs = [now - 600 - index for index in range(len(older))]
-        for row, epoch in zip(older, epochs):
+        for row, epoch in zip(older, epochs, strict=False):
             row["provider"] = "p"
             row["account_id"] = "a"
             row["observed_at"] = iso(epoch)
@@ -491,7 +581,7 @@ class AccountRowsPropertyTests(unittest.TestCase):
             "status": "ok",
             "observed_at": iso(now),
         }
-        rows = monitor.account_rows(older + [fresh])
+        rows = monitor.account_rows([*older, fresh])
         self.assertEqual([window["label"] for window in rows[0]["windows"]], ["fresh"])
 
     @SETTINGS
@@ -499,7 +589,9 @@ class AccountRowsPropertyTests(unittest.TestCase):
         older=st.lists(readings(), max_size=3),
         sequence=st.integers(min_value=0, max_value=10**6),
     )
-    def test_a_newer_sequence_outranks_a_rolled_back_clock(self, older, sequence):
+    def test_a_newer_sequence_outranks_a_rolled_back_clock(
+        self, older: list[dict[str, Any]], sequence: int
+    ) -> None:
         now = time.time()
         for row in older:
             row["provider"] = "p"
@@ -515,14 +607,14 @@ class AccountRowsPropertyTests(unittest.TestCase):
             "sequence": sequence,
             "observed_at": iso(now - 10**6),
         }
-        rows = monitor.account_rows(older + [fresh])
+        rows = monitor.account_rows([*older, fresh])
         self.assertEqual([window["label"] for window in rows[0]["windows"]], ["fresh"])
 
 
 class SessionRowPropertyTests(unittest.TestCase):
     @SETTINGS
     @given(session_items())
-    def test_status_follows_the_documented_mapping(self, item):
+    def test_status_follows_the_documented_mapping(self, item: dict[str, Any]) -> None:
         if not isinstance(item["status"], dict):
             with self.assertRaises(monitor.MonitorError):
                 monitor.session_row(item)
@@ -549,15 +641,31 @@ class SessionRowPropertyTests(unittest.TestCase):
 class ConnectedAccountsPropertyTests(unittest.TestCase):
     @SETTINGS
     @given(accounts_inventory(), st.lists(readings(), max_size=4), credentials())
-    def test_join_keeps_inventory_order_and_never_crashes(self, auth, rows, creds_doc):
+    def test_join_keeps_inventory_order_and_never_crashes(
+        self,
+        auth: dict[str, list[Any]],
+        rows: list[dict[str, Any]],
+        creds_doc: dict[str, dict[str, Any]],
+    ) -> None:
         identities = {}
         for store, value in creds_doc["accounts"].items():
             for credential in value if isinstance(value, list) else [value]:
                 public_id = credential["_albedo_account_id"]
-                identity = credential["accountId"] or credential["email"] or credential["orgName"]
-                if isinstance(public_id, str) and public_id and isinstance(identity, str) and identity:
+                identity = (
+                    credential["accountId"]
+                    or credential["email"]
+                    or credential["orgName"]
+                )
+                if (
+                    isinstance(public_id, str)
+                    and public_id
+                    and isinstance(identity, str)
+                    and identity
+                ):
                     identities.setdefault((store, public_id), []).append(identity)
-        unique = {key: values[0] for key, values in identities.items() if len(values) == 1}
+        unique = {
+            key: values[0] for key, values in identities.items() if len(values) == 1
+        }
         try:
             accounts = monitor.connected_accounts(auth, rows, unique)
         except monitor.MonitorError as error:
@@ -565,7 +673,7 @@ class ConnectedAccountsPropertyTests(unittest.TestCase):
             return
         assert_json_default(accounts)
         self.assertEqual(len(accounts), len(auth["accounts"]))
-        for source, account in zip(auth["accounts"], accounts):
+        for _source, account in zip(auth["accounts"], accounts, strict=False):
             self.assertEqual(set(account), INVENTORY_ACCOUNT_KEYS)
             self.assertIsInstance(account["id"], str)
             self.assertIsInstance(account["provider"], str)
@@ -579,7 +687,9 @@ class ConnectedAccountsPropertyTests(unittest.TestCase):
 
     @SETTINGS
     @given(accounts_inventory(), st.lists(readings(), max_size=4))
-    def test_identity_error_codes_are_fixed_codes(self, auth, rows):
+    def test_identity_error_codes_are_fixed_codes(
+        self, auth: dict[str, list[Any]], rows: list[dict[str, Any]]
+    ) -> None:
         try:
             accounts = monitor.connected_accounts(auth, rows, {})
         except monitor.MonitorError:
@@ -602,7 +712,9 @@ class ConnectedAccountsPropertyTests(unittest.TestCase):
 
     @SETTINGS
     @given(credentials())
-    def test_identity_index_is_total_and_secret_free(self, creds_doc):
+    def test_identity_index_is_total_and_secret_free(
+        self, creds_doc: dict[str, dict[str, Any]]
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "creds.json").write_text(json.dumps(creds_doc))
             index, error = monitor.identity_index(Path(directory))
@@ -620,14 +732,20 @@ class ConnectedAccountsPropertyTests(unittest.TestCase):
 class DiscoverPropertyTests(unittest.TestCase):
     @SETTINGS
     @given(values())
-    def test_acceptance_is_the_documented_record_shape(self, document):
+    def test_acceptance_is_the_documented_record_shape(
+        self,
+        document: dict[str, dict[str, Any] | bool | None]
+        | list[list[str | int] | None]
+        | float
+        | None,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "daemon.json").write_text(json.dumps(document))
             try:
                 accepted = monitor.discover(Path(directory))
             except monitor.MonitorError:
                 accepted = None
-            except Exception as error:  # noqa: BLE001 - the property is totality
+            except Exception as error:  # noqa: BLE001  # any other error fails the property
                 self.fail(f"discover raised {type(error).__name__}: {error}")
         valid = (
             isinstance(document, dict)
@@ -647,7 +765,7 @@ class DiscoverPropertyTests(unittest.TestCase):
         else:
             self.assertIsNone(accepted)
 
-    def test_file_level_limits_are_enforced(self):
+    def test_file_level_limits_are_enforced(self) -> None:
         base = {"version": 5, "pid": 1, "port": 8080, "token": "t"}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "daemon.json"
@@ -674,7 +792,7 @@ class DiscoverPropertyTests(unittest.TestCase):
 class SnapshotHarness(unittest.TestCase):
     """One fake daemon per test, answering from the test's own payloads."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
@@ -689,7 +807,7 @@ class SnapshotHarness(unittest.TestCase):
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
+            def do_GET(self) -> None:
                 if owner.raw is not None:
                     data = owner.raw
                 elif self.path.split("?")[0] in owner.raw_paths:
@@ -713,12 +831,14 @@ class SnapshotHarness(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(data)
 
-            def log_message(self, *args):
+            def log_message(self, *args: str) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(
-            target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
         ).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -734,6 +854,7 @@ class SnapshotHarness(unittest.TestCase):
         )
         (self.home / "creds.json").write_text(json.dumps({"accounts": {}}))
 
+
 class SnapshotPropertyTests(SnapshotHarness):
     @SETTINGS
     @given(
@@ -742,7 +863,13 @@ class SnapshotPropertyTests(SnapshotHarness):
         auth=accounts_inventory(),
         page=collection_pages(),
     )
-    def test_snapshot_is_total_json_safe_and_fixed_code(self, server, quota, auth, page):
+    def test_snapshot_is_total_json_safe_and_fixed_code(
+        self,
+        server: dict[str, str | int | None],
+        quota: dict[str, Any],
+        auth: dict[str, list[Any]],
+        page: dict[str, Any],
+    ) -> None:
         self.server_value = server
         self.quota_value = quota
         self.auth_value = auth
@@ -767,7 +894,9 @@ class SnapshotPropertyTests(SnapshotHarness):
 
     @SETTINGS
     @given(server=server_payloads())
-    def test_later_failures_keep_a_ready_server_online(self, server):
+    def test_later_failures_keep_a_ready_server_online(
+        self, server: dict[str, str | int | None]
+    ) -> None:
         self.server_value = server
         self.auth_value = {"accounts": 5}  # inventory shape the monitor must reject
         self.sessions_value = {"items": [], "next": None}
@@ -778,12 +907,14 @@ class SnapshotPropertyTests(SnapshotHarness):
         json.dumps(snapshot, allow_nan=False)
 
     @SETTINGS
-    @given(raw=st.one_of(
-        st.binary(max_size=64),
-        st.text(max_size=64).map(str.encode),
-        st.just(b"[" * 2000 + b"0" + b"]" * 2000),
-    ))
-    def test_malformed_bodies_never_escape(self, raw):
+    @given(
+        raw=st.one_of(
+            st.binary(max_size=64),
+            st.text(max_size=64).map(str.encode),
+            st.just(b"[" * 2000 + b"0" + b"]" * 2000),
+        )
+    )
+    def test_malformed_bodies_never_escape(self, raw: bytes) -> None:
         self.raw = raw
         snapshot = monitor.snapshot(self.home)
         self.assertFalse(snapshot["online"])
@@ -799,13 +930,15 @@ class PaginationPropertyTests(SnapshotHarness):
         length=st.integers(min_value=1, max_value=3),
         rows=st.lists(renderable_sessions(), min_size=0, max_size=6),
     )
-    def test_all_pages_are_collected_in_order(self, length, rows):
+    def test_all_pages_are_collected_in_order(
+        self, length: int, rows: list[dict[str, Any]]
+    ) -> None:
         self.pages: dict[str | None, dict] = {}
         cursors = [f"page-{index}" for index in range(length)]
         offsets = [0]
         collected = []
         for index in range(length):
-            taken = rows[offsets[-1]:][:2]
+            taken = rows[offsets[-1] :][:2]
             collected.append(taken)
             offsets.append(offsets[-1] + len(taken))
             self.pages[cursors[index - 1] if index else None] = {
@@ -825,7 +958,9 @@ class PaginationPropertyTests(SnapshotHarness):
 
     @SETTINGS
     @given(rows=st.lists(renderable_sessions(), min_size=0, max_size=4))
-    def test_a_cursor_cycle_is_reported_and_partial_rows_kept(self, rows):
+    def test_a_cursor_cycle_is_reported_and_partial_rows_kept(
+        self, rows: list[dict[str, Any]]
+    ) -> None:
         self.pages = {
             None: {"items": rows, "next": "again"},
             "again": {"items": [], "next": "again"},
@@ -839,16 +974,24 @@ class PaginationPropertyTests(SnapshotHarness):
         )
 
     @SETTINGS
-    @given(rows=st.lists(renderable_sessions(), min_size=0, max_size=3), bad=st.one_of(
-        st.integers(), st.just(""), st.just(0), st.lists(st.text(max_size=2), max_size=1)
-    ))
-    def test_a_cursor_that_is_not_a_usable_token_is_reported(self, rows, bad):
+    @given(
+        rows=st.lists(renderable_sessions(), min_size=0, max_size=3),
+        bad=st.one_of(
+            st.integers(),
+            st.just(""),
+            st.just(0),
+            st.lists(st.text(max_size=2), max_size=1),
+        ),
+    )
+    def test_a_cursor_that_is_not_a_usable_token_is_reported(
+        self, rows: list[dict[str, Any]], bad: str | list[str] | int
+    ) -> None:
         self.pages = {None: {"items": rows, "next": bad}}
         snapshot = monitor.snapshot(self.home)
         self.assertEqual(snapshot["error"], "invalid_pagination")
         json.dumps(snapshot, allow_nan=False)
 
-    def test_the_collection_stops_at_twenty_pages(self):
+    def test_the_collection_stops_at_twenty_pages(self) -> None:
         # Every page offers another cursor: twenty are read, then truncated.
         rows = [
             {"id": str(index), "name": "n", "status": {"phase": "idle"}}
@@ -858,14 +1001,17 @@ class PaginationPropertyTests(SnapshotHarness):
             None: {"items": [rows[0]], "next": "page-1"},
         }
         for index in range(1, 40):
-            pages[f"page-{index}"] = {"items": [rows[index % 20]], "next": f"page-{index + 1}"}
+            pages[f"page-{index}"] = {
+                "items": [rows[index % 20]],
+                "next": f"page-{index + 1}",
+            }
         self.pages = pages
         snapshot = monitor.snapshot(self.home)
         self.assertTrue(snapshot["online"])
         self.assertEqual(snapshot["error"], "sessions_truncated")
         self.assertEqual(len(snapshot["sessions"]), 20)
 
-    def test_the_response_body_cap_is_exactly_eight_mebibytes(self):
+    def test_the_response_body_cap_is_exactly_eight_mebibytes(self) -> None:
         limit = 8 * 1024 * 1024
         prefix = b'{"protocol":5,"state":"ready","padding":"'
         body = prefix + b"a" * (limit - len(prefix) - 2) + b'"}'
@@ -887,7 +1033,7 @@ NOW = 1_800_000_000.0
 TOKENS = st.text(alphabet="abcdef0123456789", min_size=4, max_size=8)
 
 
-def reading():
+def reading() -> Any:
     stamp = st.one_of(
         st.none(),
         st.just("2026-01-01T00:00:00Z"),
@@ -910,12 +1056,16 @@ def reading():
                 st.just("50"),
                 st.booleans(),
             ),
-            "status": st.sampled_from(["ok", "warning", "error", "unsupported", "other"]),
+            "status": st.sampled_from(
+                ["ok", "warning", "error", "unsupported", "other"]
+            ),
             "error": st.one_of(st.none(), st.builds(lambda raw: "ERR" + raw, TOKENS)),
             "observed_at": stamp,
             "resets_at": stamp,
             "sequence": st.one_of(st.none(), st.integers(-3, 5), st.just("7")),
-            "limit_id": st.one_of(st.none(), st.sampled_from(["primary", "weekly", ""])),
+            "limit_id": st.one_of(
+                st.none(), st.sampled_from(["primary", "weekly", ""])
+            ),
             "window_label": st.one_of(st.none(), st.sampled_from(["Daily", ""])),
             "label": st.one_of(st.none(), st.sampled_from(["Daily", ""])),
         },
@@ -925,19 +1075,19 @@ def reading():
 READINGS = st.lists(reading(), max_size=6)
 
 
-def independent_timestamp(value):
+def independent_timestamp(value: str | int | None) -> float | None:
     if not isinstance(value, str):
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
     if parsed.tzinfo is None:
         return None
     return parsed.timestamp()
 
 
-def rank(item):
+def rank(item: dict[str, float | str | None]) -> tuple[int, float]:
     sequence = item.get("sequence")
     observed = independent_timestamp(item.get("observed_at"))
     if type(sequence) is int and sequence >= 0:
@@ -945,7 +1095,9 @@ def rank(item):
     return (0, observed if observed is not None else float("-inf"))
 
 
-def latest_observed(items):
+def latest_observed(
+    items: list[dict[str, str | float | None]],
+) -> dict[tuple[str, str], float | None]:
     newest = {}
     for item in items:
         key = (monitor.text(item.get("provider")), monitor.text(item.get("account_id")))
@@ -958,7 +1110,9 @@ def latest_observed(items):
 class QuotaRowTests(unittest.TestCase):
     @SETTINGS
     @given(readings=READINGS)
-    def test_account_rows_follow_the_documented_selection(self, readings):
+    def test_account_rows_follow_the_documented_selection(
+        self, readings: list[dict[str, str | float | None]]
+    ) -> None:
         with patch.object(monitor.time, "time", return_value=NOW):
             rows = monitor.account_rows(readings)
         expected = latest_observed(readings)
@@ -1000,7 +1154,9 @@ class QuotaRowTests(unittest.TestCase):
 
     @SETTINGS
     @given(item=reading())
-    def test_single_reading_maps_to_one_window(self, item):
+    def test_single_reading_maps_to_one_window(
+        self, item: dict[str, float | str | None]
+    ) -> None:
         with patch.object(monitor.time, "time", return_value=NOW):
             rows = monitor.account_rows([item])
         self.assertEqual(len(rows), 1)
@@ -1021,7 +1177,9 @@ class QuotaRowTests(unittest.TestCase):
 
     @SETTINGS
     @given(readings=READINGS)
-    def test_emitted_timestamps_are_rfc3339_or_null(self, readings):
+    def test_emitted_timestamps_are_rfc3339_or_null(
+        self, readings: list[dict[str, str | int | None]]
+    ) -> None:
         """docs/monitor.md: "Timestamps are RFC3339 strings or null"."""
         with patch.object(monitor.time, "time", return_value=NOW):
             rows = monitor.account_rows(readings)
@@ -1042,7 +1200,9 @@ class QuotaRowTests(unittest.TestCase):
 
     @SETTINGS
     @given(readings=READINGS)
-    def test_reading_errors_never_reach_the_snapshot(self, readings):
+    def test_reading_errors_never_reach_the_snapshot(
+        self, readings: list[dict[str, str | float | None]]
+    ) -> None:
         secrets = [
             item["error"] for item in readings if isinstance(item.get("error"), str)
         ]
@@ -1076,8 +1236,11 @@ class QuotaRowTests(unittest.TestCase):
         ),
     )
     def test_connected_accounts_keep_one_row_per_inventory_entry(
-        self, readings, identities, inventory
-    ):
+        self,
+        readings: list[dict[str, str | float | None]],
+        identities: dict[tuple[str, str], str],
+        inventory: list[dict[str, Any]],
+    ) -> None:
         try:
             rows = monitor.connected_accounts(
                 {"accounts": inventory}, readings, identities
@@ -1101,17 +1264,17 @@ class QuotaRowTests(unittest.TestCase):
 
     @SETTINGS
     @given(value=st.one_of(st.none(), st.text(max_size=5000), st.binary(max_size=100)))
-    def test_text_is_bounded_and_total(self, value):
+    def test_text_is_bounded_and_total(self, value: str | bytes | None) -> None:
         result = monitor.text(value, "fallback")
         self.assertIsInstance(result, str)
         self.assertLessEqual(len(result), 4096)
 
 
-def iso_or_none(epoch):
+def iso_or_none(epoch: float | None) -> str | None:
     return None if epoch is None else datetime.fromtimestamp(epoch, UTC).isoformat()
 
 
-def model_stale_reason(observed, resets, now):
+def model_stale_reason(observed: float | None, resets: float | None, now: float) -> str:
     """Documented priority: a passed reset beats every other staleness cause."""
     if resets is not None and resets <= now:
         return "reset_passed"
@@ -1124,11 +1287,11 @@ def model_stale_reason(observed, resets, now):
     return ""
 
 
-def expected_timestamp(item):
+def expected_timestamp(item: dict[str, float | str | None]) -> float | None:
     return independent_timestamp(item.get("observed_at"))
 
 
-def expected_remaining(item):
+def expected_remaining(item: dict[str, float | str | None]) -> float | None:
     """`100 - used` for finite in-range percentages, otherwise null."""
     used = item.get("used_percent")
     if item.get("error") is not None:
@@ -1142,7 +1305,9 @@ def expected_remaining(item):
     return 100 - used
 
 
-def model_account_error(item, remaining):
+def model_account_error(
+    item: dict[str, float | str | None], remaining: float | None
+) -> str:
     """Fixed error codes only; raw provider text is never echoed."""
     status = item.get("status", "unknown")
     status_text = status if isinstance(status, str) else ""

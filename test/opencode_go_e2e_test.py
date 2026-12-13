@@ -1,23 +1,27 @@
 """OpenCode Go routing and discovery against an isolated scripted endpoint."""
 
 import hashlib
+import http.server
 import json
 import time
 import unittest
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from harness import Albedo, Provider, error, text, wait_until
 
 
-def saved_list(home, owner, endpoint):
+def saved_list(home: Path, owner: str, endpoint: str) -> Path:
     """The host's saved model list for one catalog and endpoint."""
-    listed = endpoint[:-1] if endpoint.endswith("/") else endpoint
+    listed = endpoint.removesuffix("/")
     key = owner.encode() + b"\0" + listed.encode()
     return home / "model-lists" / (hashlib.sha256(key).hexdigest() + ".json")
 
 
 class GoProvider(Provider):
-    def __init__(self, script):
+    def __init__(self, script: Callable[..., Any]) -> None:
         super().__init__(
             script,
             catalog={
@@ -31,33 +35,42 @@ class GoProvider(Provider):
         self.get_headers = []
         self.fail_catalog = False
 
-    def _post(owner, self):
-        owner.headers.append(dict(self.headers))
-        if not self.headers.get("x-opencode-session"):
-            self.send_response(400)
-            self.end_headers()
-            self.wfile.write(b'{"error":{"type":"MissingSessionID"}}')
+    def _post(self, handler: http.server.BaseHTTPRequestHandler) -> None:
+        self.headers.append(dict(handler.headers))
+        if not handler.headers.get("x-opencode-session"):
+            handler.send_response(400)
+            handler.end_headers()
+            handler.wfile.write(b'{"error":{"type":"MissingSessionID"}}')
             return
-        super()._post(self)
+        super()._post(handler)
 
-    def _get(owner, self):
-        owner.gets.append(self.path)
-        owner.get_headers.append(dict(self.headers))
-        if owner.fail_catalog:
-            self.send_response(503)
-            self.end_headers()
+    def _get(self, handler: http.server.BaseHTTPRequestHandler) -> None:
+        self.gets.append(handler.path)
+        self.get_headers.append(dict(handler.headers))
+        if self.fail_catalog:
+            handler.send_response(503)
+            handler.end_headers()
         else:
-            super()._get(self)
+            super()._get(handler)
 
 
 class OpenCodeGoE2ETests(unittest.TestCase):
-    def start(self, model, script=None, key="go-test-key", metadata=None, providers=None, effort=None, catalog=None):
+    def start(
+        self,
+        model: str,
+        script: Callable[..., Any] | None = None,
+        key: str = "go-test-key",
+        metadata: dict[str, dict[str, Any]] | None = None,
+        providers: dict[str, dict[str, str]] | None = None,
+        effort: str | None = None,
+        catalog: dict[str, list[Any]] | None = None,
+    ) -> str:
         provider = GoProvider(script or (lambda _: text("go-reply")))
         self.addCleanup(provider.release)
         if catalog is not None:
             provider.catalog = catalog
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             if metadata is not None:
                 (app.home / "models.json").write_text(json.dumps(metadata))
 
@@ -76,29 +89,28 @@ class OpenCodeGoE2ETests(unittest.TestCase):
                 **(providers or {}),
             },
         )
-        app.__enter__()
-        self.addCleanup(app.__exit__, None, None, None)
+        self.enterContext(app)
         self.app, self.provider = app, provider
         return app.session()
 
-    def turn(self, session):
+    def turn(self, session: str) -> str:
         self.app.prompt(session, "reply").close()
         self.app.idle(session)
         return json.dumps(self.app.history(session))
 
-    def assert_session_headers(self, session):
+    def assert_session_headers(self, session: str) -> None:
         self.assertTrue(self.provider.headers)
-        for headers in self.provider.headers:
-            headers = {k.lower(): v for k, v in headers.items()}
+        for sent in self.provider.headers:
+            headers = {k.lower(): v for k, v in sent.items()}
             self.assertEqual(headers.get("x-opencode-session"), session)
 
-    def listed(self, endpoint):
+    def listed(self, endpoint: str) -> list[dict[str, Any]]:
         with self.app.api(
             "/models?provider=opencode-go&endpoint=" + quote(endpoint, safe="")
         ) as response:
             return json.load(response)["items"]
 
-    def test_switching_routes_in_one_profile(self):
+    def test_switching_routes_in_one_profile(self) -> None:
         # Chat, Responses and Messages families through a real /model switch,
         # the documented route for each, and one session on every request.
         session = self.start("glm-5.2")
@@ -135,7 +147,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
             )
         self.assert_session_headers(session)
 
-    def test_messages_route_omits_claude_effort_fields(self):
+    def test_messages_route_omits_claude_effort_fields(self) -> None:
         # A non-Claude model on Go's Messages route gets no adaptive effort.
         session = self.start("minimax-m2.7")
         self.assertIn("go-reply", self.turn(session))
@@ -144,7 +156,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
         self.assertNotIn("thinking", record["request"])
         self.assertNotIn("output_config", record["request"])
 
-    def test_gateway_listed_api_routes_over_models_dev_metadata(self):
+    def test_gateway_listed_api_routes_over_models_dev_metadata(self) -> None:
         # The gateway's own list names the api; cached models.dev SDK metadata
         # no longer chooses the route.
         metadata = {
@@ -159,7 +171,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
         self.assertIn("go-reply", self.turn(session))
         self.assertTrue(self.provider.requests[-1]["path"].endswith("/messages"))
 
-    def test_unlisted_model_keeps_family_route(self):
+    def test_unlisted_model_keeps_family_route(self) -> None:
         # A provider-wide SDK must not capture models the catalog does not list.
         metadata = {
             "opencode-go": {
@@ -172,7 +184,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
         self.assertIn("go-reply", self.turn(session))
         self.assertTrue(self.provider.requests[-1]["path"].endswith("/responses"))
 
-    def test_catalog_caches_and_credentials_are_endpoint_scoped(self):
+    def test_catalog_caches_and_credentials_are_endpoint_scoped(self) -> None:
         # Each endpoint keeps its own list, and only a profile's own endpoint
         # may spend its key: an endpoint no profile names is fetched keyless.
         other = GoProvider(lambda _: text("go-reply"))
@@ -195,8 +207,12 @@ class OpenCodeGoE2ETests(unittest.TestCase):
         )
         first = {item["id"] for item in self.listed(self.provider.url)}
         self.assertEqual(first, {"glm-5.2", "minimax-m2.7", "gpt-5.6-luna"})
-        self.assertEqual({item["id"] for item in self.listed(other.url)}, {"custom-model"})
-        self.assertEqual({item["id"] for item in self.listed(stranger.url)}, {"other-model"})
+        self.assertEqual(
+            {item["id"] for item in self.listed(other.url)}, {"custom-model"}
+        )
+        self.assertEqual(
+            {item["id"] for item in self.listed(stranger.url)}, {"other-model"}
+        )
         for provider in (self.provider, other):
             headers = {
                 key.lower(): value for key, value in provider.get_headers[0].items()
@@ -207,7 +223,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
             {key.lower() for key in stranger.get_headers[0]},
         )
 
-    def test_live_discovery_and_saved_list(self):
+    def test_live_discovery_and_saved_list(self) -> None:
         self.start("glm-5.2")
         path = "/models?provider=opencode-go&endpoint=" + quote(
             self.provider.url, safe=""
@@ -246,7 +262,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
         with self.app.api(path) as response:
             self.assertEqual(json.load(response)["items"], models["items"])
 
-    def test_rejected_key_is_explained(self):
+    def test_rejected_key_is_explained(self) -> None:
         session = self.start("glm-5.2", lambda _: error(401, "bad key"))
         self.app.prompt(session, "reply").close()
         snapshot = self.app.idle(session)
@@ -254,7 +270,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
             "OpenCode Go rejected the credential", json.dumps(snapshot["activity"])
         )
 
-    def test_missing_key_stops_before_provider_request(self):
+    def test_missing_key_stops_before_provider_request(self) -> None:
         session = self.start("glm-5.2", key="")
         self.app.prompt(session, "reply").close()
         deadline = time.monotonic() + 10

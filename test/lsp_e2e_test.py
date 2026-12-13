@@ -5,10 +5,11 @@ The provider, homes, workspaces and stdio language servers are all offline fixtu
 """
 
 import json
-from pathlib import Path
 import sys
 import time
 import unittest
+from pathlib import Path
+from typing import Any
 
 from harness import Albedo, Provider, alive, python, text
 
@@ -16,11 +17,11 @@ from harness import Albedo, Provider, alive, python, text
 class LspE2ETests(unittest.TestCase):
     control: Path
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.code = None
         self.replies = []
 
-        def script(_request):
+        def script(_request: dict[str, Any]) -> Any:
             if self.replies:
                 return self.replies.pop(0)
             if self.code is not None:
@@ -31,7 +32,7 @@ class LspE2ETests(unittest.TestCase):
         self.provider = Provider(script)
         self.addCleanup(self.provider.release)
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             self.control = app.root / "lsp-control"
             self.control.mkdir()
             (app.workspace / ".git").mkdir()
@@ -59,7 +60,8 @@ class LspE2ETests(unittest.TestCase):
                             or (
                                 name in ("timeout", "death")
                                 and self._testMethodName
-                                == "test_server_death_and_startup_timeout_fail_without_reconnect_or_leak"
+                                == "test_server_death_and_startup_timeout_fail_"
+                                "without_reconnect_or_leak"
                             )
                             else [f"**/*.{name}.nix"]
                         ),
@@ -82,11 +84,10 @@ class LspE2ETests(unittest.TestCase):
             )
 
         self.app = Albedo(self.provider, protocol="responses", prepare=prepare)
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.session = self.app.session()
 
-    def turn(self, code=None):
+    def turn(self, code: str | None = None) -> list[dict[str, Any]]:
         self.code = code
         before = len(self.provider.requests)
         self.app.prompt(
@@ -109,18 +110,18 @@ class LspE2ETests(unittest.TestCase):
         self.assertIn("LSP_FINAL_OK", json.dumps(self.app.history(self.session)))
         return requests
 
-    def events(self, name):
+    def events(self, name: str) -> list[dict[str, Any]]:
         log = self.control / name / "events.jsonl"
         if not log.exists():
             return []
         return [json.loads(line) for line in log.read_text().splitlines()]
 
-    def starts(self, name):
+    def starts(self, name: str) -> list[int]:
         return [
             event["pid"] for event in self.events(name) if event["event"] == "START"
         ]
 
-    def assert_no_starts(self):
+    def assert_no_starts(self) -> None:
         self.assertFalse(
             [
                 pid
@@ -129,20 +130,20 @@ class LspE2ETests(unittest.TestCase):
             ]
         )
 
-    def stopped(self, markers):
+    def stopped(self, markers: list[int]) -> None:
         deadline = time.monotonic() + 10
         while any(alive(pid) for pid in markers):
             self.assertLess(time.monotonic(), deadline, "LSP process leaked")
             time.sleep(0.02)
 
-    def reload(self):
+    def reload(self) -> None:
         with self.app.api(
             f"/sessions/{self.session}/reload", {"target": "session"}
         ) as response:
             result = json.load(response)
         self.assertEqual(result["session"]["state"], "applied")
 
-    def selection(self, enabled):
+    def selection(self, enabled: bool) -> None:
         route = f"/sessions/{self.session}/configuration"
         with self.app.api(route) as response:
             json.load(response)
@@ -154,7 +155,7 @@ class LspE2ETests(unittest.TestCase):
             headers={"If-Match": etag},
         ).close()
 
-    def test_setup_listing_and_unmatched_edits_never_launch(self):
+    def test_setup_listing_and_unmatched_edits_never_launch(self) -> None:
         self.assert_no_starts()
         self.reload()
         self.turn("""
@@ -171,11 +172,14 @@ files.edit('scratch.txt', 'BAD incomplete', 'BAD still incomplete')
             (self.app.workspace / "scratch.txt").read_text(), "BAD still incomplete"
         )
 
-    def test_explicit_batch_reports_once_and_skips_unrelated_files(self):
+    def test_explicit_batch_reports_once_and_skips_unrelated_files(self) -> None:
         self.replies = [
             python("files.write('scratch.nix', 'BAD incomplete')"),
             python(
-                "assert all(s['state'] == 'unloaded' for s in lsp.servers())\nfiles.edit('scratch.nix', 'BAD incomplete', 'BAD completed')\nprint(await files.check())\nassert (await files.check())['status'] == 'idle'"
+                "assert all(s['state'] == 'unloaded' for s in "
+                "lsp.servers())\nfiles.edit('scratch.nix', 'BAD incomplete', 'BAD "
+                "completed')\nprint(await files.check())\nassert (await "
+                "files.check())['status'] == 'idle'"
             ),
             text("LSP_FINAL_OK"),
         ]
@@ -199,7 +203,7 @@ files.edit('scratch.txt', 'BAD incomplete', 'BAD still incomplete')
         self.assertTrue(all(d["uri"].endswith("scratch.nix") for d in opened))
         self.assertFalse(self.starts("other"))
 
-    def test_explicit_batch_checks_formatted_snapshot(self):
+    def test_explicit_batch_checks_formatted_snapshot(self) -> None:
         control = self.app.root / "formatter-control"
         control.mkdir()
         fixture = Path(__file__).parent / "fixtures" / "formatter.py"
@@ -238,7 +242,9 @@ files.edit('scratch.txt', 'BAD incomplete', 'BAD still incomplete')
         self.reload()
         self.replies = [
             python(
-                "files.write('scratch.nix', '  clean  ')\nresult = await files.check()\nassert result['ok'] and result['formatting']['changed']\nprint(result)"
+                "files.write('scratch.nix', '  clean  ')\nresult = await "
+                "files.check()\nassert result['ok'] and "
+                "result['formatting']['changed']\nprint(result)"
             ),
             text("LSP_FINAL_OK"),
         ]
@@ -255,7 +261,7 @@ files.edit('scratch.txt', 'BAD incomplete', 'BAD still incomplete')
             "REJECTED_FORMAT_CANDIDATE", json.dumps(self.app.history(self.session))
         )
 
-    def test_diagnostics_refresh_after_edit_and_clear_stale_errors(self):
+    def test_diagnostics_refresh_after_edit_and_clear_stale_errors(self) -> None:
         self.turn("""
 await lsp.diagnostics('note.nix', server='fake')
 files.edit('note.nix', 'BAD', 'clean')
@@ -276,7 +282,7 @@ await lsp.diagnostics('note.nix', server='fake')
         self.assertEqual(len(changed), 1)
         self.assertEqual(changed[0]["contentChanges"], [{"text": "clean\n"}])
 
-    def test_explicit_close_restarts_only_on_next_operation(self):
+    def test_explicit_close_restarts_only_on_next_operation(self) -> None:
         self.turn("assert await lsp.diagnostics('note.nix', server='fake')")
         old = self.starts("fake")
         self.assertEqual(len(old), 1)
@@ -307,7 +313,7 @@ await lsp.close()
         self.assertEqual(len(idle), 2)
         self.stopped(idle)
 
-    def test_composition_disable_reaps_server_and_reenable_is_lazy(self):
+    def test_composition_disable_reaps_server_and_reenable_is_lazy(self) -> None:
         self.turn("assert await lsp.diagnostics('note.nix', server='fake')")
         old = self.starts("fake")
         self.assertEqual(len(old), 1)
@@ -320,11 +326,13 @@ await lsp.close()
         self.turn("assert 'lsp' in globals()\nassert lsp.servers()")
         self.assertEqual(len(self.starts("fake")), 1)
 
-    def test_disabled_has_no_namespace(self):
+    def test_disabled_has_no_namespace(self) -> None:
         self.turn("assert 'lsp' not in globals()")
         self.assert_no_starts()
 
-    def test_ineligible_server_and_unmatched_paths_are_rejected_before_launch(self):
+    def test_ineligible_server_and_unmatched_paths_are_rejected_before_launch(
+        self,
+    ) -> None:
         (self.app.workspace / "note.txt").write_text("BAD\n")
         self.turn("""
 for path, server in [('note.txt', 'fake'), ('note.nix', 'disabled'),
@@ -338,20 +346,22 @@ for path, server in [('note.txt', 'fake'), ('note.nix', 'disabled'),
 """)
         self.assert_no_starts()
 
-    def test_navigation_returns_envelopes_without_modifying_document(self):
+    def test_navigation_returns_envelopes_without_modifying_document(self) -> None:
         (self.app.workspace / "note.nix").write_text('"😀" value\n')
         self.turn("""
 hover = await lsp.hover('note.nix', 0, 5, server='fake')
 definition = await lsp.definition('note.nix', 0, 5, server='fake')
-references = await lsp.references('note.nix', 0, 5, server='fake', include_declaration=False)
+references = await lsp.references(
+    'note.nix', 0, 5, server='fake', include_declaration=False
+)
 symbols = await lsp.symbols('note.nix', server='fake')
 assert len({e['version'] for e in (hover, definition, references, symbols)}) == 1
 """)
-        self.assertEqual(
-            (self.app.workspace / "note.nix").read_text(), '"😀" value\n'
-        )
+        self.assertEqual((self.app.workspace / "note.nix").read_text(), '"😀" value\n')
 
-    def test_server_death_and_startup_timeout_fail_without_reconnect_or_leak(self):
+    def test_server_death_and_startup_timeout_fail_without_reconnect_or_leak(
+        self,
+    ) -> None:
         self.turn("""
 for server in ('death', 'timeout'):
     try:
@@ -369,4 +379,3 @@ for server in ('death', 'timeout'):
         for name in ("death", "timeout"):
             self.assertEqual(len(self.starts(name)), 1)
         self.assertFalse(self.starts("fake"))
-

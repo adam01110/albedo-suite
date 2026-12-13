@@ -2,52 +2,57 @@
 
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from typing import Any
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class HelperFixture(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory(prefix="albedo-suite-test-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.home = self.root / "home with spaces"
         self.home.mkdir()
 
-    def write_json(self, path, value):
+    def write_json(self, path: Path, value: object) -> None:
         path.write_text(json.dumps(value))
 
-    def run_helper(self, name, *arguments, cwd=None):
-        return subprocess.run(
+    def run_helper(
+        self, name: str, *arguments: object, cwd: Path | None = None
+    ) -> CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603  # the helper under test, from the check's env
             [os.environ[name], *(str(argument) for argument in arguments)],
             capture_output=True,
             text=True,
             timeout=10,
             env={"HOME": str(self.home), "PATH": os.defpath},
             cwd=cwd,
+            check=False,
         )
 
-    def assert_succeeded(self, result):
+    def assert_succeeded(self, result: CompletedProcess[str]) -> None:
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class SettingsGuardTests(HelperFixture):
-    def guard(self, home=None):
+    def guard(self, home: Path | None = None) -> CompletedProcess[str]:
         return self.run_helper("ALBEDO_SETTINGS_GUARD", home or self.home)
 
-    def test_free_or_missing_home_passes(self):
+    def test_free_or_missing_home_passes(self) -> None:
         self.assert_succeeded(self.guard())
         missing = self.root / "missing"
         self.assert_succeeded(self.guard(missing))
         self.assertFalse(missing.exists())
 
-    def test_running_daemon_lock_refuses(self):
+    def test_running_daemon_lock_refuses(self) -> None:
         connection = sqlite3.connect(self.home / "daemon.lock")
         try:
             connection.execute("BEGIN EXCLUSIVE")
@@ -60,7 +65,7 @@ class SettingsGuardTests(HelperFixture):
 
 
 class McpLauncherTests(HelperFixture):
-    def launch_configuration(self):
+    def launch_configuration(self) -> dict[str, Any]:
         return {
             "command": sys.executable,
             "args": [str(FIXTURES / "inspect-process.py")],
@@ -69,19 +74,23 @@ class McpLauncherTests(HelperFixture):
             "runtimePath": "",
         }
 
-    def launch(self, configuration, cwd=None):
+    def launch(
+        self, configuration: dict[str, Any], cwd: Path | None = None
+    ) -> CompletedProcess[str]:
         launch_file = self.root / "launcher.json"
         self.write_json(launch_file, configuration)
         return self.run_helper("ALBEDO_MCP_LAUNCHER", launch_file, cwd=cwd)
 
-    def write_probe(self, directory, name, marker):
+    def write_probe(self, directory: Path, name: str, marker: str) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         probe = directory / name
         probe.write_text(f"#!/bin/sh\nprintf '%s\\n' {marker} \"$PATH\"\n")
         probe.chmod(0o755)
         return probe
 
-    def test_arguments_and_secrets_are_literal_and_do_not_shadow_parser_locals(self):
+    def test_arguments_and_secrets_are_literal_and_do_not_shadow_parser_locals(
+        self,
+    ) -> None:
         secret_value = "SECRET_SENTINEL_$literal\ninner-line"
         secret_file = self.root / "secret with spaces"
         secret_file.write_text(secret_value)
@@ -103,7 +112,7 @@ class McpLauncherTests(HelperFixture):
         self.assertEqual(environment["command"], "not a command")
         self.assertEqual(received_arguments, arguments)
 
-    def test_invalid_metadata_does_not_execute_command(self):
+    def test_invalid_metadata_does_not_execute_command(self) -> None:
         invalid_fields = [
             ("command", ""),
             ("command", "a\x00b"),
@@ -121,7 +130,7 @@ class McpLauncherTests(HelperFixture):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
 
-    def test_empty_runtime_path_keeps_explicit_path_verbatim(self):
+    def test_empty_runtime_path_keeps_explicit_path_verbatim(self) -> None:
         configuration = self.launch_configuration()
         configuration["environment"] = {"PATH": "/first:/second"}
 
@@ -141,7 +150,7 @@ class McpLauncherTests(HelperFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("HIJACKED", result.stdout)
 
-    def test_nonempty_runtime_path_precedes_the_base_path(self):
+    def test_nonempty_runtime_path_precedes_the_base_path(self) -> None:
         runtime_directory = self.root / "runtime inputs"
         working_directory = self.root / "working directory"
         self.write_probe(runtime_directory, "albedo-probe", "RUNTIME_INPUTS")
@@ -159,7 +168,7 @@ class McpLauncherTests(HelperFixture):
             ["RUNTIME_INPUTS", f"{runtime_directory}:/base"],
         )
 
-    def test_runtime_path_alone_has_no_trailing_empty_entry(self):
+    def test_runtime_path_alone_has_no_trailing_empty_entry(self) -> None:
         runtime_directory = self.root / "runtime inputs"
         self.write_probe(runtime_directory, "albedo-probe", "RUNTIME_INPUTS")
         configuration = self.launch_configuration()

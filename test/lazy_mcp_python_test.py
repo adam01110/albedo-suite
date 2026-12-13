@@ -5,19 +5,20 @@ import unittest
 from types import SimpleNamespace
 from typing import Any
 
-from albedo_api import HostError as ApiHostError, Record
+from albedo_api import HostError as ApiHostError
+from albedo_api import Record
 
 mcp_module: Any = importlib.import_module("albedo_plugins.mcp")
 Mcp, setup = mcp_module.Mcp, mcp_module.setup
 
 
 class HostError(ApiHostError):
-    def __init__(self, code):
+    def __init__(self, code: str) -> None:
         super().__init__(code, code)
 
 
 class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.calls = []
         self.operation = {
             "name": "mcp_docs_echo_hash",
@@ -33,7 +34,9 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
         self.loaded = False
         self.mcp = Mcp(self.host, HostError)
 
-    async def host(self, method, args):
+    async def host(
+        self, method: str, args: dict[str, str | dict[str, str]]
+    ) -> dict[str, bool | list[Any]] | list[dict[str, Any]]:
         self.calls.append((method, args))
         if method == "mcp.servers":
             return [{"name": "docs", "loaded": self.loaded}]
@@ -48,7 +51,7 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
             raise HostError("unavailable")
         raise AssertionError(method)
 
-    async def test_setup_and_listing_never_load(self):
+    async def test_setup_and_listing_never_load(self) -> None:
         api = SimpleNamespace(
             host=self.host, HostError=HostError, on_event=None, owns_resources=None
         )
@@ -69,29 +72,29 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_tools_load_only_named_server(self):
+    async def test_tools_load_only_named_server(self) -> None:
         tools = await self.mcp.tools("docs")
         self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
         self.assertEqual(tools[0].tool, "echo")
 
-    async def test_describe_requests_schema_on_demand(self):
+    async def test_describe_requests_schema_on_demand(self) -> None:
         schema = await self.mcp.describe("docs/echo")
         self.assertEqual(schema.parameters["type"], "object")
         self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
 
-    async def test_call_loads_and_preserves_result_records(self):
+    async def test_call_loads_and_preserves_result_records(self) -> None:
         result = await self.mcp.call("docs/echo", {"message": "old"}, message="new")
         self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
         self.assertFalse(result.isError)
 
-    async def test_known_operations_are_not_reloaded(self):
+    async def test_known_operations_are_not_reloaded(self) -> None:
         await self.mcp.load("docs")
         self.calls.clear()
         await self.mcp.describe("docs/echo")
         await self.mcp.call("docs/echo", message="hi")
         self.assertNotIn("mcp.load", [m for m, _ in self.calls])
 
-    async def test_no_unload_and_unknown_name(self):
+    async def test_no_unload_and_unknown_name(self) -> None:
         self.assertFalse(hasattr(self.mcp, "unload"))
         with self.assertRaises(LookupError):
             await self.mcp.describe("unknown_advertised_name")
@@ -141,7 +144,7 @@ class Catalogue:
 
 
 class McpSetupTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.catalogue = Catalogue([operation("docs", "echo", "mcp_docs_echo_hash")])
         self.api = SimpleNamespace(
             host=self.catalogue,
@@ -150,10 +153,10 @@ class McpSetupTests(unittest.IsolatedAsyncioTestCase):
             owns_resources=None,
         )
 
-    async def minted(self):
+    async def minted(self) -> Mcp:
         return (await setup(self.api))["mcp"]
 
-    async def test_setup_skips_colliding_servers(self):
+    async def test_setup_skips_colliding_servers(self) -> None:
         collisions = {
             "shared tool": [
                 operation("my-server", "echo", "mcp_my_server_echo_aaa"),
@@ -179,12 +182,14 @@ class McpSetupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EditorMcpTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.calls = []
         self.editor = operation("editor", "echo", "editor_echo")
         self.failure = "unknown"
 
-        async def host(method, args):
+        async def host(
+            method: str, args: dict[str, dict[str, Any] | str]
+        ) -> dict[str, bool | list[Any]] | list[dict[str, Any]]:
             self.calls.append((method, args))
             if method == "editor_mcp.list":
                 return [self.editor]
@@ -210,18 +215,18 @@ class EditorMcpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_editor_discovery_and_minted_call_do_not_load_configured_servers(
         self,
-    ):
+    ) -> None:
         self.assertEqual((await self.mcp.tools("editor"))[0].tool, "echo")
         self.assertIn("parameters", await self.mcp.describe("editor/echo"))
         self.assertEqual((await self.mcp.editor.echo()).content[0].text, "editor")
         self.assertEqual((await self.mcp.call("editor/echo")).content[0].text, "editor")
         self.assertNotIn("mcp.load", [method for method, _ in self.calls])
 
-    async def test_search_reads_live_catalog_without_loading(self):
+    async def test_search_reads_live_catalog_without_loading(self) -> None:
         self.assertEqual((await self.mcp.search("echo"))[0].name, "editor/echo")
         self.assertNotIn("mcp.load", [method for method, _ in self.calls])
 
-    async def test_real_call_failure_does_not_retry_on_editor_route(self):
+    async def test_real_call_failure_does_not_retry_on_editor_route(self) -> None:
         self.failure = "mcp"
         with self.assertRaises(mcp_module.McpError):
             await self.mcp.call("editor_echo")

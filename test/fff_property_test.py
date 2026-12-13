@@ -24,7 +24,6 @@ import asyncio
 import fnmatch
 import json
 import os
-from pathlib import Path
 import re
 import select
 import shutil
@@ -33,12 +32,19 @@ import sys
 import tempfile
 import threading
 import unittest
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from suite_paths import hypothesis_profiles
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fff_test  # noqa: E402  (same loader, bridge and production registry)
+import fff_test
 
+cases = hypothesis_profiles().cases
 module = fff_test.module
 DaemonRpc = fff_test.DaemonRpc
 SLOW = [HealthCheck.too_slow, HealthCheck.function_scoped_fixture]
@@ -46,7 +52,8 @@ SLOW = [HealthCheck.too_slow, HealthCheck.function_scoped_fixture]
 
 # --- independent models -----------------------------------------------------
 
-def glob_match(pattern, relpath):
+
+def glob_match(pattern: str, relpath: str) -> bool:
     """Documented glob: a pattern without `/` matches names at any depth; one
     with `/` is anchored at the search root; `*` and `?` stay inside a segment;
     `**` spans zero or more segments; matching is case-sensitive."""
@@ -55,7 +62,7 @@ def glob_match(pattern, relpath):
     return _segments(pattern.split("/"), relpath.split("/"))
 
 
-def _segments(parts, path):
+def _segments(parts: list[str], path: list[str]) -> bool:
     if not parts:
         return not path
     head, rest = parts[0], parts[1:]
@@ -68,7 +75,7 @@ def _segments(parts, path):
     return fnmatch.fnmatchcase(path[0], head) and _segments(rest, path[1:])
 
 
-def tree_files(root):
+def tree_files(root: str) -> list[str]:
     """Every regular file under root, as sorted root-relative paths."""
     found = []
     for directory, _, names in os.walk(root):
@@ -77,22 +84,20 @@ def tree_files(root):
     return sorted(found)
 
 
-def tree_lines(root):
+def tree_lines(root: str) -> dict[tuple[str, int], str]:
     """{(absolute path, line number): text} for every line of every file."""
     lines = {}
     for relative in tree_files(root):
         body = (Path(root) / relative).read_text(encoding="utf-8")
         for number, text in enumerate(body.split("\n"), 1):
-            lines[(str(Path(root) / relative), number)] = (
-                text[: -1] if text.endswith("\r") else text
-            )
+            lines[str(Path(root) / relative), number] = text.removesuffix("\r")
     return lines
 
 
 _COMPILED = {}
 
 
-def matches(line, pattern, literal, case_sensitive):
+def matches(line: str, pattern: str, literal: bool, case_sensitive: bool) -> bool:
     if literal:
         return (
             pattern.lower() in line.lower()
@@ -107,7 +112,13 @@ def matches(line, pattern, literal, case_sensitive):
     return compiled.search(line) is not None
 
 
-def oracle_find(root, pattern, literal=True, case_sensitive=True, glob=None):
+def oracle_find(
+    root: str,
+    pattern: str,
+    literal: bool = True,
+    case_sensitive: bool = True,
+    glob: str | None = None,
+) -> list[tuple[str, int]]:
     """Sorted (relative path, line number) of every line the contract matches."""
     rows = []
     for relative in tree_files(root):
@@ -117,7 +128,7 @@ def oracle_find(root, pattern, literal=True, case_sensitive=True, glob=None):
         lines = body.split("\n")
         if lines and lines[-1] == "":
             lines.pop()
-        lines = [line[: -1] if line.endswith("\r") else line for line in lines]
+        lines = [line.removesuffix("\r") for line in lines]
         for number, line in enumerate(lines, 1):
             if matches(line, pattern, literal, case_sensitive):
                 rows.append((relative, number))
@@ -128,8 +139,8 @@ def oracle_find(root, pattern, literal=True, case_sensitive=True, glob=None):
 
 LOWER_NAMES = ["alpha", "beta", "main", "notes", "a b", "\u00e9t\u00e9", "\u6f22\u5b57"]
 LOWER_EXTENSIONS = ["", ".txt", ".md", ".py"]
-MIXED_NAMES = LOWER_NAMES + ["UPPER", "ReadMe", "x"]
-MIXED_EXTENSIONS = LOWER_EXTENSIONS + [".MD", ".Txt"]
+MIXED_NAMES = [*LOWER_NAMES, "UPPER", "ReadMe", "x"]
+MIXED_EXTENSIONS = [*LOWER_EXTENSIONS, ".MD", ".Txt"]
 LINE_TOKENS = [
     "needle",
     "NEEDLE",
@@ -152,8 +163,12 @@ DIRS = ["sub", "deep dir", "\u00fcn\u00ef"]
 
 
 @st.composite
-def trees(draw, names=MIXED_NAMES, extensions=MIXED_EXTENSIONS):
-    """(relative path, lines) pairs: no hidden names and no ignore files.
+def trees(
+    draw: Callable[..., Any],
+    names: list[str] = MIXED_NAMES,
+    extensions: list[str] = MIXED_EXTENSIONS,
+) -> dict[str, tuple[Any, str]]:
+    r"""(relative path, lines) pairs: no hidden names and no ignore files.
 
     A file is written with `\n` endings, with `\r\n` endings, or without a
     final newline, since all three change the line model a search sees."""
@@ -162,7 +177,7 @@ def trees(draw, names=MIXED_NAMES, extensions=MIXED_EXTENSIONS):
     for _ in range(draw(st.integers(min_value=1, max_value=5))):
         word = draw(st.sampled_from(names))
         extension = draw(st.sampled_from(extensions))
-        parent = draw(st.sampled_from([""] + dirs)) if dirs else ""
+        parent = draw(st.sampled_from(["", *dirs])) if dirs else ""
         relative = f"{parent}/{word}{extension}" if parent else f"{word}{extension}"
         lines = draw(st.lists(st.sampled_from(LINE_TOKENS), max_size=5))
         style = draw(st.sampled_from(["lf", "crlf", "no-final-newline"]))
@@ -189,11 +204,20 @@ LITERAL_PATTERNS = [
 ]
 # no `$`-anchored patterns: whether `$` matches before a CRLF line ending is
 # an engine detail, not part of the search contract this suite models
-REGEXES = ["nee.*le", "alpha|beta", "[Nn]eedle", r"n\d+dle", "nee+dl", "a.b",
-           "^needle", "e{2}", "\\balpha\\b"]
+REGEXES = [
+    "nee.*le",
+    "alpha|beta",
+    "[Nn]eedle",
+    r"n\d+dle",
+    "nee+dl",
+    "a.b",
+    "^needle",
+    "e{2}",
+    "\\balpha\\b",
+]
 
 
-def write_tree(root, files):
+def write_tree(root: Path, files: dict[str, tuple[Any, str]]) -> None:
     for relative, (lines, style) in files.items():
         target = Path(root) / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -206,10 +230,11 @@ def write_tree(root, files):
 
 # --- async harness ----------------------------------------------------------
 
+
 class Harness:
     """One event loop and one production registry bridge for the whole class."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
@@ -219,13 +244,13 @@ class Harness:
         fff_test.search.worker = fff_test.search.Worker(self.rpc)
         self.files = module.Files()
 
-    def run(self, coro):
+    def run(self, coro: Any) -> module.Rows | None:
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(300)
 
-    async def stop(self):
+    async def stop(self) -> None:
         await self.rpc.close()
 
-    def shutdown(self):
+    def shutdown(self) -> None:
         try:
             self.run(self.stop())
         finally:
@@ -239,19 +264,19 @@ class PropertyTests(unittest.TestCase):
     harness = None
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.harness = Harness()
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         cls.harness.shutdown()
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="fff-property-"))
         self.addCleanup(shutil.rmtree, self.root, True)
         self.cases = 0
 
-    def case_root(self):
+    def case_root(self) -> Path:
         """A fresh root per example, so a previous example's files cannot be
         seen by either the search or the oracle."""
         self.cases += 1
@@ -259,29 +284,43 @@ class PropertyTests(unittest.TestCase):
         root.mkdir()
         return root
 
-    def find(self, *args, **kwargs):
-        async def search():
+    def find(self, *args: str | list[str], **kwargs: str | int) -> module.Rows:
+        async def search() -> module.Rows:
             return await self.harness.files.find(*args, **kwargs)
 
         return self.harness.run(search())
 
-    def paths(self, *args, **kwargs):
-        async def search():
+    def paths(self, *args: str, **kwargs: str | int) -> module.Rows:
+        async def search() -> module.Rows:
             return await self.harness.files.paths(*args, **kwargs)
 
         return self.harness.run(search())
 
-    def check_rows(self, root, rows, expected, max_results, context, pattern):
+    def check_rows(
+        self,
+        root: Path,
+        rows: module.Rows,
+        expected: list[tuple[str, int]],
+        max_results: int,
+        context: int,
+        pattern: str,
+    ) -> None:
         root = str(root)
         reported = [(row.path, row.line) for row in rows if not row.context]
-        expected_keys = [(f"{root}/{relative}", number) for relative, number in expected]
-        self.assertLessEqual(set(reported), set(expected_keys),
-                             f"false positive for {pattern!r}")
-        self.assertEqual(reported, sorted(set(reported)),
-                         f"order and duplicates for {pattern!r}")
+        expected_keys = [
+            (f"{root}/{relative}", number) for relative, number in expected
+        ]
+        self.assertLessEqual(
+            set(reported), set(expected_keys), f"false positive for {pattern!r}"
+        )
+        self.assertEqual(
+            reported, sorted(set(reported)), f"order and duplicates for {pattern!r}"
+        )
         self.assertLessEqual(len(reported), max_results, f"max_results for {pattern!r}")
         if len(expected_keys) <= max_results:
-            self.assertEqual(reported, expected_keys, f"missing matches for {pattern!r}")
+            self.assertEqual(
+                reported, expected_keys, f"missing matches for {pattern!r}"
+            )
         else:
             self.assertTrue(rows.truncated, f"truncation flag for {pattern!r}")
         if len(expected_keys) <= max_results:
@@ -290,8 +329,10 @@ class PropertyTests(unittest.TestCase):
         for row in rows:
             key = (row.path, row.line)
             self.assertIn(key, lines, f"row outside the tree for {pattern!r}: {key}")
-            self.assertTrue(lines[key].startswith(row.text),
-                            f"text mismatch for {pattern!r} at {key}")
+            self.assertTrue(
+                lines[key].startswith(row.text),
+                f"text mismatch for {pattern!r} at {key}",
+            )
         reported_set = set(reported)
         for row in rows:
             if row.context:
@@ -303,51 +344,84 @@ class PropertyTests(unittest.TestCase):
 
     # --- content oracle -----------------------------------------------------
 
-    @settings(max_examples=250, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(),
-           pattern=st.sampled_from(LITERAL_PATTERNS),
-           insensitive=st.booleans(),
-           max_results=st.integers(min_value=1, max_value=8),
-           context=st.integers(min_value=0, max_value=2))
-    def test_literal_find_matches_oracle(self, files, pattern, insensitive,
-                                         max_results, context):
+    @settings(max_examples=cases(250), suppress_health_check=SLOW)
+    @given(
+        files=trees(),
+        pattern=st.sampled_from(LITERAL_PATTERNS),
+        insensitive=st.booleans(),
+        max_results=st.integers(min_value=1, max_value=8),
+        context=st.integers(min_value=0, max_value=2),
+    )
+    def test_literal_find_matches_oracle(
+        self,
+        files: dict[str, tuple[Any, str]],
+        pattern: str,
+        insensitive: bool,
+        max_results: int,
+        context: int,
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
         # non-ASCII case folding differs between the engines; keep it sensitive
-        case_sensitive = False if insensitive and pattern.isascii() else True
-        rows = self.find(pattern, str(root), literal=True,
-                         case_sensitive=case_sensitive,
-                         max_results=max_results, context=context)
+        case_sensitive = not (insensitive and pattern.isascii())
+        rows = self.find(
+            pattern,
+            str(root),
+            literal=True,
+            case_sensitive=case_sensitive,
+            max_results=max_results,
+            context=context,
+        )
         expected = oracle_find(str(root), pattern, True, case_sensitive)
         self.check_rows(root, rows, expected, max_results, context, pattern)
 
-    @settings(max_examples=150, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(),
-           pattern=st.sampled_from(REGEXES),
-           max_results=st.integers(min_value=1, max_value=8),
-           context=st.integers(min_value=0, max_value=2))
-    def test_regex_find_matches_oracle(self, files, pattern, max_results, context):
+    @settings(max_examples=cases(150), suppress_health_check=SLOW)
+    @given(
+        files=trees(),
+        pattern=st.sampled_from(REGEXES),
+        max_results=st.integers(min_value=1, max_value=8),
+        context=st.integers(min_value=0, max_value=2),
+    )
+    def test_regex_find_matches_oracle(
+        self,
+        files: dict[str, tuple[Any, str]],
+        pattern: str,
+        max_results: int,
+        context: int,
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
         rows = self.find(pattern, str(root), max_results=max_results, context=context)
         expected = oracle_find(str(root), pattern, False, True)
         self.check_rows(root, rows, expected, max_results, context, pattern)
 
-    @settings(max_examples=100, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(),
-           glob=st.sampled_from(["*.txt", "sub/*.txt", "**/*.md", "alpha*", "*.py"]),
-           max_results=st.integers(min_value=1, max_value=6))
-    def test_find_glob_filters_the_oracle(self, files, glob, max_results):
+    @settings(max_examples=cases(100), suppress_health_check=SLOW)
+    @given(
+        files=trees(),
+        glob=st.sampled_from(["*.txt", "sub/*.txt", "**/*.md", "alpha*", "*.py"]),
+        max_results=st.integers(min_value=1, max_value=6),
+    )
+    def test_find_glob_filters_the_oracle(
+        self, files: dict[str, tuple[Any, str]], glob: str, max_results: int
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
-        rows = self.find("needle", str(root), literal=True, glob=glob,
-                         max_results=max_results)
+        rows = self.find(
+            "needle", str(root), literal=True, glob=glob, max_results=max_results
+        )
         expected = oracle_find(str(root), "needle", True, True, glob=glob)
         self.check_rows(root, rows, expected, max_results, 0, "needle")
 
-    @settings(max_examples=60, deadline=None, suppress_health_check=SLOW)
-    @given(left=trees(), right=trees(), max_results=st.integers(min_value=1, max_value=6))
-    def test_multiple_roots_report_each_match_once(self, left, right, max_results):
+    @settings(max_examples=cases(60), suppress_health_check=SLOW)
+    @given(
+        left=trees(), right=trees(), max_results=st.integers(min_value=1, max_value=6)
+    )
+    def test_multiple_roots_report_each_match_once(
+        self,
+        left: dict[str, tuple[Any, str]],
+        right: dict[str, tuple[Any, str]],
+        max_results: int,
+    ) -> None:
         root = self.case_root()
         first = root / "first"
         second = root / "second"
@@ -355,8 +429,9 @@ class PropertyTests(unittest.TestCase):
         second.mkdir()
         write_tree(first, left)
         write_tree(second, right)
-        rows = self.find("needle", [str(first), str(second)], literal=True,
-                         max_results=max_results)
+        rows = self.find(
+            "needle", [str(first), str(second)], literal=True, max_results=max_results
+        )
         expected = [
             (str(first), relative, number)
             for relative, number in oracle_find(str(first), "needle", True, True)
@@ -364,8 +439,9 @@ class PropertyTests(unittest.TestCase):
             (str(second), relative, number)
             for relative, number in oracle_find(str(second), "needle", True, True)
         ]
-        expected_keys = [(f"{base}/{relative}", number)
-                         for base, relative, number in expected]
+        expected_keys = [
+            (f"{base}/{relative}", number) for base, relative, number in expected
+        ]
         reported = [(row.path, row.line) for row in rows if not row.context]
         self.assertLessEqual(set(reported), set(expected_keys), "false positive")
         self.assertEqual(reported, sorted(set(reported)), "order and duplicates")
@@ -377,13 +453,29 @@ class PropertyTests(unittest.TestCase):
 
     # --- exact glob filtering ----------------------------------------------
 
-    @settings(max_examples=200, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(names=LOWER_NAMES, extensions=LOWER_EXTENSIONS),
-           name=st.sampled_from(["*.txt", "*.md", "alpha*", "a b*", "sub/*.txt",
-                                 "**/*.txt", "sub/**/*.md", "sub/**", "**/main*",
-                                 "deep dir/*", "*"]),
-           use_glob_parameter=st.booleans())
-    def test_paths_wildcards_are_exact_globs(self, files, name, use_glob_parameter):
+    @settings(max_examples=cases(200), suppress_health_check=SLOW)
+    @given(
+        files=trees(names=LOWER_NAMES, extensions=LOWER_EXTENSIONS),
+        name=st.sampled_from(
+            [
+                "*.txt",
+                "*.md",
+                "alpha*",
+                "a b*",
+                "sub/*.txt",
+                "**/*.txt",
+                "sub/**/*.md",
+                "sub/**",
+                "**/main*",
+                "deep dir/*",
+                "*",
+            ]
+        ),
+        use_glob_parameter=st.booleans(),
+    )
+    def test_paths_wildcards_are_exact_globs(
+        self, files: dict[str, tuple[Any, str]], name: str, use_glob_parameter: bool
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
         if use_glob_parameter:
@@ -395,15 +487,20 @@ class PropertyTests(unittest.TestCase):
             for relative in tree_files(str(root))
             if glob_match(name, relative)
         }
-        self.assertEqual(set(rows), expected,
-                         f"glob {name!r} (glob= {use_glob_parameter})")
+        self.assertEqual(
+            set(rows), expected, f"glob {name!r} (glob= {use_glob_parameter})"
+        )
         self.assertFalse(rows.truncated, f"spurious truncation for glob {name!r}")
 
-    @settings(max_examples=30, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(),
-           name=st.sampled_from(["*.MD", "*.Txt", "UPPER*", "ReadMe*"]),
-           use_glob_parameter=st.booleans())
-    def test_wildcards_do_not_ignore_case(self, files, name, use_glob_parameter):
+    @settings(max_examples=cases(30), suppress_health_check=SLOW)
+    @given(
+        files=trees(),
+        name=st.sampled_from(["*.MD", "*.Txt", "UPPER*", "ReadMe*"]),
+        use_glob_parameter=st.booleans(),
+    )
+    def test_wildcards_do_not_ignore_case(
+        self, files: dict[str, tuple[Any, str]], name: str, use_glob_parameter: bool
+    ) -> None:
         """`exact glob filtering` is case-sensitive, as `files.ls(pattern=)` and
         `glob=` already are."""
         root = self.case_root()
@@ -417,30 +514,40 @@ class PropertyTests(unittest.TestCase):
             for relative in tree_files(str(root))
             if glob_match(name, relative)
         }
-        self.assertEqual(set(rows), expected,
-                         f"glob {name!r} (glob= {use_glob_parameter})")
+        self.assertEqual(
+            set(rows), expected, f"glob {name!r} (glob= {use_glob_parameter})"
+        )
 
-    @settings(max_examples=100, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(),
-           query=st.sampled_from(["alp", "ma", "UPP", "n", "\u00e9t", "sub", "x"]))
-    def test_fuzzy_paths_only_return_existing_files(self, files, query):
+    @settings(max_examples=cases(100), suppress_health_check=SLOW)
+    @given(
+        files=trees(),
+        query=st.sampled_from(["alp", "ma", "UPP", "n", "\u00e9t", "sub", "x"]),
+    )
+    def test_fuzzy_paths_only_return_existing_files(
+        self, files: dict[str, tuple[Any, str]], query: str
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
         rows = self.paths(query, str(root), max_results=50)
         existing = {f"{root}/{relative}" for relative in tree_files(str(root))}
-        self.assertLessEqual(set(rows), existing, "ranked result is not an existing file")
+        self.assertLessEqual(
+            set(rows), existing, "ranked result is not an existing file"
+        )
         self.assertEqual(len(rows), len(set(rows)), "duplicate path rows")
 
-    @settings(max_examples=50, deadline=None, suppress_health_check=SLOW)
+    @settings(max_examples=cases(50), suppress_health_check=SLOW)
     @given(files=trees(), glob=st.sampled_from(["*.txt", "*.md", "sub/**"]))
-    def test_a_single_file_target_is_still_filtered_by_glob(self, files, glob):
+    def test_a_single_file_target_is_still_filtered_by_glob(
+        self, files: dict[str, tuple[Any, str]], glob: str
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
         for relative in tree_files(str(root)):
             target = Path(root) / relative
             body = target.read_text(encoding="utf-8")
-            rows = self.find("needle", str(target), literal=True, glob=glob,
-                             max_results=5)
+            rows = self.find(
+                "needle", str(target), literal=True, glob=glob, max_results=5
+            )
             numbers = [
                 number
                 for number, line in enumerate(body.split("\n"), 1)
@@ -460,9 +567,11 @@ class PropertyTests(unittest.TestCase):
                 [(f"{root}/{relative}", number) for relative, number in expected],
             )
 
-    @settings(max_examples=60, deadline=None, suppress_health_check=SLOW)
+    @settings(max_examples=cases(60), suppress_health_check=SLOW)
     @given(files=trees(), spelling=st.sampled_from(["plain", "trailing", "dotdot"]))
-    def test_path_spelling_does_not_change_matches(self, files, spelling):
+    def test_path_spelling_does_not_change_matches(
+        self, files: dict[str, tuple[Any, str]], spelling: str
+    ) -> None:
         """The same directory named differently is the same search."""
         root = self.case_root()
         write_tree(root, files)
@@ -478,11 +587,15 @@ class PropertyTests(unittest.TestCase):
             for relative, number in oracle_find(str(root), "needle", True, True)
         }
         self.assertEqual(
-            {(str(Path(row.path).resolve()), row.line) for row in rows if not row.context},
+            {
+                (str(Path(row.path).resolve()), row.line)
+                for row in rows
+                if not row.context
+            },
             expected,
         )
 
-    def test_find_pages_past_one_thousand_matches(self):
+    def test_find_pages_past_one_thousand_matches(self) -> None:
         """Native paging is an item offset; a page boundary must not drop rows."""
         root = self.case_root()
         for number in range(1200):
@@ -498,12 +611,13 @@ class PropertyTests(unittest.TestCase):
         self.assertTrue(limited.truncated)
         self.assertLessEqual({row.path for row in limited}, {row.path for row in rows})
 
-
     # --- documented exclusions ---------------------------------------------
 
-    @settings(max_examples=40, deadline=None, suppress_health_check=SLOW)
+    @settings(max_examples=cases(40), suppress_health_check=SLOW)
     @given(files=trees(), query=st.sampled_from(["needle", "alpha", "NEEDLE"]))
-    def test_hidden_and_ignored_files_are_never_reported(self, files, query):
+    def test_hidden_and_ignored_files_are_never_reported(
+        self, files: dict[str, tuple[Any, str]], query: str
+    ) -> None:
         """`Ignore files and hidden files are skipped always`."""
         root = self.case_root()
         write_tree(root, files)
@@ -517,22 +631,30 @@ class PropertyTests(unittest.TestCase):
         rows = self.find(query, str(root), literal=True, max_results=200)
         for row in rows:
             relative = row.path.removeprefix(str(root) + "/")
-            self.assertNotIn(relative, excluded, f"reported an excluded file: {row.path}")
+            self.assertNotIn(
+                relative, excluded, f"reported an excluded file: {row.path}"
+            )
         listed = {
             path.removeprefix(str(root) + "/")
             for path in self.paths(path=str(root), max_results=500)
         }
-        self.assertFalse(listed & excluded, f"listed an excluded file: {listed & excluded}")
+        self.assertFalse(
+            listed & excluded, f"listed an excluded file: {listed & excluded}"
+        )
         self.assertLessEqual(
             {row.path.removeprefix(str(root) + "/") for row in rows if not row.context},
             set(tree_files(str(root))) - excluded,
         )
 
-    @settings(max_examples=60, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(names=LOWER_NAMES, extensions=LOWER_EXTENSIONS),
-           max_results=st.integers(min_value=1, max_value=6),
-           glob=st.sampled_from(["*.txt", "sub/*.txt", "**/*.md"]))
-    def test_paths_respect_max_results_exactly(self, files, max_results, glob):
+    @settings(max_examples=cases(60), suppress_health_check=SLOW)
+    @given(
+        files=trees(names=LOWER_NAMES, extensions=LOWER_EXTENSIONS),
+        max_results=st.integers(min_value=1, max_value=6),
+        glob=st.sampled_from(["*.txt", "sub/*.txt", "**/*.md"]),
+    )
+    def test_paths_respect_max_results_exactly(
+        self, files: dict[str, tuple[Any, str]], max_results: int, glob: str
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
         rows = self.paths(path=str(root), glob=glob, max_results=max_results)
@@ -548,14 +670,24 @@ class PropertyTests(unittest.TestCase):
 
     # --- cache invalidation -------------------------------------------------
 
-    @settings(max_examples=40, deadline=None, suppress_health_check=SLOW)
-    @given(files=trees(),
-           operations=st.lists(
-               st.tuples(st.integers(min_value=0, max_value=3),
-                         st.sampled_from(["create", "modify", "delete", "rename"])),
-               max_size=4),
-           max_results=st.integers(min_value=1, max_value=10))
-    def test_search_reflects_current_disk(self, files, operations, max_results):
+    @settings(max_examples=cases(40), suppress_health_check=SLOW)
+    @given(
+        files=trees(),
+        operations=st.lists(
+            st.tuples(
+                st.integers(min_value=0, max_value=3),
+                st.sampled_from(["create", "modify", "delete", "rename"]),
+            ),
+            max_size=4,
+        ),
+        max_results=st.integers(min_value=1, max_value=10),
+    )
+    def test_search_reflects_current_disk(
+        self,
+        files: dict[str, tuple[Any, str]],
+        operations: list[tuple[int, str]],
+        max_results: int,
+    ) -> None:
         root = self.case_root()
         write_tree(root, files)
         self.find("needle", str(root), literal=True)  # warm the index
@@ -579,9 +711,9 @@ class PropertyTests(unittest.TestCase):
             listed = {f"{root}/{relative}" for relative in tree_files(str(root))}
             self.assertEqual(set(self.paths(path=str(root), max_results=50)), listed)
 
-    @settings(max_examples=20, deadline=None, suppress_health_check=SLOW)
+    @settings(max_examples=cases(20), suppress_health_check=SLOW)
     @given(count=st.integers(min_value=1, max_value=7))
-    def test_root_eviction_keeps_results_correct(self, count):
+    def test_root_eviction_keeps_results_correct(self, count: int) -> None:
         base = self.case_root()
         roots = []
         for number in range(count):
@@ -595,8 +727,10 @@ class PropertyTests(unittest.TestCase):
         # a revisited root is re-indexed rather than answered from a stale index
         (roots[0] / "new.txt").write_text("token0 fresh\n")
         rows = self.find("token0", str(roots[0]), literal=True)
-        self.assertEqual(sorted(row.path for row in rows),
-                         sorted([str(roots[0] / "note.txt"), str(roots[0] / "new.txt")]))
+        self.assertEqual(
+            sorted(row.path for row in rows),
+            sorted([str(roots[0] / "note.txt"), str(roots[0] / "new.txt")]),
+        )
 
 
 # --- stdio worker protocol --------------------------------------------------
@@ -621,7 +755,7 @@ exports.FileFinder = { create: () => {
 class StdioPropertyTests(unittest.TestCase):
     """Random frame sequences against the real worker and a stub engine."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.directory = Path(tempfile.mkdtemp(prefix="fff-property-stdio-"))
         self.addCleanup(shutil.rmtree, self.directory, True)
         modules = self.directory / "node_modules"
@@ -631,8 +765,8 @@ class StdioPropertyTests(unittest.TestCase):
         script = os.environ.get("ALBEDO_FFF_SCRIPT") or str(
             Path(__file__).resolve().parents[1] / "src/server/python/albedo_fff.mjs"
         )
-        self.worker = subprocess.Popen(
-            ["node", script, "--stdio"],
+        self.worker = subprocess.Popen(  # noqa: S603  # the worker under test
+            ["node", script, "--stdio"],  # noqa: S607  # node from the check's PATH
             cwd=self.directory,
             env={
                 **os.environ,
@@ -647,12 +781,12 @@ class StdioPropertyTests(unittest.TestCase):
         )
         self.addCleanup(self.stop)
 
-    def stop(self):
+    def stop(self) -> None:
         if self.worker.poll() is None:
             self.worker.kill()
         self.worker.wait(timeout=5)
 
-    def exchange(self, line):
+    def exchange(self, line: str) -> dict[str, Any]:
         assert self.worker.stdin is not None and self.worker.stdout is not None
         self.worker.stdin.write(line + "\n")
         self.worker.stdin.flush()
@@ -662,25 +796,42 @@ class StdioPropertyTests(unittest.TestCase):
         self.assertTrue(reply, "worker closed its output")
         return json.loads(reply)
 
-    def frame(self, root, limit=5):
-        return json.dumps({
-            "op": "find",
-            "protocol": 1,
-            "root": root,
-            "query": "needle",
-            "filters": [],
-            "limit": limit,
-            "context": 0,
-        })
+    def frame(self, root: str, limit: int = 5) -> str:
+        return json.dumps(
+            {
+                "op": "find",
+                "protocol": 1,
+                "root": root,
+                "query": "needle",
+                "filters": [],
+                "limit": limit,
+                "context": 0,
+            }
+        )
 
-    @settings(max_examples=8, deadline=None, suppress_health_check=SLOW)
-    @given(roots=st.lists(st.sampled_from([f"r{n}" for n in range(6)]),
-                          min_size=1, max_size=8),
-           garbage=st.lists(st.sampled_from([
-               "", "{", "null", "[]", '{"protocol": 2, "op": "find"}',
-               '{"protocol": 1, "op": "nope"}', "\u00e9" * 5,
-           ]), max_size=3))
-    def test_every_frame_gets_one_versioned_reply(self, roots, garbage):
+    @settings(max_examples=cases(8), suppress_health_check=SLOW)
+    @given(
+        roots=st.lists(
+            st.sampled_from([f"r{n}" for n in range(6)]), min_size=1, max_size=8
+        ),
+        garbage=st.lists(
+            st.sampled_from(
+                [
+                    "",
+                    "{",
+                    "null",
+                    "[]",
+                    '{"protocol": 2, "op": "find"}',
+                    '{"protocol": 1, "op": "nope"}',
+                    "\u00e9" * 5,
+                ]
+            ),
+            max_size=3,
+        ),
+    )
+    def test_every_frame_gets_one_versioned_reply(
+        self, roots: list[str], garbage: list[str]
+    ) -> None:
         for root in roots:
             reply = self.exchange(self.frame(root))
             self.assertEqual(reply["protocol"], 1)
@@ -695,9 +846,9 @@ class StdioPropertyTests(unittest.TestCase):
             reply = self.exchange(self.frame(roots[0]))
             self.assertTrue(reply["ok"], reply)
 
-    @settings(max_examples=3, deadline=None, suppress_health_check=SLOW)
+    @settings(max_examples=cases(3), suppress_health_check=SLOW)
     @given(size=st.integers(min_value=1048577, max_value=1048600))
-    def test_oversized_frame_is_rejected_and_worker_survives(self, size):
+    def test_oversized_frame_is_rejected_and_worker_survives(self, size: int) -> None:
         reply = self.exchange("x" * size)
         self.assertFalse(reply["ok"])
         self.assertIn("1 MiB", reply["error"])

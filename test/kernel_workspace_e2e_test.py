@@ -3,37 +3,40 @@
 import json
 import time
 import unittest
+from typing import Any
 
 from harness import Albedo, Provider, python, text, wait_until
 
 
 class KernelWorkspaceTests(unittest.TestCase):
-    def setUp(self):
-        def script(request):
+    def setUp(self) -> None:
+        def script(request: dict[str, Any]) -> Any:
             if request["input"][-1].get("role") == "user":
                 return python(
-                    "kept = 41; print(os.getcwd()); print(Path('project-marker').read_text())"
+                    "kept = 41; print(os.getcwd()); "
+                    "print(Path('project-marker').read_text())"
                 )
             return text("recovered")
 
         self.provider = Provider(script)
         self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.workspace = self.app.workspace / "project"
         self.workspace.mkdir()
         (self.workspace / "project-marker").write_text("original project")
         self.session = self.app.session(self.workspace)
 
-    def api(self, path, body=None, **options):
+    def api(
+        self, path: str, body: dict[str, str] | None = None, **options: str
+    ) -> dict[str, Any]:
         with self.app.api(path, body, **options) as response:
             return json.load(response)
 
-    def snapshot(self):
+    def snapshot(self) -> dict[str, Any]:
         return self.api(f"/sessions/{self.session}?tail=0")
 
-    def block(self):
+    def block(self) -> dict[str, Any]:
         with self.app.prompt(self.session, "original input") as response:
             self.input_id = json.load(response)["id"]
         wait_until(
@@ -45,7 +48,7 @@ class KernelWorkspaceTests(unittest.TestCase):
         # once the session has gone quiet, so only a later retry moves it.
         settled = [self.snapshot()]
 
-        def quiet():
+        def quiet() -> bool:
             time.sleep(0.5)
             current = self.snapshot()
             previous, settled[0] = settled[0], current
@@ -61,7 +64,7 @@ class KernelWorkspaceTests(unittest.TestCase):
         self.assertEqual(self.provider.requests, [])
         return snapshot
 
-    def assert_recovered(self, expected_users):
+    def assert_recovered(self, expected_users: list[str]) -> None:
         snapshot = self.app.idle(self.session)
         self.assertEqual(snapshot["kernel"]["state"], "attached")
         entries = self.app.history(self.session)["items"]
@@ -84,7 +87,7 @@ class KernelWorkspaceTests(unittest.TestCase):
         self.assertIn("original project", results[-1]["output"])
         self.assertIn(snapshot["workspace"], results[-1]["output"])
 
-    def test_missing_workspace_stays_paused_and_restored_input_runs_once(self):
+    def test_missing_workspace_stays_paused_and_restored_input_runs_once(self) -> None:
         saved = self.workspace.with_name("saved-project")
         self.workspace.rename(saved)
         blocked = self.block()
@@ -119,7 +122,9 @@ class KernelWorkspaceTests(unittest.TestCase):
         self.app.prompt(self.session, "retry after restoring mount").close()
         self.assert_recovered(["original input", "retry after restoring mount"])
 
-    def test_workspace_move_retries_retained_input_without_another_message(self):
+    def test_workspace_move_retries_retained_input_without_another_message(
+        self,
+    ) -> None:
         moved = self.workspace.with_name("moved-project")
         self.workspace.rename(moved)
         self.block()
@@ -134,7 +139,7 @@ class KernelWorkspaceTests(unittest.TestCase):
         self.assertEqual(moved_response["move"]["warnings"], [], moved_response["move"])
         self.assert_recovered(["original input"])
 
-    def test_workspace_replaced_by_file_reports_the_path_without_booting(self):
+    def test_workspace_replaced_by_file_reports_the_path_without_booting(self) -> None:
         self.workspace.rename(self.workspace.with_name("saved-project"))
         self.workspace.write_text("not a directory")
         self.block()

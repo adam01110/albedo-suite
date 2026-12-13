@@ -45,23 +45,26 @@ Run (needs the upstream python/ tree with src/server/python overlaid first):
 import fnmatch
 import importlib.util
 import os
-from pathlib import Path
 import re
 import sys
-import warnings
-
 import unittest
+import warnings
+from pathlib import Path
+from typing import Any
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from suite_paths import hypothesis_profiles
 
 cases = hypothesis_profiles().cases
 
-from hypothesis import HealthCheck, given, settings, strategies as st  # noqa: E402
 
 SOURCE = (
     Path(os.environ["ALBEDO_FFF_SOURCE"]) / "albedo_plugins/files.py"
     if os.environ.get("ALBEDO_FFF_SOURCE")
-    else Path(__file__).resolve().parents[1] / "src/server/python/albedo_plugins/files.py"
+    else Path(__file__).resolve().parents[1]
+    / "src/server/python/albedo_plugins/files.py"
 )
 CORE = os.environ.get("ALBEDO_PYTHON_SOURCE")
 if CORE:
@@ -89,56 +92,55 @@ class Refused(Exception):
 # --- reference matcher -----------------------------------------------------
 
 
-def tokenize(segment):
-    """Tokenize one pattern segment into ('lit', c), ('any',), ('star',), ('class', ...)."""
+def read_class(segment: str, i: int) -> tuple[tuple[Any, ...], int]:
+    """Read the class opening at segment[i]; return it and the index after it."""
+    i += 1
+    negated = False
+    if i < len(segment) and segment[i] == "!":
+        negated = True
+        i += 1
+    specs = []
+    # A ']' directly after '[' or '[!' is a literal member.
+    if i < len(segment) and segment[i] == "]":
+        specs.append(("lit", "]"))
+        i += 1
+    while i < len(segment) and segment[i] != "]":
+        char = segment[i]
+        if char in REFUSED or char == ESCAPE:
+            raise Refused(segment)
+        # POSIX: '-' between two members is a range, elsewhere literal.
+        if char == "-" and specs and segment[i + 1 : i + 2] not in ("", "]"):
+            previous = specs.pop()
+            if previous[0] == "lit":
+                specs.append(("range", previous[1], segment[i + 1]))
+                i += 2
+                continue
+            specs.append(previous)
+        specs.append(("lit", char))
+        i += 1
+    if i >= len(segment):
+        raise Refused(segment)
+    return ("class", negated, tuple(specs)), i + 1
+
+
+def tokenize(segment: str) -> list[tuple[Any, ...]]:
+    """Tokenize a segment into ('lit', c), ('any',), ('star',), ('class', ...)."""
     tokens = []
     i = 0
     while i < len(segment):
         char = segment[i]
         if char in REFUSED or char == ESCAPE:
             raise Refused(segment)
-        if char == "*":
-            tokens.append(("star",))
-            i += 1
-        elif char == "?":
-            tokens.append(("any",))
-            i += 1
-        elif char == "[":
-            i += 1
-            negated = False
-            if i < len(segment) and segment[i] == "!":
-                negated = True
-                i += 1
-            specs = []
-            # A ']' directly after '[' or '[!' is a literal member.
-            if i < len(segment) and segment[i] == "]":
-                specs.append(("lit", "]"))
-                i += 1
-            while i < len(segment) and segment[i] != "]":
-                char = segment[i]
-                if char in REFUSED or char == ESCAPE:
-                    raise Refused(segment)
-                # POSIX: '-' between two members is a range, elsewhere literal.
-                if char == "-" and specs and segment[i + 1 : i + 2] not in ("", "]"):
-                    previous = specs.pop()
-                    if previous[0] == "lit":
-                        specs.append(("range", previous[1], segment[i + 1]))
-                        i += 2
-                        continue
-                    specs.append(previous)
-                specs.append(("lit", char))
-                i += 1
-            if i >= len(segment):
-                raise Refused(segment)
-            i += 1
-            tokens.append(("class", negated, tuple(specs)))
-        else:
-            tokens.append(("lit", char))
-            i += 1
+        if char == "[":
+            token, i = read_class(segment, i)
+            tokens.append(token)
+            continue
+        tokens.append({"*": ("star",), "?": ("any",)}.get(char, ("lit", char)))
+        i += 1
     return tokens
 
 
-def class_matches(token, char):
+def class_matches(token: tuple[str, bool, tuple[Any, ...]], char: str) -> bool:
     _, negated, specs = token
     inside = any(
         char == spec[1] if spec[0] == "lit" else spec[1] <= char <= spec[2]
@@ -147,7 +149,18 @@ def class_matches(token, char):
     return inside != negated
 
 
-def segment_matches(name, tokens):
+def consumes(token: tuple[Any, ...], name: str, position: int) -> bool:
+    """Whether a one-character token matches name[position]."""
+    if position >= len(name):
+        return False
+    if token[0] == "any":
+        return True
+    if token[0] == "lit":
+        return name[position] == token[1]
+    return token[0] == "class" and class_matches(token, name[position])
+
+
+def segment_matches(name: str, tokens: list[tuple[Any, ...]]) -> bool:
     """True when `name` matches the token sequence, without crossing '/'."""
     width = len(name)
     reachable = [set() for _ in range(len(tokens) + 1)]
@@ -157,24 +170,18 @@ def segment_matches(name, tokens):
             if token[0] == "star":
                 # Match zero to all remaining characters of the name.
                 reachable[index + 1].update(range(position, width + 1))
-            elif token[0] == "any" and position < width:
-                reachable[index + 1].add(position + 1)
-            elif token[0] == "lit" and position < width and name[position] == token[1]:
-                reachable[index + 1].add(position + 1)
-            elif token[0] == "class" and position < width and class_matches(token, name[position]):
+            elif consumes(token, name, position):
                 reachable[index + 1].add(position + 1)
     return width in reachable[len(tokens)]
 
 
-def ref_match(path, pattern):
+def ref_match(path: str, pattern: str) -> bool:
     """Root-relative, segment-aware glob match, per the documented rule."""
     rooted = "/" in pattern
     body = pattern.removeprefix("./")
-    if body.startswith("/"):
-        body = body[1:]
+    body = body.removeprefix("/")
     pattern_segments = [
-        [("globstar",)] if part == "**" else tokenize(part)
-        for part in body.split("/")
+        [("globstar",)] if part == "**" else tokenize(part) for part in body.split("/")
     ]
     if not rooted:
         pattern_segments = [[("globstar",)], *pattern_segments]
@@ -196,7 +203,7 @@ def ref_match(path, pattern):
     return len(names) in states
 
 
-def ref_accepts(pattern):
+def ref_accepts(pattern: str) -> bool:
     try:
         ref_match("x", pattern)
     except Refused:
@@ -218,7 +225,11 @@ SEGMENT_PART = st.one_of(
     st.just("*"),
     st.just("?"),
     st.builds(lambda body: "[" + body + "]", CLASS_BODY),
-    st.builds(lambda negate, body: "[" + negate + body + "]", st.sampled_from(["!", "^"]), CLASS_BODY),
+    st.builds(
+        lambda negate, body: "[" + negate + body + "]",
+        st.sampled_from(["!", "^"]),
+        CLASS_BODY,
+    ),
 )
 SEGMENT = st.lists(SEGMENT_PART, min_size=0, max_size=3).map("".join)
 PATTERNS = st.lists(st.one_of(SEGMENT, st.just("**")), min_size=1, max_size=4).map(
@@ -240,14 +251,14 @@ ESCAPING_PATTERNS = st.builds(
 SEEN = {}
 
 
-def counted(name):
+def counted(name: str) -> None:
     SEEN[name] = SEEN.get(name, 0) + 1
 
 
-SETTINGS = dict(
-    max_examples=cases(800),
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much],
-)
+SETTINGS = {
+    "max_examples": cases(800),
+    "suppress_health_check": [HealthCheck.too_slow, HealthCheck.filter_too_much],
+}
 
 
 # --- properties ------------------------------------------------------------
@@ -255,7 +266,7 @@ SETTINGS = dict(
 
 @given(st.one_of(PATTERNS, ALL_PATTERNS, ESCAPING_PATTERNS))
 @settings(**SETTINGS)
-def prop_accepted_patterns_compile(pattern):
+def prop_accepted_patterns_compile(pattern: str) -> None:
     """Every accepted pattern yields a regex that compiles."""
     counted("compile")
     try:
@@ -267,7 +278,7 @@ def prop_accepted_patterns_compile(pattern):
 
 @given(st.one_of(PATTERNS, ALL_PATTERNS, ESCAPING_PATTERNS))
 @settings(**SETTINGS)
-def prop_escapes_and_braces_are_refused(pattern):
+def prop_escapes_and_braces_are_refused(pattern: str) -> None:
     """Braces and backslashes are refused wherever they appear, classes too."""
     if not any(char in pattern for char in "{}" + ESCAPE):
         return
@@ -284,7 +295,7 @@ def prop_escapes_and_braces_are_refused(pattern):
 
 @given(PATHS, st.one_of(PATTERNS, ALL_PATTERNS, ESCAPING_PATTERNS))
 @settings(**SETTINGS)
-def prop_matches_reference(path, pattern):
+def prop_matches_reference(path: str, pattern: str) -> None:
     """Accepted patterns match exactly what the reference matcher matches."""
     if not ref_accepts(pattern):
         return
@@ -311,7 +322,7 @@ def prop_matches_reference(path, pattern):
 
 @given(PATHS, PATTERNS)
 @settings(**SETTINGS)
-def prop_translation_is_deterministic(path, pattern):
+def prop_translation_is_deterministic(path: str, pattern: str) -> None:
     """Translating the same pattern twice gives the same regex."""
     try:
         first = search.path_regex(pattern)
@@ -320,9 +331,11 @@ def prop_translation_is_deterministic(path, pattern):
     assert first == search.path_regex(pattern)
 
 
-@given(st.text(alphabet="ab09", min_size=0, max_size=2), st.sampled_from(["]", "a", "0"]))
+@given(
+    st.text(alphabet="ab09", min_size=0, max_size=2), st.sampled_from(["]", "a", "0"])
+)
 @settings(**SETTINGS)
-def prop_leading_bracket_is_a_member(body, char):
+def prop_leading_bracket_is_a_member(body: str, char: str) -> None:
     """A ']' directly after '[' is a literal member, so '[]]' matches ']'."""
     counted("leading-bracket")
     pattern = "[]" + body + "]"
@@ -339,7 +352,9 @@ def prop_leading_bracket_is_a_member(body, char):
     st.text(alphabet="abxy09.", min_size=1, max_size=1),
 )
 @settings(**SETTINGS)
-def prop_negated_classes_stay_inside_one_segment(left, body, right):
+def prop_negated_classes_stay_inside_one_segment(
+    left: str, body: str, right: str
+) -> None:
     """A negated class must not consume the '/' that ends a segment."""
     counted("negated-class")
     pattern = left + "[!" + body + "]" + right
@@ -353,7 +368,7 @@ def prop_negated_classes_stay_inside_one_segment(left, body, right):
 
 @given(st.sampled_from("abxyz"), st.sampled_from("abxyz"))
 @settings(**SETTINGS)
-def prop_ranges_match_their_bounds(low, high):
+def prop_ranges_match_their_bounds(low: str, high: str) -> None:
     """A '-' between two members is an inclusive range, both bounds included."""
     counted("range")
     if low > high:
@@ -371,10 +386,14 @@ def prop_ranges_match_their_bounds(low, high):
 PATHLIB_PARTS = st.one_of(
     st.text(alphabet="ab09._-", min_size=0, max_size=3), st.just("*"), st.just("?")
 )
-PATHLIB_PATTERN = st.lists(
-    st.one_of(PATHLIB_PARTS, st.just("**")), min_size=1, max_size=4
-).map("/".join).filter(
-    lambda pattern: all(part and part not in (".", "..") for part in pattern.split("/"))
+PATHLIB_PATTERN = (
+    st.lists(st.one_of(PATHLIB_PARTS, st.just("**")), min_size=1, max_size=4)
+    .map("/".join)
+    .filter(
+        lambda pattern: all(
+            part and part not in (".", "..") for part in pattern.split("/")
+        )
+    )
 )
 PATHLIB_PATHS = st.lists(
     st.text(alphabet="ab09_-", min_size=1, max_size=3), min_size=1, max_size=4
@@ -383,7 +402,7 @@ PATHLIB_PATHS = st.lists(
 
 @given(PATHLIB_PATHS, PATHLIB_PATTERN)
 @settings(**SETTINGS)
-def check_reference_against_pathlib(path, pattern):
+def check_reference_against_pathlib(path: str, pattern: str) -> None:
     """The reference matcher agrees with pathlib on *, ? and whole-segment **."""
     import pathlib
 
@@ -397,34 +416,34 @@ def check_reference_against_pathlib(path, pattern):
 
 class GlobTranslationTests(unittest.TestCase):
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         print(f"\nexamples: {SEEN}")
 
-    def test_accepted_patterns_compile(self):
+    def test_accepted_patterns_compile(self) -> None:
         prop_accepted_patterns_compile()
 
-    def test_escapes_and_braces_are_refused(self):
+    def test_escapes_and_braces_are_refused(self) -> None:
         prop_escapes_and_braces_are_refused()
 
-    def test_matches_reference(self):
+    def test_matches_reference(self) -> None:
         prop_matches_reference()
 
-    def test_leading_bracket_is_a_member(self):
+    def test_leading_bracket_is_a_member(self) -> None:
         prop_leading_bracket_is_a_member()
 
-    def test_negated_classes_stay_inside_one_segment(self):
+    def test_negated_classes_stay_inside_one_segment(self) -> None:
         prop_negated_classes_stay_inside_one_segment()
 
-    def test_ranges_match_their_bounds(self):
+    def test_ranges_match_their_bounds(self) -> None:
         prop_ranges_match_their_bounds()
 
-    def test_translation_is_deterministic(self):
+    def test_translation_is_deterministic(self) -> None:
         prop_translation_is_deterministic()
 
-    def test_reference_agrees_with_pathlib(self):
+    def test_reference_agrees_with_pathlib(self) -> None:
         check_reference_against_pathlib()
 
-    def test_leading_caret_negates(self):
+    def test_leading_caret_negates(self) -> None:
         """A leading '^' in a class negates it, as shells do, unlike fnmatch."""
         translated = search.path_regex("[^a]")
         self.assertIsNone(re.fullmatch(translated, "a"))

@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import json
 import os
@@ -9,6 +10,7 @@ import unittest
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 SOURCE = os.environ.get(
@@ -21,7 +23,7 @@ spec.loader.exec_module(monitor)
 
 
 class MonitorTest(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
@@ -40,7 +42,7 @@ class MonitorTest(unittest.TestCase):
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
+            def do_GET(self) -> None:
                 owner.requests.append(
                     (self.command, self.path, self.headers.get("Authorization"))
                 )
@@ -61,12 +63,10 @@ class MonitorTest(unittest.TestCase):
                 self.send_response(owner.status)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                try:
+                with contextlib.suppress(BrokenPipeError):
                     self.wfile.write(data)
-                except BrokenPipeError:
-                    pass
 
-            def log_message(self, *args):
+            def log_message(self, *args: str) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -88,13 +88,13 @@ class MonitorTest(unittest.TestCase):
         self.write("daemon.json", self.discovery)
         self.write("creds.json", {"accounts": {}})
 
-    def write(self, name, value):
+    def write(self, name: str, value: dict[str, Any]) -> None:
         (self.home / name).write_text(json.dumps(value))
 
-    def snapshot(self, **kwargs):
+    def snapshot(self, **kwargs: float) -> dict[str, Any]:
         return monitor.snapshot(self.home, **kwargs)
 
-    def test_start_only_when_discovery_missing_or_pid_dead(self):
+    def test_start_only_when_discovery_missing_or_pid_dead(self) -> None:
         with patch.object(monitor.subprocess, "run") as launch:
             self.assertTrue(self.snapshot(start=True)["online"])
             launch.assert_not_called()
@@ -116,10 +116,10 @@ class MonitorTest(unittest.TestCase):
             self.assertTrue(self.snapshot(start=True)["online"])
             launch.assert_called_once()
 
-    def test_native_start_argv_home_and_budget(self):
+    def test_native_start_argv_home_and_budget(self) -> None:
         (self.home / "daemon.json").unlink()
 
-        def started(*args, **kwargs):
+        def started(*args: list[str], **kwargs: float | dict[str, str]) -> None:
             self.write("daemon.json", self.discovery)
 
         with patch.object(monitor.subprocess, "run", side_effect=started) as launch:
@@ -135,7 +135,7 @@ class MonitorTest(unittest.TestCase):
         )
         self.assertTrue(kwargs["check"])
 
-    def test_failed_native_start_is_redacted(self):
+    def test_failed_native_start_is_redacted(self) -> None:
         (self.home / "daemon.json").unlink()
         for error in (
             FileNotFoundError("credential-canary"),
@@ -152,7 +152,7 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(result["error"], "daemon_start_failed")
                 self.assertNotIn("credential-canary", json.dumps(result))
 
-    def test_start_serialized_and_rechecks_discovery(self):
+    def test_start_serialized_and_rechecks_discovery(self) -> None:
         (self.home / "daemon.json").unlink()
         with (
             (self.home / "monitor-start.lock").open("a") as lock,
@@ -170,14 +170,14 @@ class MonitorTest(unittest.TestCase):
             monitor.start_daemon(self.home, time.monotonic() + 1)
             launch.assert_not_called()
 
-    def test_start_deadline_is_shared_with_requests(self):
+    def test_start_deadline_is_shared_with_requests(self) -> None:
         (self.home / "daemon.json").unlink()
         with patch.object(monitor.subprocess, "run") as launch:
             with self.assertRaisesRegex(monitor.MonitorError, "daemon_start_failed"):
                 monitor.start_daemon(self.home, time.monotonic() - 1)
             launch.assert_not_called()
 
-    def test_reset_epoch_utc_offsets_and_malformed(self):
+    def test_reset_epoch_utc_offsets_and_malformed(self) -> None:
         for value in (
             "2026-05-02T14:00:00Z",
             "2026-05-02T16:00:00+02:00",
@@ -203,7 +203,7 @@ class MonitorTest(unittest.TestCase):
             self.assertIsNone(row["windows"][0]["resets_at_epoch"])
             json.dumps(row, allow_nan=False)
 
-    def test_unparseable_quota_timestamps_are_null(self):
+    def test_unparseable_quota_timestamps_are_null(self) -> None:
         for value in ("yesterday", "2026-05-02", "", 42, "x" * 5000):
             with self.subTest(value=str(value)[:12]):
                 window = monitor.account_rows(
@@ -237,7 +237,7 @@ class MonitorTest(unittest.TestCase):
             (window["observed_at"], window["resets_at"]), (observed, observed)
         )
 
-    def test_discovery_absent_and_invalid(self):
+    def test_discovery_absent_and_invalid(self) -> None:
         (self.home / "daemon.json").unlink()
         self.assertEqual(self.snapshot()["error"], "daemon_not_running")
         for value in (
@@ -252,7 +252,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.snapshot()["error"], "invalid_discovery")
         self.assertEqual(self.requests, [])
 
-    def test_discovery_fifo_and_oversize(self):
+    def test_discovery_fifo_and_oversize(self) -> None:
         (self.home / "daemon.json").unlink()
         os.mkfifo(self.home / "daemon.json")
         self.assertEqual(self.snapshot()["error"], "invalid_discovery")
@@ -260,7 +260,7 @@ class MonitorTest(unittest.TestCase):
         (self.home / "daemon.json").write_bytes(b"x" * 65537)
         self.assertEqual(self.snapshot()["error"], "invalid_discovery")
 
-    def test_authentication_and_body_redaction(self):
+    def test_authentication_and_body_redaction(self) -> None:
         for status in (401, 403, 500, 302):
             self.status = status
             self.raw = b"credential-canary prompt transcript"
@@ -277,16 +277,16 @@ class MonitorTest(unittest.TestCase):
             all(row[2] == "Bearer credential-canary" for row in self.requests)
         )
 
-    def test_identity_mismatch(self):
+    def test_identity_mismatch(self) -> None:
         self.server_value["instance_id"] = "other"
         self.assertEqual(self.snapshot()["error"], "daemon_identity_changed")
         self.assertEqual(len(self.requests), 1)
 
-    def test_invalid_json(self):
+    def test_invalid_json(self) -> None:
         self.raw = b"credential-canary"
         self.assertEqual(self.snapshot()["error"], "invalid_response")
 
-    def test_sessions_subagents_and_privacy(self):
+    def test_sessions_subagents_and_privacy(self) -> None:
         self.sessions["items"] = [
             {
                 "id": str(i),
@@ -326,7 +326,7 @@ class MonitorTest(unittest.TestCase):
             ["/server", "/auth", "/usage/quota", "/sessions"],
         )
 
-    def test_multiaccount_exact_join(self):
+    def test_multiaccount_exact_join(self) -> None:
         self.auth_value["accounts"] = [
             {"id": "one", "provider": "claude", "label": "Claude Pro/Max"},
             {"id": "two", "provider": "claude", "label": "Claude Pro/Max"},
@@ -375,7 +375,7 @@ class MonitorTest(unittest.TestCase):
         self.assertNotIn("disconnected", json.dumps(result))
         self.assertEqual(result["accounts_error"], "")
 
-    def test_ambiguous_and_missing_identity(self):
+    def test_ambiguous_and_missing_identity(self) -> None:
         auth = {
             "accounts": [
                 {"id": "one", "provider": "claude", "label": "same"},
@@ -396,7 +396,7 @@ class MonitorTest(unittest.TestCase):
             monitor.identity_index(self.home), ({}, "account_identity_unavailable")
         )
 
-    def test_remaining_unknown_errors_and_staleness(self):
+    def test_remaining_unknown_errors_and_staleness(self) -> None:
         for used in (None, "50", -1, 101, float("nan"), True):
             row = monitor.account_rows(
                 [{"provider": "p", "account_id": "a", "used_percent": used}]
@@ -434,9 +434,12 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(row["windows"][0]["status"], status)
                 self.assertFalse(row["windows"][0]["stale"])
 
-    def test_only_newest_account_report_is_current(self):
+    def test_only_newest_account_report_is_current(self) -> None:
         now = time.time()
-        stamp = lambda n: datetime.fromtimestamp(n, UTC).isoformat()
+
+        def stamp(n: float) -> str:
+            return datetime.fromtimestamp(n, UTC).isoformat()
+
         base = {"provider": "openai-codex", "account_id": "a", "status": "ok"}
         old = dict(
             base, limit_id="primary", used_percent=100, observed_at=stamp(now - 60)
@@ -472,9 +475,12 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(result["error"], "")
         self.assertEqual(result["windows"][0]["remaining_percent"], 100)
 
-    def test_stale_reason_distinguishes_expired_and_missing_observations(self):
+    def test_stale_reason_distinguishes_expired_and_missing_observations(self) -> None:
         now = time.time()
-        stamp = lambda n: datetime.fromtimestamp(n, UTC).isoformat()
+
+        def stamp(n: float) -> str:
+            return datetime.fromtimestamp(n, UTC).isoformat()
+
         for observed, resets, reason in (
             (None, None, "observation_missing"),
             (now - 1801, None, "observation_old"),
@@ -501,7 +507,7 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(row["stale_reason"], reason)
                 self.assertEqual(row["stale"], bool(reason))
 
-    def test_timeout_and_unreachable(self):
+    def test_timeout_and_unreachable(self) -> None:
         self.delay = 0.2
         started = time.monotonic()
         self.assertEqual(self.snapshot(timeout=0.03)["error"], "timeout")
@@ -509,13 +515,13 @@ class MonitorTest(unittest.TestCase):
         self.write("daemon.json", {**self.discovery, "port": 1})
         self.assertEqual(self.snapshot()["error"], "daemon_unreachable")
 
-    def test_pagination_cycle_and_partial(self):
+    def test_pagination_cycle_and_partial(self) -> None:
         self.sessions["next"] = "again"
         result = self.snapshot()
         self.assertTrue(result["online"])
         self.assertEqual(result["error"], "invalid_pagination")
 
-    def test_deep_json_and_large_numbers(self):
+    def test_deep_json_and_large_numbers(self) -> None:
         self.raw = b"[" * 2000 + b"0" + b"]" * 2000
         self.assertEqual(self.snapshot()["error"], "invalid_response")
         (self.home / "creds.json").write_bytes(self.raw)
@@ -528,7 +534,7 @@ class MonitorTest(unittest.TestCase):
         self.assertIsNone(row["windows"][0]["remaining_percent"])
         self.assertTrue(monitor.stale_window("9999-99-99", None, time.time()))
 
-    def test_provider_identity_formats(self):
+    def test_provider_identity_formats(self) -> None:
         self.write(
             "creds.json",
             {
@@ -560,7 +566,7 @@ class MonitorTest(unittest.TestCase):
             },
         )
 
-    def test_codex_mixed_case_email_matches_daemon_label(self):
+    def test_codex_mixed_case_email_matches_daemon_label(self) -> None:
         self.auth_value["accounts"] = [
             {"id": "pub1", "provider": "codex", "label": "ChatGPT"}
         ]
@@ -593,7 +599,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(account["windows"][0]["remaining_percent"], 60)
         self.assertEqual(result["accounts_error"], "")
 
-    def test_key_accounts_match_quota_by_profile_name(self):
+    def test_key_accounts_match_quota_by_profile_name(self) -> None:
         self.auth_value["accounts"] = [
             {
                 "id": "go",
@@ -643,7 +649,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(router["error"], "quota_unavailable")
         self.assertNotIn("credential-canary", json.dumps(result))
 
-    def test_key_accounts_sharing_a_profile_are_ambiguous(self):
+    def test_key_accounts_sharing_a_profile_are_ambiguous(self) -> None:
         auth = {
             "accounts": [
                 {
@@ -662,7 +668,7 @@ class MonitorTest(unittest.TestCase):
         rows = monitor.connected_accounts(auth, reading, {})
         self.assertTrue(all(row["error"] == "quota_identity_ambiguous" for row in rows))
 
-    def test_identity_error_survives_quota_truncation_warning(self):
+    def test_identity_error_survives_quota_truncation_warning(self) -> None:
         self.auth_value["accounts"] = [
             {"id": "pub1", "provider": "codex", "label": "ChatGPT"}
         ]
@@ -690,7 +696,7 @@ class MonitorTest(unittest.TestCase):
         self.write("creds.json", {"accounts": {}})
         self.assertEqual(self.snapshot()["accounts_error"], "quota_may_be_truncated")
 
-    def test_auth_failure_preserves_sessions(self):
+    def test_auth_failure_preserves_sessions(self) -> None:
         with patch.object(
             monitor.Client,
             "get",
@@ -706,7 +712,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(result["accounts_error"], "authentication_failed")
         self.assertEqual(result["accounts"], [])
 
-    def test_local_files_unchanged(self):
+    def test_local_files_unchanged(self) -> None:
         before = {path.name: path.read_bytes() for path in self.home.iterdir()}
         self.snapshot()
         self.assertEqual(

@@ -4,9 +4,9 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 RUNNER = Path(
@@ -22,8 +22,10 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class RunnerTests(unittest.TestCase):
-    def test_typed_response_adapters_preserve_assertions_and_reject_drift(self):
-        specifications = json.loads((FIXTURES / "typed-response-fixtures.json").read_text())
+    def test_typed_response_adapters_preserve_assertions_and_reject_drift(self) -> None:
+        specifications = json.loads(
+            (FIXTURES / "typed-response-fixtures.json").read_text()
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name, spec in specifications.items():
@@ -33,52 +35,92 @@ class RunnerTests(unittest.TestCase):
                 spec["sha256"] = hashlib.sha256(source.encode()).hexdigest()
             runner.synchronize_typed_response_fixtures(root, specifications)
             snapshots = {name: (root / name).read_text() for name in specifications}
-            self.assertTrue(all("assert original_checks" in text for text in snapshots.values()))
-            self.assertIn("harness.message_text(item)", snapshots["kernel_detach_test.py"])
+            self.assertTrue(
+                all("assert original_checks" in text for text in snapshots.values())
+            )
+            self.assertIn(
+                "harness.message_text(item)", snapshots["kernel_detach_test.py"]
+            )
             with self.assertRaisesRegex(RuntimeError, "fixture changed"):
                 runner.synchronize_typed_response_fixtures(root, specifications)
-            self.assertEqual(snapshots, {name: (root / name).read_text() for name in specifications})
+            self.assertEqual(
+                snapshots, {name: (root / name).read_text() for name in specifications}
+            )
 
-    def test_typed_response_text_helper_preserves_string_and_content_part_text(self):
-        specifications = json.loads((FIXTURES / "typed-response-fixtures.json").read_text())
+    def test_typed_response_text_helper_preserves_string_and_content_part_text(
+        self,
+    ) -> None:
+        specifications = json.loads(
+            (FIXTURES / "typed-response-fixtures.json").read_text()
+        )
         old, source = specifications["harness.py"]["replacements"][0]
         namespace = {}
-        exec(source.removesuffix(old), namespace)
+        exec(source.removesuffix(old), namespace)  # noqa: S102  # loads the runner's own source under test
         message_text = namespace["message_text"]
         self.assertEqual(message_text({"content": "plain"}), "plain")
-        self.assertEqual(message_text({"content": [
-            {"type": "input_text", "text": "first"},
-            {"type": "input_image", "image_url": "fixture"},
-            {"type": "input_text", "text": "second"},
-        ]}), "firstsecond")
+        self.assertEqual(
+            message_text(
+                {
+                    "content": [
+                        {"type": "input_text", "text": "first"},
+                        {"type": "input_image", "image_url": "fixture"},
+                        {"type": "input_text", "text": "second"},
+                    ]
+                }
+            ),
+            "firstsecond",
+        )
 
-    def test_scenarios_name_core_extension_and_suite_files_by_basename(self):
+    def test_scenarios_name_core_extension_and_suite_files_by_basename(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ["e2e/a_test.py", "e2e/harness.py", "extensions/mcp/e2e/b_test.py"]:
+            for name in [
+                "e2e/a_test.py",
+                "e2e/harness.py",
+                "extensions/mcp/e2e/b_test.py",
+            ]:
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text("")
             self.assertEqual(
                 runner.scenarios(root),
-                {"a_test.py": "e2e/a_test.py", "b_test.py": "extensions/mcp/e2e/b_test.py"},
+                {
+                    "a_test.py": "e2e/a_test.py",
+                    "b_test.py": "extensions/mcp/e2e/b_test.py",
+                },
             )
 
-    def test_unsupported_scenarios_name_upstream_files(self):
+    def test_unsupported_scenarios_name_upstream_files(self) -> None:
         source = os.environ.get("ALBEDO_UPSTREAM_SOURCE")
         if source is None:
             self.skipTest("ALBEDO_UPSTREAM_SOURCE names no upstream tree")
-        self.assertLessEqual(runner.UNSUPPORTED.keys(), runner.scenarios(Path(source)).keys())
+        self.assertLessEqual(
+            runner.UNSUPPORTED.keys(), runner.scenarios(Path(source)).keys()
+        )
 
-    def test_run_cases_spreads_the_first_run_and_retries_failures_serially(self):
+    def test_run_cases_spreads_the_first_run_and_retries_failures_serially(
+        self,
+    ) -> None:
         with mock.patch.object(runner.subprocess, "run") as run:
             run.return_value.returncode = 1
             self.assertEqual(runner.run_cases("src", {}, ["e2e/a_test.py"], 3), 1)
-            self.assertEqual(runner.run_cases("src", {}, ["e2e/a_test.py"], 1, retry=True), 1)
+            self.assertEqual(
+                runner.run_cases("src", {}, ["e2e/a_test.py"], 1, retry=True), 1
+            )
         first, retry = (call.args[0][3:] for call in run.call_args_list)
-        self.assertEqual(first, ["pytest", "-n", "3", "--dist", "worksteal", "e2e/a_test.py"])
+        self.assertEqual(
+            first, ["pytest", "-n", "3", "--dist", "worksteal", "e2e/a_test.py"]
+        )
         self.assertEqual(
             retry,
-            ["pytest", "-n", "1", "--lf", "--last-failed-no-failures", "none", "e2e/a_test.py"],
+            [
+                "pytest",
+                "-n",
+                "1",
+                "--lf",
+                "--last-failed-no-failures",
+                "none",
+                "e2e/a_test.py",
+            ],
         )
 
 

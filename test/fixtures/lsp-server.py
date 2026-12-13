@@ -3,7 +3,9 @@
 import argparse
 import json
 import os
+import pathlib
 import sys
+from typing import Any
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--mode", default="normal")
@@ -11,19 +13,19 @@ parser.add_argument("--log")
 args = parser.parse_args()
 
 
-def log(event, **values):
+def log(event: str, **values: dict[str, Any] | int | str) -> None:
     if args.log:
-        with open(args.log, "a") as handle:
+        with pathlib.Path(args.log).open("a") as handle:
             handle.write(json.dumps({"event": event, **values}) + "\n")
 
 
-def send(value):
+def send(value: dict[str, Any]) -> None:
     data = json.dumps({"jsonrpc": "2.0", **value}).encode()
     sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
     sys.stdout.buffer.flush()
 
 
-log("START", pid=os.getpid(), cwd=os.getcwd())
+log("START", pid=os.getpid(), cwd=str(pathlib.Path.cwd()))
 while True:
     length = None
     while True:

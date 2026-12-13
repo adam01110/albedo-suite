@@ -1,4 +1,3 @@
-
 //// The Responses request encoder: every generated input item and content part
 //// must carry a JSON `type` discriminator that a strict endpoint accepts, and
 //// Chat Completions tool-result images must follow their results in call and
@@ -37,17 +36,21 @@ fn words() -> qcheck.Generator(String) {
 const payloads = ["aGVsbG8=", "d29ybGQ=", "eHl6enk="]
 
 fn image_data() -> qcheck.Generator(#(String, String, String)) {
-  qcheck.map2(pick(payloads), pick([
-    "image/png", "image/jpeg", "image/webp",
-  ]), fn(data, mime) { #(mime, data, "data:" <> mime <> ";base64," <> data) })
+  qcheck.map2(
+    pick(payloads),
+    pick(["image/png", "image/jpeg", "image/webp"]),
+    fn(data, mime) { #(mime, data, "data:" <> mime <> ";base64," <> data) },
+  )
 }
 
 fn images() -> qcheck.Generator(List(#(types.Image, String))) {
   qcheck.generic_list(image_data(), qcheck.bounded_int(0, 2))
-  |> qcheck.map(list.map(_, fn(entry) {
-    let assert Ok(image) = types.image(entry.0, entry.1, 2, 3, 5)
-    #(image, entry.2)
-  }))
+  |> qcheck.map(
+    list.map(_, fn(entry) {
+      let assert Ok(image) = types.image(entry.0, entry.1, 2, 3, 5)
+      #(image, entry.2)
+    }),
+  )
 }
 
 // ---------- independent JSON walk ----------
@@ -98,16 +101,16 @@ type Item {
 }
 
 fn item() -> qcheck.Generator(Item) {
-  qcheck.from_weighted_generators(
-    #(4, words() |> qcheck.map(Iuser)),
-    [
-      #(2, words() |> qcheck.map(Iassistant)),
-      #(2, qcheck.map2(words(), images(), Iimage)),
-      #(2, qcheck.map3(words(), words(), images(), fn(id, text, images) {
+  qcheck.from_weighted_generators(#(4, words() |> qcheck.map(Iuser)), [
+    #(2, words() |> qcheck.map(Iassistant)),
+    #(2, qcheck.map2(words(), images(), Iimage)),
+    #(
+      2,
+      qcheck.map3(words(), words(), images(), fn(id, text, images) {
         Itool("call-" <> id, text, images)
-      })),
-    ],
-  )
+      }),
+    ),
+  ])
 }
 
 fn assign_items(items: List(Item)) -> List(Item) {
@@ -115,7 +118,10 @@ fn assign_items(items: List(Item)) -> List(Item) {
     list.fold(items, #(0, []), fn(acc, item) {
       let #(n, kept) = acc
       case item {
-        Itool(_, text, images) -> #(n + 1, [Itool("call-" <> int.to_string(n), text, images), ..kept])
+        Itool(_, text, images) -> #(n + 1, [
+          Itool("call-" <> int.to_string(n), text, images),
+          ..kept
+        ])
         _ -> #(n, [item, ..kept])
       }
     })
@@ -126,13 +132,19 @@ fn to_input(item: Item) -> types.Input {
   case item {
     Iuser(text) -> types.User(text)
     Iassistant(text) -> types.Assistant(text)
-    Iimage(text, images) -> types.UserImage(text, list.map(images, fn(entry) { entry.0 }))
+    Iimage(text, images) ->
+      types.UserImage(text, list.map(images, fn(entry) { entry.0 }))
     Itool(id, text, images) ->
       types.ToolOutput(id, text, list.map(images, fn(entry) { entry.0 }))
   }
 }
 
-const item_types = ["message", "function_call", "function_call_output", "reasoning"]
+const item_types = [
+  "message",
+  "function_call",
+  "function_call_output",
+  "reasoning",
+]
 
 const part_types = ["input_text", "output_text", "input_image"]
 
@@ -239,28 +251,20 @@ fn tool_run_property(run: List(Item)) -> Nil {
     |> list.filter_map(fn(item) {
       case item {
         Itool(id, _, images) if images != [] ->
-          Ok(
-            list.append(
-              [
-                json.object([
-                  #("type", json.string("text")),
-                  #(
-                    "text",
-                    json.string("Images from tool call " <> id <> ":"),
-                  ),
-                ]),
-              ],
-              list.map(images, fn(entry) {
-                json.object([
-                  #("type", json.string("image_url")),
-                  #(
-                    "image_url",
-                    json.object([#("url", json.string(entry.1))]),
-                  ),
-                ])
-              }),
-            ),
-          )
+          Ok(list.append(
+            [
+              json.object([
+                #("type", json.string("text")),
+                #("text", json.string("Images from tool call " <> id <> ":")),
+              ]),
+            ],
+            list.map(images, fn(entry) {
+              json.object([
+                #("type", json.string("image_url")),
+                #("image_url", json.object([#("url", json.string(entry.1))])),
+              ])
+            }),
+          ))
         _ -> Error(Nil)
       }
     })
@@ -284,7 +288,8 @@ fn tool_run_property(run: List(Item)) -> Nil {
     _ -> {
       let assert Ok(image_message) = list.last(messages)
       string_field(image_message, "role") |> should.equal(Ok("user"))
-      let assert Ok(parts) = field(image_message, "content") |> result.try(array)
+      let assert Ok(parts) =
+        field(image_message, "content") |> result.try(array)
       list.length(parts) |> should.equal(list.length(expected_parts))
       list.zip(parts, expected_parts)
       |> list.each(fn(pair) { pair.0 |> should.equal(pair.1) })

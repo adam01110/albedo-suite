@@ -8,31 +8,31 @@ as the longest, and the calendar's year refused by the day cap.
 import json
 import unittest
 import urllib.parse
+from typing import Any
 
 from harness import Albedo, Provider, Reply, latest_user, text
 
 USAGE = {"input_tokens": 100, "output_tokens": 20}
 
 
-def reply(request):
+def reply(request: dict[str, Any]) -> Reply:
     if latest_user(request) == "fail this request":
         return Reply("error", "invalid request", status=400)
     return text("done", usage=USAGE)
 
 
 class UsageProfileTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.provider = Provider(reply)
         self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
 
-    def usage(self, query=""):
+    def usage(self, query: str = "") -> dict[str, Any]:
         with self.app.api(f"/usage{query}") as response:
             return json.load(response)
 
-    def test_profile_counts_every_call_whatever_the_window(self):
+    def test_profile_counts_every_call_whatever_the_window(self) -> None:
         empty = self.usage()["profile"]
         self.assertEqual(empty["lifetime_tokens"], 0)
         self.assertIsNone(empty["first_day"])

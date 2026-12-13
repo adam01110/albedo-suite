@@ -4,29 +4,31 @@ import json
 import os
 import signal
 import tempfile
-from pathlib import Path
 import unittest
+from pathlib import Path
+from typing import Any
 
 from harness import (
+    _LOOPBACK_LOGIN,
+    _LOOPBACK_SSH,
     Albedo,
     Provider,
     python,
     text,
     wait_until,
-    _LOOPBACK_SSH,
-    _LOOPBACK_LOGIN,
 )
 
 UV_RELEASE = (
-    Path(__file__).resolve().parents[1] / "test/fixtures/uv_release/uv_release_support.py"
+    Path(__file__).resolve().parents[1]
+    / "test/fixtures/uv_release/uv_release_support.py"
 )
 
 
 class ToolBackendsTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.code = None
 
-        def script(_request):
+        def script(_request: dict[str, Any]) -> Any:
             if self.code is not None:
                 code, self.code = self.code, None
                 return python(code)
@@ -41,15 +43,14 @@ class ToolBackendsTests(unittest.TestCase):
                 {"enabled": {"formatter": False, "lsp": False}}
             ),
         )
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.session = self.app.session()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / "sample.txt").write_text("before\nBACKEND_NEEDLE\nafter\n")
 
-    def execute(self, code):
+    def execute(self, code: str) -> dict[str, Any]:
         self.code = code
         self.app.prompt(self.session, "Check replacement tool backends").close()
         settled = self.app.idle(self.session, timeout=30)
@@ -67,7 +68,7 @@ class ToolBackendsTests(unittest.TestCase):
         self.assertIn("BACKEND_VERIFIED", self.last_output)
         return settled
 
-    def test_rtk_routes_supported_commands_in_the_packaged_daemon(self):
+    def test_rtk_routes_supported_commands_in_the_packaged_daemon(self) -> None:
         # The built package, not a PATH override, must resolve RTK and mbx.
         binaries = self.root / "bin"
         binaries.mkdir()
@@ -86,7 +87,7 @@ class ToolBackendsTests(unittest.TestCase):
             "print('BACKEND_VERIFIED')"
         )
 
-    def test_fff_searches_without_hiding_real_background_jobs(self):
+    def test_fff_searches_without_hiding_real_background_jobs(self) -> None:
         settled = self.execute(
             f"root = {str(self.root)!r}\n"
             "rows = await files.find('BACKEND_NEEDLE', root, literal=True, context=1)\n"
@@ -107,7 +108,9 @@ class ToolBackendsTests(unittest.TestCase):
         self.assertEqual(supervised["live_job_count"], 0)
         self.assertEqual(supervised["items"], [])
 
-    def test_fff_worker_is_shared_between_sessions_and_survives_client_close(self):
+    def test_fff_worker_is_shared_between_sessions_and_survives_client_close(
+        self,
+    ) -> None:
         first = self.session
         code = (
             f"assert len(await files.find('BACKEND_NEEDLE', {str(self.root)!r})) == 1\n"
@@ -126,10 +129,11 @@ class ToolBackendsTests(unittest.TestCase):
         self.execute(code)
         self.assertEqual(self.last_output.split("BACKEND_VERIFIED ")[1].strip(), pid)
 
-    def test_fff_worker_recovers_after_crash(self):
+    def test_fff_worker_recovers_after_crash(self) -> None:
         code = (
             f"await files.paths(path={str(self.root)!r})\n"
-            "print('BACKEND_VERIFIED', sys.modules['albedo_fff_search'].worker.worker_pid)"
+            "print('BACKEND_VERIFIED', "
+            "sys.modules['albedo_fff_search'].worker.worker_pid)"
         )
         self.execute(code)
         old_pid = int(self.last_output.split("BACKEND_VERIFIED ")[1].strip())
@@ -142,7 +146,7 @@ class ToolBackendsTests(unittest.TestCase):
             int(self.last_output.split("BACKEND_VERIFIED ")[1].strip()), old_pid
         )
 
-    def test_fff_remote_worker_is_shared(self):
+    def test_fff_remote_worker_is_shared(self) -> None:
         binaries = self.root / "bin"
         binaries.mkdir()
         ssh = binaries / "ssh"
@@ -165,9 +169,13 @@ class ToolBackendsTests(unittest.TestCase):
             f"release = run_path({str(UV_RELEASE)!r})['UvRelease']\n"
             "with patch('urllib.request.urlopen', build_opener(release()).open):\n"
             "    rem = await remote.connect('local')\n"
-            f"assert len(await rem.files.find('BACKEND_NEEDLE', {str(self.root)!r})) == 1\n"
+            f"assert len(await rem.files.find('BACKEND_NEEDLE', {str(self.root)!r})) "
+            "== 1\n"
             "search = sys.modules['albedo_fff_search']\n"
-            f"payload = {{**search.scope(Path({str(self.root)!r}), [], hidden=False, limit=10), 'op': 'paths', 'query': '', 'name': None, '_fff_target': 'local'}}\n"
+            f"scope = search.scope(Path({str(self.root)!r}), [], "
+            "hidden=False, limit=10)\n"
+            "payload = {**scope, 'op': 'paths', 'query': '', 'name': None, "
+            "'_fff_target': 'local'}\n"
             "result = await search.worker.host('files.fff', payload)\n"
             "assert result['workerPid'] != local_pid\n"
             "print('BACKEND_VERIFIED', result['workerPid'])"

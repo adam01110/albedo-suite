@@ -2,12 +2,13 @@
 
 import json
 import os
-from pathlib import Path
 import re
 import select
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
+from typing import Any
 
 SCRIPT = os.environ.get("ALBEDO_FFF_SCRIPT") or str(
     Path(__file__).resolve().parents[1] / "src/server/python/albedo_fff.mjs"
@@ -15,7 +16,7 @@ SCRIPT = os.environ.get("ALBEDO_FFF_SCRIPT") or str(
 
 
 class StdioTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         modules = Path(self.temp.name) / "node_modules"
@@ -53,8 +54,8 @@ exports.FileFinder = { create: () => {
             "ALBEDO_FFF_IDLE_MS": "1500",
             "ALBEDO_FFF_CALL_DEADLINE_MS": "2000",
         }
-        self.worker = subprocess.Popen(
-            ["node", SCRIPT, "--stdio"],
+        self.worker = subprocess.Popen(  # noqa: S603  # the worker under test
+            ["node", SCRIPT, "--stdio"],  # noqa: S607  # node from the check's PATH
             cwd=self.temp.name,
             env=self.env,
             stdin=subprocess.PIPE,
@@ -69,7 +70,7 @@ exports.FileFinder = { create: () => {
         self.stdout = self.worker.stdout
         self.addCleanup(self.stop)
 
-    def stop(self):
+    def stop(self) -> None:
         if self.worker.poll() is None:
             self.worker.kill()
         self.worker.wait(timeout=5)
@@ -77,7 +78,14 @@ exports.FileFinder = { create: () => {
             if stream is not None:
                 stream.close()
 
-    def send(self, query="needle", protocol=1, root=None, limit=10, ascii=True):
+    def send(
+        self,
+        query: str = "needle",
+        protocol: int = 1,
+        root: str | None = None,
+        limit: int = 10,
+        ensure_ascii: bool = True,
+    ) -> None:
         self.stdin.write(
             json.dumps(
                 {
@@ -89,18 +97,18 @@ exports.FileFinder = { create: () => {
                     "limit": limit,
                     "context": 0,
                 },
-                ensure_ascii=ascii,
+                ensure_ascii=ensure_ascii,
             )
             + "\n"
         )
         self.stdin.flush()
 
-    def reply(self):
+    def reply(self) -> dict[str, Any]:
         ready, _, _ = select.select([self.stdout], [], [], 5)
         self.assertTrue(ready, "worker did not reply")
         return json.loads(self.stdout.readline())
 
-    def test_reuses_worker_after_requests_and_protocol_errors(self):
+    def test_reuses_worker_after_requests_and_protocol_errors(self) -> None:
         self.send()
         first = self.reply()
         self.assertTrue(first["ok"])
@@ -111,14 +119,14 @@ exports.FileFinder = { create: () => {
         self.send()
         self.assertTrue(self.reply()["ok"])
 
-    def test_four_root_bound_and_eviction(self):
+    def test_four_root_bound_and_eviction(self) -> None:
         for number in range(6):
             self.send(root=f"root-{number}")
             self.assertEqual(self.reply()["value"]["searched"], min(number + 1, 4))
         self.send(root="root-0")
         self.assertEqual(self.reply()["value"]["searched"], 4)
 
-    def test_bounds_are_explicit_and_do_not_poison_worker(self):
+    def test_bounds_are_explicit_and_do_not_poison_worker(self) -> None:
         cases = (
             ("malformed request", "{", None),
             ("oversized request", "x" * (1048576 + 1), "1 MiB"),
@@ -138,32 +146,32 @@ exports.FileFinder = { create: () => {
                 self.send()
                 self.assertTrue(self.reply()["ok"])
 
-    def test_line_separators_inside_strings_stay_in_one_request(self):
+    def test_line_separators_inside_strings_stay_in_one_request(self) -> None:
         # Erlang's json:encode leaves U+2028 and U+2029 unescaped, as JSON allows.
         for text in ("a\u2028b", "a\u2029b"):
             with self.subTest(repr(text)):
-                self.send(text, root=f"root-{text}", ascii=False)
+                self.send(text, root=f"root-{text}", ensure_ascii=False)
                 self.assertTrue(self.reply()["ok"])
                 ready, _, _ = select.select([self.stdout], [], [], 0.5)
                 self.assertFalse(ready, "one request produced more than one reply")
 
-    def test_stdin_close_ends_worker(self):
+    def test_stdin_close_ends_worker(self) -> None:
         self.send()
         self.reply()
         self.stdin.close()
         self.assertEqual(self.worker.wait(timeout=5), 0)
 
-    def test_native_call_cannot_block_deadline(self):
+    def test_native_call_cannot_block_deadline(self) -> None:
         self.send("hang")
         self.assertEqual(self.worker.wait(timeout=5), -9)
 
-    def test_native_destroy_cannot_block_shutdown(self):
+    def test_native_destroy_cannot_block_shutdown(self) -> None:
         self.send("hang-destroy")
         self.reply()
         self.stdin.close()
         self.assertEqual(self.worker.wait(timeout=5), -9)
 
-    def test_idle_worker_exits(self):
+    def test_idle_worker_exits(self) -> None:
         self.send()
         self.reply()
         self.assertEqual(self.worker.wait(timeout=5), 0)
@@ -172,7 +180,7 @@ exports.FileFinder = { create: () => {
 class DefaultsTests(unittest.TestCase):
     """The injectable deadlines keep their production defaults."""
 
-    def test_default_deadlines_stay_a_minute_and_half_a_minute(self):
+    def test_default_deadlines_stay_a_minute_and_half_a_minute(self) -> None:
         defaults = dict(
             re.findall(
                 r'["\']ALBEDO_FFF_(IDLE_MS|CALL_DEADLINE_MS)["\'],\s*(\d+)\)',

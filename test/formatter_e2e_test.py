@@ -5,9 +5,10 @@ into the pinned upstream test tree and uses the supplied runtime binaries.
 """
 
 import json
-from pathlib import Path
 import sys
 import unittest
+from pathlib import Path
+from typing import Any
 
 from harness import Albedo, Provider, python, text
 
@@ -16,11 +17,11 @@ class FormatterE2ETests(unittest.TestCase):
     control: Path
     log: Path
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.replies = []
         self.seen = []
 
-        def script(request):
+        def script(request: dict[str, Any]) -> Any:
             self.seen.append(request)
             index = len(self.seen) - 1
             return self.replies[min(index, len(self.replies) - 1)]
@@ -28,7 +29,7 @@ class FormatterE2ETests(unittest.TestCase):
         self.provider = Provider(script, chunk_size=5)
         self.addCleanup(self.provider.release)
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             self.control = app.root / "formatter-control"
             self.control.mkdir()
             self.log = self.control / "runs.jsonl"
@@ -54,27 +55,27 @@ class FormatterE2ETests(unittest.TestCase):
             )
 
         self.app = Albedo(self.provider, protocol="responses", prepare=prepare)
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.session = self.app.session()
 
-    def runs(self):
+    def runs(self) -> list[dict[str, int | str]]:
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def finish(self, final):
+    def finish(self, final: str) -> None:
         self.app.prompt(self.session, "make the requested edit then finish").close()
         self.app.idle(self.session, timeout=35)
         self.assertIn(final, json.dumps(self.app.history(self.session)))
 
-    def test_explicit_check_is_the_only_formatter_trigger(self):
+    def test_explicit_check_is_the_only_formatter_trigger(self) -> None:
         self.replies = [
             python(
                 "files.write('note.txt', ' raw  ')\n"
                 "files.write('note.md', ' unsupported  ')\n"
                 "job = run('" + sys.executable + "', '-c', "
-                "\"from pathlib import Path; Path('shell.txt').write_text(' shell  ')\")\n"
+                "\"from pathlib import Path; Path('shell.txt').write_text(' shell  "
+                "')\")\n"
                 "await job\nassert job.exit_code == 0\n"
                 f"import pathlib\nassert not pathlib.Path({str(self.log)!r}).exists()\n"
                 "print(await files.check())"
@@ -91,7 +92,7 @@ class FormatterE2ETests(unittest.TestCase):
         self.assertEqual((workspace / "note.md").read_text(), " unsupported  ")
         self.assertEqual((workspace / "shell.txt").read_text(), " shell  ")
 
-    def test_disabled_keeps_streamed_final(self):
+    def test_disabled_keeps_streamed_final(self) -> None:
         self.replies = [
             python(
                 "files.write('note.txt', ' unformatted  ')\n"

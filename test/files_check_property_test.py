@@ -23,9 +23,10 @@ Run with a Python that has hypothesis, for example:
 
   PYTHONPATH=<python overlay with albedo_formatter> \
   ALBEDO_FORMATTER_SOURCE=<same overlay> \
+  ALBEDO_UPSTREAM_SOURCE=<pristine upstream> \
   <python-with-hypothesis> test/files_check_property_test.py
 
-It is not wired into `nix flake check`: that check's Python has no hypothesis.
+The `python-properties` check runs it.
 """
 
 import asyncio
@@ -35,11 +36,16 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from suite_paths import hypothesis_profiles
+
+cases = hypothesis_profiles().cases
 sys.path.insert(0, os.environ["ALBEDO_FORMATTER_SOURCE"])
 formatter = importlib.import_module("albedo_formatter")
 # Importing the plugin is what enables the formatting stage in Files.check().
@@ -48,7 +54,7 @@ files_plugin = importlib.import_module("albedo_plugins.files")
 assert "albedo_plugins.lsp" not in sys.modules, "the harness measures formatting only"
 
 
-def formatted(text):
+def formatted(text: str) -> str:
     """The stand-in formatter, fixed here and never asked from the module."""
     return text + "!"
 
@@ -61,7 +67,7 @@ BASENAMES = {name: Path(name).name for name in NAMES}
 class Machine:
     """Replays one operation history and compares results with the model."""
 
-    def __init__(self, root):
+    def __init__(self, root: Path) -> None:
         self.root = root
         self.fs = files_plugin.Files()
         self.content = {}  # name -> bytes the model expects on disk
@@ -80,21 +86,28 @@ class Machine:
 
     # -- disk helpers -----------------------------------------------------
 
-    def path(self, name):
+    def path(self, name: str) -> Path:
         return self.root / name
 
-    def read(self, name):
+    def read(self, name: str) -> str | None:
         try:
             return self.path(name).read_text()
         except FileNotFoundError:
             return None
 
-    def snapshot_disk(self):
+    def snapshot_disk(self) -> dict[str, str | None]:
         return {name: self.read(name) for name in NAMES}
 
     # -- the stand-in formatter ------------------------------------------
 
-    async def fake_run(self, argv, cwd, *, nix_fmt=False, tree_root=None):
+    async def fake_run(
+        self,
+        argv: list[str],
+        cwd: Path,  # noqa: ARG002  # formatter._run's signature
+        *,
+        nix_fmt: bool = False,  # noqa: ARG002  # formatter._run's signature
+        tree_root: Path | None = None,  # noqa: ARG002  # formatter._run's signature
+    ) -> None:
         staged = Path(argv[-1])
         name = self.by_basename[staged.name]
         self.current = name
@@ -107,21 +120,21 @@ class Machine:
             raise ValueError("formatter exited 1: boom")
         if self.mode == "record_self" and name == self.target:
             formatter.record(self.path(name))
-        original = staged.read_text()
+        original = staged.read_text()  # noqa: ASYNC240  # stand-in for the subprocess; blocking I/O keeps the batch deterministic
         if self.mode == "noop":
             return
         if self.mode == "set" and name == self.target:
-            staged.write_text(self.text)
+            staged.write_text(self.text)  # noqa: ASYNC240  # stand-in for the subprocess; blocking I/O keeps the batch deterministic
             return
-        staged.write_text(formatted(original))
+        staged.write_text(formatted(original))  # noqa: ASYNC240  # stand-in for the subprocess; blocking I/O keeps the batch deterministic
 
     @contextlib.contextmanager
-    def publish_window_race(self):
+    def publish_window_race(self) -> Iterator[None]:
         """Rewrite the target between `_publish`'s identity check and replace."""
         machine = self
         real_fsync = os.fsync
 
-        def racing_fsync(descriptor):
+        def racing_fsync(descriptor: int) -> None:
             real_fsync(descriptor)
             if machine.race is not None and machine.current == machine.race[0]:
                 victim, text = machine.race
@@ -136,7 +149,7 @@ class Machine:
 
     # -- operations -------------------------------------------------------
 
-    def do_write(self, name, text, mode=0o644):
+    def do_write(self, name: str, text: str, mode: int = 0o644) -> None:
         self.path(name).parent.mkdir(parents=True, exist_ok=True)
         self.path(name).touch()
         self.path(name).chmod(mode)
@@ -146,7 +159,7 @@ class Machine:
         self.pending[name] = None
         self.dirty.discard(name)
 
-    def do_external(self, name, text, mode=0o644):
+    def do_external(self, name: str, text: str, mode: int = 0o644) -> None:
         self.path(name).parent.mkdir(parents=True, exist_ok=True)
         self.path(name).write_text(text)
         self.path(name).chmod(mode)
@@ -154,13 +167,83 @@ class Machine:
         self.modes[name] = mode
         self.dirty.add(name)
 
-    def do_delete(self, name):
+    def do_delete(self, name: str) -> None:
         self.path(name).unlink()
         del self.content[name]
         self.modes.pop(name, None)
         self.dirty.discard(name)
 
-    def model_check(self, scope, mode, target, victim, text, project=False):
+    def fire_index(
+        self, order: list[str], mode: str, target: str, victim: str
+    ) -> int | None:
+        """Where in the batch the concurrent or racing write lands, if anywhere."""
+        positions = {name: index for index, name in enumerate(order)}
+        if mode == "concurrent":
+            return positions.get(target)
+        if mode != "publish_race":
+            return None
+        current = self.content.get(victim)
+        # An absent or unmatched file publishes nothing: no window.
+        if (
+            current is None
+            or formatted(current) == current
+            or not victim.endswith(".py")
+        ):
+            return None
+        return positions.get(victim)
+
+    def model_run(
+        self,
+        order: list[str],
+        expected: dict[str, Any],
+        fire_at: int | None,
+        mode: str,
+        target: str,
+        victim: str,
+        text: str,
+        project: bool,
+    ) -> tuple[bool, bool]:
+        """Format `order` in the model; return whether it stopped and fired."""
+        fired = False
+        for index, name in enumerate(order):
+            if index == fire_at and victim in self.content:
+                self.content[victim] = text
+                self.dirty.add(victim)
+                fired = True
+            if mode in ("fail", "record_self") and name == target:
+                return True, fired
+            if fired and name == victim:
+                # The recorded postimage (or the staged publish) no longer
+                # matches the bytes on disk: this path stops the batch.
+                return True, fired
+            current = self.content[name]
+            if not name.endswith(".py") and not project:
+                # No configured chain: a successful exclusion, never published.
+                expected["unmatched"].add(name)
+                self.pending.pop(name, None)
+                continue
+            if mode == "set" and name == target:
+                new = self.text
+            elif mode == "noop":
+                new = current
+            else:
+                new = formatted(current)
+            if new != current:
+                self.content[name] = new
+                expected["changed"].add(name)
+            expected["checked"].add(name)
+            self.pending.pop(name, None)
+        return False, fired
+
+    def model_check(
+        self,
+        scope: list[str] | None,
+        mode: str,
+        target: str,
+        victim: str,
+        text: str,
+        project: bool = False,
+    ) -> dict[str, Any]:
         """Expected outcome, computed only from this model's own state."""
         expected = {
             "selected": set(),
@@ -193,52 +276,11 @@ class Machine:
             self.dirty.discard(name)
 
         order = [name for name in self.pending if name in selected]
-        positions = {name: index for index, name in enumerate(order)}
-        fire_at = positions.get(target) if mode == "concurrent" else None
-        if mode == "publish_race":
-            fire_at = positions.get(victim)
-            current = self.content.get(victim)
-            # An absent or unmatched file publishes nothing: no window.
-            if (
-                current is None
-                or formatted(current) == current
-                or not victim.endswith(".py")
-            ):
-                fire_at = None
+        fire_at = self.fire_index(order, mode, target, victim)
         self.last_fire_possible = fire_at is not None
-
-        stopped = False
-        fired = False
-        for index, name in enumerate(order):
-            if index == fire_at and victim in self.content:
-                self.content[victim] = text
-                self.dirty.add(victim)
-                fired = True
-            if mode in ("fail", "record_self") and name == target:
-                stopped = True
-                break
-            if fired and name == victim:
-                # The recorded postimage (or the staged publish) no longer
-                # matches the bytes on disk: this path stops the batch.
-                stopped = True
-                break
-            current = self.content[name]
-            if not name.endswith(".py") and not project:
-                # No configured chain: a successful exclusion, never published.
-                expected["unmatched"].add(name)
-                self.pending.pop(name, None)
-                continue
-            if mode == "set" and name == target:
-                new = self.text
-            elif mode == "noop":
-                new = current
-            else:
-                new = formatted(current)
-            if new != current:
-                self.content[name] = new
-                expected["changed"].add(name)
-            expected["checked"].add(name)
-            self.pending.pop(name, None)
+        stopped, fired = self.model_run(
+            order, expected, fire_at, mode, target, victim, text, project
+        )
 
         if fired and victim in selected:
             # A change to an already published path is caught by the final
@@ -255,7 +297,15 @@ class Machine:
             expected["ok"] = None
         return expected
 
-    async def do_check(self, scope, mode, target, victim, text, project=False):
+    async def do_check(
+        self,
+        scope: list[str] | None,
+        mode: str,
+        target: str,
+        victim: str,
+        text: str,
+        project: bool = False,
+    ) -> None:
         self.mode = "upper" if mode == "concurrent" else mode
         self.target = target if mode in ("fail", "record_self", "set") else None
         self.text = text
@@ -275,28 +325,34 @@ class Machine:
 
     # -- assertions -------------------------------------------------------
 
-    def verify(self, result, expected):
+    def verify(
+        self, result: dict[str, Any], expected: dict[str, bool | set[str] | None]
+    ) -> None:
         stage = result["formatting"]
         context = {"mode": self.mode, "event": self.event, "stage": stage}
         model_disk = {name: self.content.get(name) for name in NAMES}
         assert self.snapshot_disk() == model_disk, (
-            f"on-disk contents diverged from the model: {self.snapshot_disk()} != {model_disk} ({context})"
+            f"on-disk contents diverged from the model: {self.snapshot_disk()} != "
+            f"{model_disk} ({context})"
         )
         model_modes = {
             name: self.path(name).stat().st_mode & 0o7777 for name in self.content
         }
         assert model_modes == self.modes, (
-            f"published files lost their mode: {model_modes} != {self.modes} ({context})"
+            f"published files lost their mode: {model_modes} != {self.modes} "
+            f"({context})"
         )
         model_pending = {str(self.path(name)) for name in self.pending}
         tracked = {str(path) for path in formatter.pending_paths()}
         assert tracked == model_pending, (
-            f"tracked pending paths diverged: {sorted(tracked)} != {sorted(model_pending)} ({context})"
+            f"tracked pending paths diverged: {sorted(tracked)} != "
+            f"{sorted(model_pending)} ({context})"
         )
         reported = result["pending"].get("formatting")
         if reported is not None:
             assert set(reported) == model_pending, (
-                f"reported pending paths diverged: {sorted(reported)} != {sorted(model_pending)} ({context})"
+                f"reported pending paths diverged: {sorted(reported)} != "
+                f"{sorted(model_pending)} ({context})"
             )
         scope = {str(self.path(name)) for name in expected["selected"]}
         if scope:
@@ -313,11 +369,13 @@ class Machine:
             reconciled = set(stage.get("reconciled", []))
             wanted = {str(self.path(name)) for name in expected["reconciled"]}
             assert reconciled == wanted, (
-                f"reconciled diverged: {sorted(reconciled)} != {sorted(wanted)} ({context})"
+                f"reconciled diverged: {sorted(reconciled)} != {sorted(wanted)} "
+                f"({context})"
             )
         conflicts = {str(self.path(name)) for name in expected["conflicts"]}
         assert set(result["conflicts"]) == conflicts, (
-            f"conflicts diverged: {result['conflicts']} != {sorted(conflicts)} ({context})"
+            f"conflicts diverged: {result['conflicts']} != {sorted(conflicts)} "
+            f"({context})"
         )
         assert result["ok"] == expected["ok"], (
             f"ok diverged: {result['ok']} != {expected['ok']} ({context})"
@@ -351,7 +409,7 @@ class Machine:
             f"version entries leaked for unchecked paths: {sorted(map(str, stale))}"
         )
 
-    async def run_op(self, op, project=False):
+    async def run_op(self, op: tuple[Any, ...], project: bool = False) -> None:
         kind = op[0]
         if kind == "write":
             self.do_write(*op[1:])
@@ -363,7 +421,7 @@ class Machine:
             await self.do_check(*op[1:], project=project)
 
 
-def seed_strategy():
+def seed_strategy() -> Any:
     return st.tuples(
         st.sampled_from(NAMES),
         st.text(alphabet="aA \n", max_size=5),
@@ -371,7 +429,7 @@ def seed_strategy():
     )
 
 
-def op_strategy():
+def op_strategy() -> Any:
     names = st.sampled_from(NAMES)
     chained = st.sampled_from(CHAINED)
     texts = st.text(alphabet="aA \n", max_size=5)
@@ -382,32 +440,39 @@ def op_strategy():
     # Checks dominate: a deleted pending path fails every later pending check,
     # and too many deletes crowd out publishing and conflict histories.
     return st.one_of(
-        [write, write, write, external, external, delete]
-        + [
-            check
-            for check in [
-                st.tuples(
-                    st.just("check"),
-                    st.one_of(
-                        st.none(), st.lists(names, min_size=1, max_size=3, unique=True)
-                    ),
-                    st.sampled_from(
-                        [
-                            "upper",
-                            "noop",
-                            "fail",
-                            "set",
-                            "concurrent",
-                            "record_self",
-                            "publish_race",
-                        ]
-                    ),
-                    chained,
-                    chained,
-                    texts,
-                )
-            ]
-            * 6
+        [
+            write,
+            write,
+            write,
+            external,
+            external,
+            delete,
+            *list(
+                [
+                    st.tuples(
+                        st.just("check"),
+                        st.one_of(
+                            st.none(),
+                            st.lists(names, min_size=1, max_size=3, unique=True),
+                        ),
+                        st.sampled_from(
+                            [
+                                "upper",
+                                "noop",
+                                "fail",
+                                "set",
+                                "concurrent",
+                                "record_self",
+                                "publish_race",
+                            ]
+                        ),
+                        chained,
+                        chained,
+                        texts,
+                    )
+                ]
+                * 6
+            ),
         ]
     )
 
@@ -426,7 +491,7 @@ SMALL_OPS = (
 )
 
 
-def small_histories(depth):
+def small_histories(depth: int) -> Iterator[tuple[tuple[Any, ...], ...]]:
     if depth == 0:
         yield ()
         return
@@ -435,7 +500,7 @@ def small_histories(depth):
             yield (*history, op)
 
 
-def replay(operations, project=False):
+def replay(operations: list[tuple[Any, ...]], project: bool = False) -> None:
     temporary = tempfile.TemporaryDirectory()
     root = Path(temporary.name).resolve()
     try:
@@ -468,32 +533,33 @@ def replay(operations, project=False):
 
 class FilesCheckPropertyTest(unittest.TestCase):
     @settings(
-        max_examples=300,
-        deadline=None,
+        max_examples=cases(300),
         suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much],
     )
     @given(edit=seed_strategy(), operations=st.lists(op_strategy(), max_size=10))
-    def test_check_state_machine(self, edit, operations):
+    def test_check_state_machine(
+        self, edit: tuple[str, str, int], operations: list[tuple[Any, ...]]
+    ) -> None:
         # Every history starts from pending work, so checks have a scope.
         replay([("write", *edit), *operations])
 
     @settings(
-        max_examples=300,
-        deadline=None,
+        max_examples=cases(300),
         suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much],
     )
     @given(edit=seed_strategy(), operations=st.lists(op_strategy(), max_size=10))
-    def test_check_state_machine_under_project_formatter(self, edit, operations):
+    def test_check_state_machine_under_project_formatter(
+        self, edit: tuple[str, str, int], operations: list[tuple[Any, ...]]
+    ) -> None:
         replay([("write", *edit), *operations], project=True)
 
-    def test_small_histories_exhaustive(self):
-        """Every history of DEPTH operations from a reduced alphabet."""
-        depth = int(os.environ.get("DS_SMALL_DEPTH", "3"))
-        for history in small_histories(depth):
+    def test_small_histories_exhaustive(self) -> None:
+        """Every history of three operations from a reduced alphabet."""
+        for history in small_histories(3):
             replay(list(history))
             replay(list(history), project=True)
 
-    def test_scripted_histories(self):
+    def test_scripted_histories(self) -> None:
         """Every interesting behaviour is reachable and modelled; keeps the
         generator honest and documents the shapes the model expects."""
         histories = {

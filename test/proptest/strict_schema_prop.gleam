@@ -38,7 +38,10 @@ fn open_object() -> Node {
   Node(
     json.object([
       #("type", json.string("object")),
-      #("properties", json.object([#("x", json.object([#("type", json.string("string"))]))])),
+      #(
+        "properties",
+        json.object([#("x", json.object([#("type", json.string("string"))]))]),
+      ),
     ]),
     False,
     "open",
@@ -71,7 +74,15 @@ fn object(depth: Int) -> qcheck.Generator(Node) {
   let #(closing_field, closed) = case closing {
     "false" -> #([#("additionalProperties", json.bool(False))], True)
     "true" -> #([#("additionalProperties", json.bool(True))], False)
-    "schema" -> #([#("additionalProperties", json.object([#("type", json.string("string"))]))], False)
+    "schema" -> #(
+      [
+        #(
+          "additionalProperties",
+          json.object([#("type", json.string("string"))]),
+        ),
+      ],
+      False,
+    )
     _ -> #([], False)
   }
   let complete = list.all(names, list.contains(required, _))
@@ -79,20 +90,50 @@ fn object(depth: Int) -> qcheck.Generator(Node) {
     list.flatten([
       type_field,
       [
-        #("properties", json.object(list.zip(names, list.map(children, fn(c) { c.json })))),
+        #(
+          "properties",
+          json.object(list.zip(names, list.map(children, fn(c) { c.json }))),
+        ),
         #("required", json.array(required, json.string)),
       ],
       closing_field,
     ])
   let strict = closed && complete && list.all(children, fn(c) { c.strict })
-  Node(json.object(fields), strict, "object(" <> closing <> "," <> required_shape <> ")[" <> string.join(list.map(children, fn(c) { c.text }), ",") <> "]")
+  Node(
+    json.object(fields),
+    strict,
+    "object("
+      <> closing
+      <> ","
+      <> required_shape
+      <> ")["
+      <> string.join(list.map(children, fn(c) { c.text }), ",")
+      <> "]",
+  )
 }
 
-const single = ["items", "not", "if", "then", "else", "contains", "additionalItems", "propertyNames", "unevaluatedItems", "unevaluatedProperties"]
+const single = [
+  "items",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contains",
+  "additionalItems",
+  "propertyNames",
+  "unevaluatedItems",
+  "unevaluatedProperties",
+]
 
 const many = ["anyOf", "oneOf", "allOf", "prefixItems", "items"]
 
-const named = ["$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"]
+const named = [
+  "$defs",
+  "definitions",
+  "patternProperties",
+  "dependentSchemas",
+  "dependencies",
+]
 
 /// Data keywords: object values below them are never schemas.
 const data = ["const", "default", "examples", "enum"]
@@ -102,19 +143,38 @@ fn applicator(depth: Int) -> qcheck.Generator(Node) {
   case kind {
     "single" -> {
       use keyword, child <- qcheck.map2(pick(single), node(depth - 1))
-      Node(json.object([#(keyword, child.json)]), child.strict, keyword <> ":" <> child.text)
+      Node(
+        json.object([#(keyword, child.json)]),
+        child.strict,
+        keyword <> ":" <> child.text,
+      )
     }
     "many" -> {
-      use keyword, children <- qcheck.map2(pick(many), qcheck.generic_list(node(depth - 1), qcheck.bounded_int(1, 3)))
+      use keyword, children <- qcheck.map2(
+        pick(many),
+        qcheck.generic_list(node(depth - 1), qcheck.bounded_int(1, 3)),
+      )
       Node(
-        json.object([#(keyword, json.preprocessed_array(list.map(children, fn(c) { c.json })))]),
+        json.object([
+          #(
+            keyword,
+            json.preprocessed_array(list.map(children, fn(c) { c.json })),
+          ),
+        ]),
         list.all(children, fn(c) { c.strict }),
-        keyword <> ":[" <> string.join(list.map(children, fn(c) { c.text }), ",") <> "]",
+        keyword
+          <> ":["
+          <> string.join(list.map(children, fn(c) { c.text }), ",")
+          <> "]",
       )
     }
     "named" -> {
       use keyword, child <- qcheck.map2(pick(named), node(depth - 1))
-      Node(json.object([#(keyword, json.object([#("k", child.json)]))]), child.strict, keyword <> ":{k:" <> child.text <> "}")
+      Node(
+        json.object([#(keyword, json.object([#("k", child.json)]))]),
+        child.strict,
+        keyword <> ":{k:" <> child.text <> "}",
+      )
     }
     _ -> {
       // An open object as data leaves strictness to the rest of the schema.
@@ -123,14 +183,24 @@ fn applicator(depth: Int) -> qcheck.Generator(Node) {
         "enum" | "examples" -> json.preprocessed_array([open_object().json])
         _ -> open_object().json
       }
-      Node(json.object([#(keyword, value), #("allOf", json.preprocessed_array([child.json]))]), child.strict, keyword <> "+" <> child.text)
+      Node(
+        json.object([
+          #(keyword, value),
+          #("allOf", json.preprocessed_array([child.json])),
+        ]),
+        child.strict,
+        keyword <> "+" <> child.text,
+      )
     }
   }
 }
 
 pub fn node(depth: Int) -> qcheck.Generator(Node) {
   case depth <= 0 {
-    True -> qcheck.from_weighted_generators(#(4, leaf()), [#(1, qcheck.return(open_object()))])
+    True ->
+      qcheck.from_weighted_generators(#(4, leaf()), [
+        #(1, qcheck.return(open_object())),
+      ])
     False ->
       qcheck.from_weighted_generators(#(2, leaf()), [
         #(1, qcheck.return(open_object())),
@@ -141,36 +211,65 @@ pub fn node(depth: Int) -> qcheck.Generator(Node) {
 }
 
 fn claimed(protocol: types.Protocol, parameters: Json) -> Bool {
-  let encoded = request.encode_tools(protocol, [types.Tool("t", "", parameters, True)]) |> json.to_string
+  let encoded =
+    request.encode_tools(protocol, [types.Tool("t", "", parameters, True)])
+    |> json.to_string
   let path = case protocol {
     types.Responses -> ["strict"]
     types.ChatCompletions -> ["function", "strict"]
   }
-  let assert Ok([strict]) = json.parse(encoded, decode.list(decode.at(path, decode.bool)))
+  let assert Ok([strict]) =
+    json.parse(encoded, decode.list(decode.at(path, decode.bool)))
   strict
 }
 
 pub fn main() -> Nil {
-  proptest.check("strict is claimed iff every reachable object is closed and complete", 20, qcheck.tuple2(node(3), qcheck.bool()), fn(input) {
-    let #(schema, chat) = input
-    let protocol = case chat {
-      True -> types.ChatCompletions
-      False -> types.Responses
-    }
-    proptest.bump(case schema.strict {
-      True -> "strict"
-      False -> "not_strict"
-    })
-    let found = claimed(protocol, schema.json)
-    case found == schema.strict {
-      True -> Nil
-      False -> panic as { "claimed " <> string.inspect(found) <> " for " <> schema.text <> ": " <> json.to_string(schema.json) }
-    }
-  })
+  proptest.check(
+    "strict is claimed iff every reachable object is closed and complete",
+    20,
+    qcheck.tuple2(node(3), qcheck.bool()),
+    fn(input) {
+      let #(schema, chat) = input
+      let protocol = case chat {
+        True -> types.ChatCompletions
+        False -> types.Responses
+      }
+      proptest.bump(case schema.strict {
+        True -> "strict"
+        False -> "not_strict"
+      })
+      let found = claimed(protocol, schema.json)
+      case found == schema.strict {
+        True -> Nil
+        False ->
+          panic as {
+            "claimed "
+            <> string.inspect(found)
+            <> " for "
+            <> schema.text
+            <> ": "
+            <> json.to_string(schema.json)
+          }
+      }
+    },
+  )
 
   // A tool that does not ask for strict mode never gets it.
-  proptest.check("strict is never claimed for a non-strict tool", 4, node(2), fn(schema) {
-    let encoded = request.encode_tools(types.Responses, [types.Tool("t", "", schema.json, False)]) |> json.to_string
-    assert json.parse(encoded, decode.list(decode.at(["strict"], decode.bool))) == Ok([False])
-  })
+  proptest.check(
+    "strict is never claimed for a non-strict tool",
+    4,
+    node(2),
+    fn(schema) {
+      let encoded =
+        request.encode_tools(types.Responses, [
+          types.Tool("t", "", schema.json, False),
+        ])
+        |> json.to_string
+      assert json.parse(
+          encoded,
+          decode.list(decode.at(["strict"], decode.bool)),
+        )
+        == Ok([False])
+    },
+  )
 }

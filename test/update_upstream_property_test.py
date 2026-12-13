@@ -21,15 +21,18 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, ClassVar
 from unittest.mock import patch
+
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
 
 from suite_paths import hypothesis_profiles
 
 cases = hypothesis_profiles().cases
 
-from hypothesis import HealthCheck, example, given, settings, strategies as st  # noqa: E402
 
-from updater_support import (  # noqa: E402
+from updater_support import (  # noqa: E402  # imports from the tree put on sys.path above
     IDENTITIES,
     LOCK,
     execute,
@@ -82,21 +85,21 @@ REASONS = {
 }
 
 
-def digest(data):
+def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def base(name):
+def base(name: str) -> bytes:
     return "".join(f"{name}:{index}\n" for index in range(K)).encode()
 
 
-def patched(name, index, marker):
+def patched(name: str, index: int, marker: str) -> bytes:
     lines = [f"{name}:{line}\n" for line in range(K)]
     lines[index] = marker
     return "".join(lines).encode()
 
 
-def clash(name, target, other):
+def clash(name: str, target: str, other: str) -> bool:
     """Two fixture paths may not be equal or nest inside each other."""
     return (
         name == other
@@ -107,17 +110,19 @@ def clash(name, target, other):
     )
 
 
-def path_segment():
+def path_segment() -> Any:
     return st.text(alphabet="abcXYZ0189_- .éλ日", min_size=1, max_size=9).filter(
-        lambda segment: segment.strip() == segment
-        and segment not in {".", ".."}
-        and "__pycache__" not in segment
-        and not segment.endswith(".pyc")
-        and "/" not in segment
+        lambda segment: (
+            segment.strip() == segment
+            and segment not in {".", ".."}
+            and "__pycache__" not in segment
+            and not segment.endswith(".pyc")
+            and "/" not in segment
+        )
     )
 
 
-def plan_strategy():
+def plan_strategy() -> Any:
     return st.lists(
         st.tuples(
             st.sampled_from(["server", "client"]),
@@ -132,7 +137,12 @@ def plan_strategy():
 class Fixture:
     """Materialize a generated plan and derive the expected classification."""
 
-    def __init__(self, root, plan, apply_conflicts=False):
+    def __init__(
+        self,
+        root: Path,
+        plan: list[tuple[str, str, str]],
+        apply_conflicts: bool = False,
+    ) -> None:
         self.root = root
         self.suite = root / "suite"
         self.old = root / "old"
@@ -176,7 +186,13 @@ class Fixture:
                 )
             )
 
-    def write(self, root, name, content, mode=0o644):
+    def write(
+        self,
+        root: Path,
+        name: str,
+        content: bytes | tuple[None, str | Path],
+        mode: int = 0o644,
+    ) -> Path:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(content, tuple):
@@ -186,112 +202,170 @@ class Fixture:
             path.chmod(mode)
         return path
 
-    def overlay(self, component, name, content):
+    def overlay(self, component: str, name: str, content: bytes) -> Path:
         return self.write(self.suite / "src" / component, name, content)
 
-    def materialize(self, component, name, role):
+    def materialize(self, component: str, name: str, role: str) -> None:
+        # ROLES is exhaustive: each role has its own method below.
+        getattr(self, f"role_{role}")(component, name)
+
+    def role_pristine(self, _component: str, name: str) -> None:
+        pristine = base(name)
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, pristine)
+
+    def role_passthrough(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        self.write(self.old, name, pristine)
+        middle = patched(name, K // 2, f"upstream:{name}\n")
+        self.write(self.new, name, middle)
+        self.overlay(component, name, pristine)
+        self.baselines[component][name] = digest(pristine)
+        self.writes[label] = middle
+        self.merged.add(label)
+        self.no_delta.add(label)
+
+    def role_clean(self, component: str, name: str) -> None:
         label = f"{component}/{name}"
         pristine = base(name)
         ours = patched(name, 0, f"suite:{name}\n")
         upstream = patched(name, K - 1, f"upstream:{name}\n")
-        if role == "pristine":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, pristine)
-        elif role == "passthrough":
-            self.write(self.old, name, pristine)
-            middle = patched(name, K // 2, f"upstream:{name}\n")
-            self.write(self.new, name, middle)
-            self.overlay(component, name, pristine)
-            self.baselines[component][name] = digest(pristine)
-            self.writes[label] = middle
-            self.merged.add(label)
-            self.no_delta.add(label)
-        elif role == "clean":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, upstream)
-            self.overlay(component, name, ours)
-            self.baselines[component][name] = digest(pristine)
-            lines = [f"{name}:{index}\n" for index in range(K)]
-            lines[0] = f"suite:{name}\n"
-            lines[K - 1] = f"upstream:{name}\n"
-            self.writes[label] = "".join(lines).encode()
-            self.merged.add(label)
-        elif role == "nochange":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, pristine)
-            self.overlay(component, name, ours)
-            self.baselines[component][name] = digest(pristine)
-        elif role == "adopted":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, upstream)
-            self.overlay(component, name, upstream)
-            self.baselines[component][name] = digest(pristine)
-            self.writes[label] = upstream
-            self.merged.add(label)
-            self.no_delta.add(label)
-        elif role == "conflict":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, patched(name, K // 2, f"upstream:{name}\n"))
-            self.conflicts.add(self.overlay(component, name, patched(name, K // 2, f"suite:{name}\n")))
-            self.baselines[component][name] = digest(pristine)
-            self.unresolved[label] = "conflict"
-        elif role == "drift":
-            self.write(self.old, name, patched(name, 1, f"tampered:{name}\n"))
-            self.write(self.new, name, upstream)
-            self.overlay(component, name, ours)
-            self.baselines[component][name] = digest(pristine)
-            self.unresolved[label] = "drift"
-        elif role == "deleted":
-            self.write(self.old, name, pristine)
-            self.baselines[component][name] = digest(pristine)
-            self.set_aside.add(self.overlay(component, name, ours))
-            self.unresolved[label] = "deleted"
-        elif role == "typechange":
-            self.write(self.old, name, pristine)
-            target = f"{name}~target"
-            self.write(self.new, target, f"target:{name}\n".encode())
-            self.write(self.new, name, (None, target))
-            self.overlay(component, name, ours)
-            self.baselines[component][name] = digest(pristine)
-            self.unresolved[label] = "typechange"
-        elif role == "mode":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, upstream, mode=0o755)
-            self.overlay(component, name, ours)
-            self.baselines[component][name] = digest(pristine)
-            self.unresolved[label] = "mode"
-        elif role == "binary":
-            self.write(self.old, name, pristine + b"\0")
-            self.write(self.new, name, pristine[:-1] + b"\0x")
-            self.overlay(component, name, pristine[:-1] + b"\0y")
-            self.baselines[component][name] = digest(pristine + b"\0")
-            self.unresolved[label] = "binary"
-        elif role == "addition":
-            self.overlay(component, name, ours)
-        elif role == "collision":
-            self.set_aside.add(self.overlay(component, name, ours))
-            self.write(self.new, name, upstream)
-            self.unresolved[label] = "collision"
-        elif role == "stale":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, upstream)
-            self.baselines[component][name] = digest(pristine)
-            self.unresolved[label] = "stale"
-        elif role == "symlinked":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, upstream)
-            self.write(self.suite / "src" / component, name, (None, self.old / name))
-            self.baselines[component][name] = digest(pristine)
-            self.unresolved[label] = "symlinked"
-        elif role == "unbaselined":
-            self.write(self.old, name, pristine)
-            self.write(self.new, name, upstream)
-            self.overlay(component, name, ours)
-            self.unresolved[label] = "unbaselined"
-        else:  # pragma: no cover - ROLES is exhaustive
-            raise AssertionError(role)
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, upstream)
+        self.overlay(component, name, ours)
+        self.baselines[component][name] = digest(pristine)
+        lines = [f"{name}:{index}\n" for index in range(K)]
+        lines[0] = f"suite:{name}\n"
+        lines[K - 1] = f"upstream:{name}\n"
+        self.writes[label] = "".join(lines).encode()
+        self.merged.add(label)
 
-    def manifest_names(self, component):
+    def role_nochange(self, component: str, name: str) -> None:
+        pristine = base(name)
+        ours = patched(name, 0, f"suite:{name}\n")
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, pristine)
+        self.overlay(component, name, ours)
+        self.baselines[component][name] = digest(pristine)
+
+    def role_adopted(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        upstream = patched(name, K - 1, f"upstream:{name}\n")
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, upstream)
+        self.overlay(component, name, upstream)
+        self.baselines[component][name] = digest(pristine)
+        self.writes[label] = upstream
+        self.merged.add(label)
+        self.no_delta.add(label)
+
+    def role_conflict(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, patched(name, K // 2, f"upstream:{name}\n"))
+        self.conflicts.add(
+            self.overlay(component, name, patched(name, K // 2, f"suite:{name}\n"))
+        )
+        self.baselines[component][name] = digest(pristine)
+        self.unresolved[label] = "conflict"
+
+    def role_drift(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        ours = patched(name, 0, f"suite:{name}\n")
+        upstream = patched(name, K - 1, f"upstream:{name}\n")
+        self.write(self.old, name, patched(name, 1, f"tampered:{name}\n"))
+        self.write(self.new, name, upstream)
+        self.overlay(component, name, ours)
+        self.baselines[component][name] = digest(pristine)
+        self.unresolved[label] = "drift"
+
+    def role_deleted(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        ours = patched(name, 0, f"suite:{name}\n")
+        self.write(self.old, name, pristine)
+        self.baselines[component][name] = digest(pristine)
+        self.set_aside.add(self.overlay(component, name, ours))
+        self.unresolved[label] = "deleted"
+
+    def role_typechange(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        ours = patched(name, 0, f"suite:{name}\n")
+        self.write(self.old, name, pristine)
+        target = f"{name}~target"
+        self.write(self.new, target, f"target:{name}\n".encode())
+        self.write(self.new, name, (None, target))
+        self.overlay(component, name, ours)
+        self.baselines[component][name] = digest(pristine)
+        self.unresolved[label] = "typechange"
+
+    def role_mode(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        ours = patched(name, 0, f"suite:{name}\n")
+        upstream = patched(name, K - 1, f"upstream:{name}\n")
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, upstream, mode=0o755)
+        self.overlay(component, name, ours)
+        self.baselines[component][name] = digest(pristine)
+        self.unresolved[label] = "mode"
+
+    def role_binary(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        self.write(self.old, name, pristine + b"\0")
+        self.write(self.new, name, pristine[:-1] + b"\0x")
+        self.overlay(component, name, pristine[:-1] + b"\0y")
+        self.baselines[component][name] = digest(pristine + b"\0")
+        self.unresolved[label] = "binary"
+
+    def role_addition(self, component: str, name: str) -> None:
+        ours = patched(name, 0, f"suite:{name}\n")
+        self.overlay(component, name, ours)
+
+    def role_collision(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        ours = patched(name, 0, f"suite:{name}\n")
+        upstream = patched(name, K - 1, f"upstream:{name}\n")
+        self.set_aside.add(self.overlay(component, name, ours))
+        self.write(self.new, name, upstream)
+        self.unresolved[label] = "collision"
+
+    def role_stale(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        upstream = patched(name, K - 1, f"upstream:{name}\n")
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, upstream)
+        self.baselines[component][name] = digest(pristine)
+        self.unresolved[label] = "stale"
+
+    def role_symlinked(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        upstream = patched(name, K - 1, f"upstream:{name}\n")
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, upstream)
+        self.write(self.suite / "src" / component, name, (None, self.old / name))
+        self.baselines[component][name] = digest(pristine)
+        self.unresolved[label] = "symlinked"
+
+    def role_unbaselined(self, component: str, name: str) -> None:
+        label = f"{component}/{name}"
+        pristine = base(name)
+        ours = patched(name, 0, f"suite:{name}\n")
+        upstream = patched(name, K - 1, f"upstream:{name}\n")
+        self.write(self.old, name, pristine)
+        self.write(self.new, name, upstream)
+        self.overlay(component, name, ours)
+        self.unresolved[label] = "unbaselined"
+
+    def manifest_names(self, component: str) -> list[str]:
         """Overlay paths whose pristine baseline is valid and usable."""
         return sorted(
             name
@@ -301,35 +375,37 @@ class Fixture:
             in {"passthrough", "clean", "nochange", "adopted", "conflict", "binary"}
         )
 
-    def writes_as_paths(self):
+    def writes_as_paths(self) -> dict[Path, bytes]:
         return {
-            self.suite / "src" / label.split("/", 1)[0] / label.split("/", 1)[1]: content
+            self.suite
+            / "src"
+            / label.split("/", 1)[0]
+            / label.split("/", 1)[1]: content
             for label, content in self.writes.items()
         }
 
-    def unresolved_count(self):
+    def unresolved_count(self) -> int:
         return len(self.unresolved)
 
-    def in_place(self):
+    def in_place(self) -> bool:
         """Only text conflicts and set-aside replacements need no human review."""
-        return (
-            self.apply_conflicts
-            and len(self.conflicts) + len(self.set_aside) == len(self.unresolved)
-        )
+        return self.apply_conflicts and len(self.conflicts) + len(
+            self.set_aside
+        ) == len(self.unresolved)
 
-    def status(self):
+    def status(self) -> str:
         if not self.unresolved:
             return "updated"
         return "conflicts-written" if self.in_place() else "review-required"
 
-    def snapshot(self):
+    def snapshot(self) -> dict[str, bytes]:
         return {
             path.relative_to(self.suite).as_posix(): path.read_bytes()
             for path in self.suite.rglob("*")
             if path.is_file() and not path.is_symlink()
         }
 
-    def execute(self):
+    def execute(self) -> tuple[int, dict[str, Any]]:
         return execute(
             self.suite,
             self.old,
@@ -342,13 +418,15 @@ class Fixture:
 
 
 class UpdateModelTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
 
     @given(plan_strategy())
     @settings(max_examples=cases(200))
-    def test_classification_matches_the_plan(self, plan):
+    def test_classification_matches_the_plan(
+        self, plan: list[tuple[str, str, str]]
+    ) -> None:
         fixture = Fixture(Path(tempfile.mkdtemp(dir=self.temp.name)), plan)
         before = fixture.snapshot()
         details = {}
@@ -357,7 +435,9 @@ class UpdateModelTests(unittest.TestCase):
         )
         self.assertEqual(before, fixture.snapshot())
         merged_writes = {
-            path: content for path, content in writes.items() if "sha256" not in path.name
+            path: content
+            for path, content in writes.items()
+            if "sha256" not in path.name
         }
         self.assertEqual(merged_writes, fixture.writes_as_paths())
         self.assertEqual(sorted(merged), sorted(fixture.merged))
@@ -371,7 +451,9 @@ class UpdateModelTests(unittest.TestCase):
 
     @given(plan_strategy(), st.booleans())
     @settings(max_examples=cases(100))
-    def test_update_transaction_matches_the_plan(self, plan, apply_conflicts):
+    def test_update_transaction_matches_the_plan(
+        self, plan: list[tuple[str, str, str]], apply_conflicts: bool
+    ) -> None:
         fixture = Fixture(
             Path(tempfile.mkdtemp(dir=self.temp.name)), plan, apply_conflicts
         )
@@ -385,7 +467,9 @@ class UpdateModelTests(unittest.TestCase):
 
         after = fixture.snapshot()
         changed = {
-            name for name in set(before) | set(after) if before.get(name) != after.get(name)
+            name
+            for name in set(before) | set(after)
+            if before.get(name) != after.get(name)
         }
         expected_changed = {
             "upstream/server.sha256",
@@ -417,21 +501,26 @@ class UpdateModelTests(unittest.TestCase):
         pin = json.loads(after["upstream/pin.json"])
         self.assertEqual(pin["rev"], fixture.identities[1]["rev"])
         self.assertEqual(
-            json.loads(after["flake.lock"])["nodes"]["albedo"]["locked"]["rev"], "d" * 40
+            json.loads(after["flake.lock"])["nodes"]["albedo"]["locked"]["rev"],
+            "d" * 40,
         )
         # A second plan against the same pristine tree has nothing left to write.
-        writes, merged, unresolved = u.merge_overlay(fixture.suite, fixture.new, fixture.new)
+        writes, merged, unresolved = u.merge_overlay(
+            fixture.suite, fixture.new, fixture.new
+        )
         self.assertEqual([path for path in writes if "sha256" not in path.name], [])
         self.assertEqual(merged, [])
         self.assertEqual(unresolved, [])
 
 
-def nested(name, other):
+def nested(name: str, other: str) -> bool:
     """One path is a directory of the other; equal names are allowed."""
     return name.startswith(f"{other}/") or other.startswith(f"{name}/")
 
 
-def normalize(overlay, pristine):
+def normalize(
+    overlay: dict[str, bytes], pristine: dict[str, bytes]
+) -> tuple[dict[str, bytes], dict[str, bytes]]:
     """Drop entries that would nest a file inside another, keeping both sides."""
     kept_pristine = {}
     for name, content in pristine.items():
@@ -446,11 +535,13 @@ def normalize(overlay, pristine):
     return kept_overlay, kept_pristine
 
 
-def contents_strategy():
-    return st.sampled_from([b"pristine\n", b"overlay\n", b"", b"a\nb\n", "é\n".encode()])
+def contents_strategy() -> Any:
+    return st.sampled_from(
+        [b"pristine\n", b"overlay\n", b"", b"a\nb\n", "é\n".encode()]
+    )
 
 
-def file_map():
+def file_map() -> Any:
     return st.dictionaries(
         st.lists(path_segment(), min_size=1, max_size=2).map("/".join),
         contents_strategy(),
@@ -461,13 +552,15 @@ def file_map():
 class ManifestTests(unittest.TestCase):
     """--sync-manifests must describe exactly the overlay it is given."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
 
     @given(overlay=file_map(), pristine=file_map(), again=st.booleans())
     @settings(max_examples=cases(100))
-    def test_sync_manifests_describes_exactly_the_overlay(self, overlay, pristine, again):
+    def test_sync_manifests_describes_exactly_the_overlay(
+        self, overlay: dict[str, bytes], pristine: dict[str, bytes], again: bool
+    ) -> None:
         overlay, pristine = normalize(overlay, pristine)
         root = Path(tempfile.mkdtemp(dir=self.temp.name))
         suite = root / "suite"
@@ -508,7 +601,8 @@ class ManifestTests(unittest.TestCase):
         }
         self.assertEqual(after, first)
         expected = "".join(
-            f"{digest(pristine[name])}  {name}\n" for name in sorted(set(overlay) & set(pristine))
+            f"{digest(pristine[name])}  {name}\n"
+            for name in sorted(set(overlay) & set(pristine))
         )
         self.assertEqual(after["upstream/server.sha256"], expected.encode())
         self.assertEqual(after["upstream/client.sha256"], b"")
@@ -523,7 +617,13 @@ class ManifestTests(unittest.TestCase):
 class OverlayTree:
     """A suite checkout, a pristine tree and an overlay-tree.sh state directory."""
 
-    def __init__(self, root, overlay, pristine, component="server"):
+    def __init__(
+        self,
+        root: Path,
+        overlay: dict[str, bytes],
+        pristine: dict[str, bytes],
+        component: str = "server",
+    ) -> None:
         self.root = root
         self.suite = root / "suite"
         self.pristine = root / "pristine"
@@ -552,14 +652,14 @@ class OverlayTree:
         (self.state / ".src").write_text(f"{self.pristine}\n")
         (self.state / ".tree").write_text(f"{self.tree}\n")
 
-    def write(self, root, name, content):
+    def write(self, root: Path, name: str, content: bytes) -> None:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
-    def sync(self):
-        result = subprocess.run(
-            [
+    def sync(self) -> int:
+        result = subprocess.run(  # noqa: S603  # the script under test
+            [  # noqa: S607  # bash from the check's PATH
                 "bash",
                 str(self.suite / "scripts/overlay-tree.sh"),
                 "sync",
@@ -567,10 +667,11 @@ class OverlayTree:
                 str(self.state),
             ],
             capture_output=True,
+            check=False,
         )
         return result.returncode
 
-    def contents(self):
+    def contents(self) -> dict[str, bytes]:
         return {
             path.relative_to(self.tree).as_posix(): path.read_bytes()
             for path in self.tree.rglob("*")
@@ -579,13 +680,15 @@ class OverlayTree:
 
 
 class OverlayTreeTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
 
     @given(overlay=file_map(), pristine=file_map())
     @settings(max_examples=cases(100))
-    def test_copied_overlay_matches_the_named_files(self, overlay, pristine):
+    def test_copied_overlay_matches_the_named_files(
+        self, overlay: dict[str, bytes], pristine: dict[str, bytes]
+    ) -> None:
         overlay, pristine = normalize(overlay, pristine)
         root = Path(tempfile.mkdtemp(dir=self.temp.name))
         tree = OverlayTree(root, overlay, pristine)
@@ -596,10 +699,14 @@ class OverlayTreeTests(unittest.TestCase):
     @given(
         overlay=file_map(),
         pristine=file_map(),
-        retired=st.lists(st.integers(min_value=0, max_value=3), max_size=3, unique=True),
+        retired=st.lists(
+            st.integers(min_value=0, max_value=3), max_size=3, unique=True
+        ),
     )
     @settings(max_examples=cases(100))
-    def test_retired_overlay_files_fall_back_to_pristine(self, overlay, pristine, retired):
+    def test_retired_overlay_files_fall_back_to_pristine(
+        self, overlay: dict[str, bytes], pristine: dict[str, bytes], retired: list[int]
+    ) -> None:
         """A file removed from the overlay must not survive in the tree."""
         overlay, pristine = normalize(overlay, pristine)
         root = Path(tempfile.mkdtemp(dir=self.temp.name))
@@ -636,7 +743,7 @@ NAMES = [
 CONTENT = st.binary(max_size=40)
 
 
-def node():
+def node() -> Any:
     return st.one_of(
         st.tuples(st.just("file"), CONTENT),
         st.tuples(st.just("exec"), CONTENT),
@@ -659,16 +766,16 @@ OVERLAY_SPEC = st.dictionaries(
 )
 
 
-def blocked(path, root):
+def blocked(path: Path, root: Path) -> bool:
     """True when a parent of path cannot hold children in this tree."""
-    while path != root and path != path.parent:
+    while path not in (root, path.parent):
         if path.is_symlink() or (path.exists() and not path.is_dir()):
             return True
         path = path.parent
     return False
 
 
-def materialize(root, spec):
+def materialize(root: Path, spec: dict[str, tuple[str, bytes | str]]) -> None:
     """Create spec entries, skipping any whose path collides with a parent."""
     for name in sorted(spec, key=lambda candidate: candidate.count("/")):
         kind, payload = spec[name]
@@ -686,7 +793,7 @@ def materialize(root, spec):
                 path.chmod(0o755)
 
 
-def snapshot(root):
+def snapshot(root: Path) -> dict[str, tuple[Any, ...]]:
     """Comparable description of a tree, including modes and link targets."""
     entries = {}
     for path in sorted(root.rglob("*")):
@@ -700,7 +807,7 @@ def snapshot(root):
     return entries
 
 
-def overlay_files(root):
+def overlay_files(root: Path) -> list[str]:
     """Independent model of the overlay inventory rule."""
     return sorted(
         path.relative_to(root).as_posix()
@@ -711,12 +818,14 @@ def overlay_files(root):
     )
 
 
-def regular(path):
+def regular(path: Path) -> bool:
     """Independent model of "a plain file with no symlinked path component"."""
     return path.is_file() and not path.is_symlink()
 
 
-def write_baseline(suite, component, baseline, old):
+def write_baseline(
+    suite: Path, component: str, baseline: dict[str, str], old: Path
+) -> None:
     lines = []
     for name in sorted(baseline):
         source = old / name
@@ -733,7 +842,15 @@ def write_baseline(suite, component, baseline, old):
 class Tree:
     """One generated (old, new, overlay, baseline) fixture on disk."""
 
-    def __init__(self, directory, old, new, overlay, baseline, component):
+    def __init__(
+        self,
+        directory: str,
+        old: dict[str, tuple[str, bytes | str]],
+        new: dict[str, tuple[str, bytes | str]],
+        overlay: dict[str, tuple[str, bytes | str]],
+        baseline: dict[str, str],
+        component: str,
+    ) -> None:
         self.root = Path(directory)
         self.suite = self.root / "suite"
         self.old = self.root / "old"
@@ -755,21 +872,23 @@ class Tree:
         write_baseline(self.suite, component, baseline, self.old)
 
     @property
-    def overlay(self):
+    def overlay(self) -> Path:
         return self.suite / "src" / self.component
 
     @property
-    def manifests(self):
+    def manifests(self) -> set[Path]:
         return {
             self.suite / "upstream/server.sha256",
             self.suite / "upstream/client.sha256",
         }
 
-    def plan(self, details=None):
+    def plan(
+        self, details: dict[str, Any] | None = None
+    ) -> tuple[dict[Path, bytes], list[str], list[str]]:
         return updater.merge_overlay(self.suite, self.old, self.new, details)
 
 
-def parse_manifest(data):
+def parse_manifest(data: bytes) -> list[tuple[str, str]]:
     lines = data.decode().splitlines()
     parsed = []
     for line in lines:
@@ -781,7 +900,9 @@ def parse_manifest(data):
 class OverlayDiscoveryTests(unittest.TestCase):
     @QUICK
     @given(spec=TREE_SPEC)
-    def test_inventory_matches_the_documented_rule(self, spec):
+    def test_inventory_matches_the_documented_rule(
+        self, spec: dict[str, tuple[str, bytes | str]]
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             materialize(root, spec)
@@ -789,7 +910,9 @@ class OverlayDiscoveryTests(unittest.TestCase):
 
     @QUICK
     @given(spec=TREE_SPEC)
-    def test_inventory_is_sorted_and_unique(self, spec):
+    def test_inventory_is_sorted_and_unique(
+        self, spec: dict[str, tuple[str, bytes | str]]
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             materialize(root, spec)
@@ -800,7 +923,11 @@ class OverlayDiscoveryTests(unittest.TestCase):
 
     @QUICK
     @given(old=TREE_SPEC, new=TREE_SPEC)
-    def test_upstream_changes_match_set_differences(self, old, new):
+    def test_upstream_changes_match_set_differences(
+        self,
+        old: dict[str, tuple[str, bytes | str]],
+        new: dict[str, tuple[str, bytes | str]],
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "t"
             root.mkdir()
@@ -816,21 +943,21 @@ class OverlayDiscoveryTests(unittest.TestCase):
             expected = []
             for name in sorted(old_names & new_names):
                 left, right = before / name, after / name
-                if left.is_symlink() or right.is_symlink():
-                    expected.append(name)
-                elif left.read_bytes() != right.read_bytes():
+                if (
+                    left.is_symlink()
+                    or right.is_symlink()
+                    or left.read_bytes() != right.read_bytes()
+                ):
                     expected.append(name)
             self.assertEqual(changes["modified"], expected)
-            self.assertEqual(
-                set(changes), {"added", "removed", "modified"}
-            )
+            self.assertEqual(set(changes), {"added", "removed", "modified"})
 
 
 class MergePlanTests(unittest.TestCase):
-    outcomes = collections.Counter()
+    outcomes: ClassVar[collections.Counter[str]] = collections.Counter()
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         print("\nmerge plan outcomes:", dict(cls.outcomes))
         for wanted in ("clean", "conflict"):
             assert cls.outcomes[wanted] > 0, (wanted, dict(cls.outcomes))
@@ -845,7 +972,14 @@ class MergePlanTests(unittest.TestCase):
         ),
         component=st.sampled_from(["server", "client"]),
     )
-    def test_plan_invariants(self, old, new, overlay, baseline, component):
+    def test_plan_invariants(
+        self,
+        old: dict[str, tuple[str, bytes | str]],
+        new: dict[str, tuple[str, bytes | str]],
+        overlay: dict[str, tuple[str, bytes | str]],
+        baseline: dict[str, str],
+        component: str,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             tree = Tree(directory, old, new, overlay, baseline, component)
             before = snapshot(tree.root)
@@ -900,7 +1034,7 @@ class MergePlanTests(unittest.TestCase):
         lines=st.integers(min_value=1, max_value=4),
         name=st.sampled_from(["a", "b", "d/e", "g/h/i"]),
     )
-    def test_overlapping_deltas_are_withheld(self, lines, name):
+    def test_overlapping_deltas_are_withheld(self, lines: int, name: str) -> None:
         tail = b"base\n" * (lines - 1)
         tree_spec = {
             "old": {name: ("file", b"base\n" + tail)},
@@ -946,7 +1080,14 @@ class MergePlanTests(unittest.TestCase):
         theirs=st.lists(CONTENT, min_size=1, max_size=5),
         modes=st.lists(st.sampled_from(["file", "exec"]), min_size=1, max_size=5),
     )
-    def test_clean_merge_then_repin_is_a_no_op(self, names, base, ours, theirs, modes):
+    def test_clean_merge_then_repin_is_a_no_op(
+        self,
+        names: list[str],
+        base: list[bytes],
+        ours: list[bytes],
+        theirs: list[bytes],
+        modes: list[str],
+    ) -> None:
         old, new, overlay, baseline = {}, {}, {}, {}
         for index, name in enumerate(names):
             mode = modes[index % len(modes)]
@@ -1006,7 +1147,10 @@ class MergePlanTests(unittest.TestCase):
             self.assertEqual(again[2], [], "repin after a clean merge reported work")
             self.assertEqual(again[1], [], "repin after a clean merge rewrote a file")
             self.assertEqual(
-                {path.relative_to(repinned).as_posix(): text for path, text in again[0].items()},
+                {
+                    path.relative_to(repinned).as_posix(): text
+                    for path, text in again[0].items()
+                },
                 {
                     path.relative_to(tree.suite).as_posix(): text
                     for path, text in writes.items()
@@ -1015,7 +1159,7 @@ class MergePlanTests(unittest.TestCase):
             )
 
 
-def resolvable_refusal(report, new):
+def resolvable_refusal(report: str, new: Path) -> bool:
     """Whether --apply-conflicts can finish this refusal without a human.
 
     Conflicts are written with diff3 markers; vanished or replaced upstream
@@ -1033,19 +1177,21 @@ def resolvable_refusal(report, new):
 
 
 class UpdateTransactionTests(unittest.TestCase):
-    outcomes = collections.Counter()
+    outcomes: ClassVar[collections.Counter[str]] = collections.Counter()
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         print("\ntransaction outcomes:", dict(cls.outcomes))
         for wanted in ("no-change", "review-required", "updated", "conflicts-written"):
             assert cls.outcomes[wanted] > 0, (wanted, dict(cls.outcomes))
 
-    def prepare(self, tree, same_revision=False):
+    def prepare(self, tree: Tree, same_revision: bool = False) -> dict[str, str]:
         prepare_suite(tree.suite, IDENTITIES[0])
         return IDENTITIES[0 if same_revision else 1]
 
-    def execute(self, tree, candidate, apply_conflicts):
+    def execute(
+        self, tree: Tree, candidate: dict[str, str], apply_conflicts: bool
+    ) -> tuple[int, dict[str, Any]]:
         return execute(
             tree.suite,
             tree.old,
@@ -1076,8 +1222,14 @@ class UpdateTransactionTests(unittest.TestCase):
         same_revision=False,
     )
     def test_update_is_atomic_and_idempotent(
-        self, overlay, baseline, old, new, apply_conflicts, same_revision
-    ):
+        self,
+        overlay: dict[str, tuple[str, bytes]],
+        baseline: dict[str, str],
+        old: dict[str, tuple[str, bytes | str]],
+        new: dict[str, tuple[str, bytes | str]],
+        apply_conflicts: bool,
+        same_revision: bool,
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             tree = Tree(directory, old, new, overlay, baseline, "server")
             candidate = self.prepare(tree, same_revision)
@@ -1103,17 +1255,28 @@ class UpdateTransactionTests(unittest.TestCase):
             self.assertEqual(pin["rev"], candidate["rev"])
             lock = json.loads((tree.suite / "flake.lock").read_text())
             self.assertEqual(lock["nodes"]["albedo"]["locked"]["rev"], "d" * 40)
-            self.assertEqual(lock["nodes"]["albedo"]["original"], {"url": "https://example.invalid/albedo"})
+            self.assertEqual(
+                lock["nodes"]["albedo"]["original"],
+                {"url": "https://example.invalid/albedo"},
+            )
             for path, content in details["conflicts"].items():
-                self.assertEqual((tree.suite / path.relative_to(tree.suite)).read_bytes(), content)
+                self.assertEqual(
+                    (tree.suite / path.relative_to(tree.suite)).read_bytes(), content
+                )
             for path in details["setAside"]:
                 self.assertFalse(path.exists(), "set-aside file was not removed")
             self.assertEqual(
                 report["status"],
-                "conflicts-written" if details["conflicts"] or details["setAside"] else "updated",
+                "conflicts-written"
+                if details["conflicts"] or details["setAside"]
+                else "updated",
             )
             self.assertLessEqual(
-                sum(1 for name in overlay_files(tree.overlay) if not (tree.overlay / name).exists()),
+                sum(
+                    1
+                    for name in overlay_files(tree.overlay)
+                    if not (tree.overlay / name).exists()
+                ),
                 len(details["setAside"]),
             )
 

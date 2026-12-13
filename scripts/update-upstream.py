@@ -7,6 +7,7 @@ step of the update is applied and the conflicted files carry diff3 markers.
 
 import argparse
 import collections
+import dataclasses
 import difflib
 import filecmp
 import hashlib
@@ -17,19 +18,22 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(*args, cwd=None):
-    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+def run(*args: str, cwd: Path | None = None) -> str:
+    return subprocess.check_output(  # noqa: S603  # argv lists built in this script
+        args, cwd=cwd, text=True
+    ).strip()
 
 
-def digest(path):
+def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def files(root):
+def files(root: Path) -> list[str]:
     return sorted(
         p.relative_to(root).as_posix()
         for p in root.rglob("*")
@@ -39,117 +43,175 @@ def files(root):
     )
 
 
-def regular(path):
+def regular(path: Path) -> bool:
     return path.is_file() and not any(p.is_symlink() for p in (path, *path.parents))
 
 
-def merge_overlay(suite, old, new, details=None):
+@dataclasses.dataclass
+class MergePlan:
+    """What merging the overlay would write, and what needs review."""
+
+    conflicts: dict[Path, bytes]
+    no_delta: list[str]
+    deleted: list[tuple[str, Path]]
+    # Suite files whose upstream path vanished or now collides: path -> reference.
+    set_aside: dict[Path, Path]
+    writes: dict[Path, bytes] = dataclasses.field(default_factory=dict)
+    merged: list[str] = dataclasses.field(default_factory=list)
+    unresolved: list[str] = dataclasses.field(default_factory=list)
+
+
+def read_baseline(manifest: Path) -> dict[str, str]:
+    baseline = {}
+    for line in manifest.read_text().splitlines():
+        checksum, name = line.split("  ", 1)
+        if name.startswith("/") or ".." in Path(name).parts:
+            raise ValueError(f"unsafe baseline path: {name}")
+        baseline[name] = checksum
+    return baseline
+
+
+def collides(theirs: Path, new: Path) -> bool:
+    return (
+        theirs.exists()
+        or theirs.is_symlink()
+        or any(
+            p.is_symlink() or (p.exists() and not p.is_dir())
+            for p in theirs.parents
+            if p != new.parent
+        )
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class Replacement:
+    """One suite file with its old and candidate upstream paths."""
+
+    label: str
+    ours: Path
+    base: Path
+    theirs: Path
+
+
+def plan_addition(plan: MergePlan, item: Replacement, new: Path) -> None:
+    """A suite-only file: upstream must not have gained the same path."""
+    label, ours, base, theirs = item.label, item.ours, item.base, item.theirs
+    if base.exists() or base.is_symlink():
+        plan.unresolved.append(
+            f"{label}: missing old baseline; refusing to bless drift"
+        )
+    elif collides(theirs, new):
+        plan.unresolved.append(f"{label}: upstream collides with suite-only addition")
+        if regular(theirs):
+            plan.set_aside[ours] = theirs
+
+
+def plan_merge(plan: MergePlan, item: Replacement) -> None:
+    """Three-way merge one replacement whose upstream file changed."""
+    label, ours, base, theirs = item.label, item.ours, item.base, item.theirs
+    if base.read_bytes() == theirs.read_bytes():
+        if ours.read_bytes() == theirs.read_bytes():
+            plan.no_delta.append(label)
+        return
+    if any(b"\0" in p.read_bytes() for p in (base, ours, theirs)):
+        plan.unresolved.append(f"{label}: binary change requires review")
+        return
+    result = subprocess.run(  # noqa: S603  # fixed git argv over planned paths
+        [  # noqa: S607  # git from the caller's PATH, as for the other tools
+            "git",
+            "merge-file",
+            "-p",
+            "--diff3",
+            *("-L", "suite", "-L", "old-upstream", "-L", "new-upstream"),
+            str(ours),
+            str(base),
+            str(theirs),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        plan.unresolved.append(
+            f"{label}: overlapping three-way conflict ({result.returncode}); "
+            "compare old/ours/candidate"
+        )
+        if result.returncode > 0:
+            plan.conflicts[ours] = result.stdout
+    else:
+        plan.writes[ours] = result.stdout
+        plan.merged.append(label)
+        if result.stdout == theirs.read_bytes():
+            plan.no_delta.append(label)
+
+
+def plan_file(
+    plan: MergePlan, item: Replacement, new: Path, checksum: str | None
+) -> bool:
+    """Plan one suite file; True when its new upstream file joins the baseline."""
+    label, ours, base, theirs = item.label, item.ours, item.base, item.theirs
+    if not regular(ours):
+        plan.unresolved.append(
+            f"{label}: suite symlink or non-regular file needs review"
+        )
+        return False
+    if checksum is None:
+        plan_addition(plan, item, new)
+        return False
+    if not regular(base) or digest(base) != checksum:
+        plan.unresolved.append(f"{label}: old pristine baseline mismatch")
+        return False
+    if not regular(theirs):
+        plan.unresolved.append(
+            f"{label}: upstream deletion, rename or type change; review destination/API"
+        )
+        plan.deleted.append((label, base))
+        if not (theirs.exists() or theirs.is_symlink()):
+            plan.set_aside[ours] = base
+        return False
+    if (base.stat().st_mode & 0o111) != (theirs.stat().st_mode & 0o111):
+        plan.unresolved.append(f"{label}: upstream executable mode change")
+        return False
+    return True
+
+
+def merge_overlay(
+    suite: Path, old: Path, new: Path, details: dict[str, Any] | None = None
+) -> tuple[dict[Path, bytes], list[str], list[str]]:
     """Plan every replacement before writing anything. Return writes and diagnostics.
 
     When given, details collects diff3 text for conflicts and replacements whose
     merged bytes equal the candidate upstream file (retirement candidates).
     """
-    writes, merged, unresolved, manifests = {}, [], [], {}
     details = {} if details is None else details
-    conflicts = details.setdefault("conflicts", {})
-    no_delta = details.setdefault("noDelta", [])
-    deleted = details.setdefault("deleted", [])
-    # Suite files whose upstream path vanished or now collides: path -> reference.
-    set_aside = details.setdefault("setAside", {})
+    plan = MergePlan(
+        conflicts=details.setdefault("conflicts", {}),
+        no_delta=details.setdefault("noDelta", []),
+        deleted=details.setdefault("deleted", []),
+        set_aside=details.setdefault("setAside", {}),
+    )
+    manifests = {}
     for component in ("server", "client"):
         overlay = suite / "src" / component
-        baseline = {}
-        for line in (
-            (suite / "upstream" / f"{component}.sha256").read_text().splitlines()
-        ):
-            checksum, name = line.split("  ", 1)
-            if name.startswith("/") or ".." in Path(name).parts:
-                raise ValueError(f"unsafe baseline path: {name}")
-            baseline[name] = checksum
+        manifest = suite / "upstream" / f"{component}.sha256"
+        baseline = read_baseline(manifest)
         names = files(overlay)
-        for name in sorted(set(baseline) - set(names)):
-            unresolved.append(f"{component}/{name}: baseline has no suite replacement")
+        plan.unresolved += [
+            f"{component}/{name}: baseline has no suite replacement"
+            for name in sorted(set(baseline) - set(names))
+        ]
         hashes = []
         for name in names:
-            ours, base, theirs = overlay / name, old / name, new / name
-            label = f"{component}/{name}"
-            if not regular(ours):
-                unresolved.append(
-                    f"{label}: suite symlink or non-regular file needs review"
-                )
-                continue
-            if name not in baseline:
-                if base.exists() or base.is_symlink():
-                    unresolved.append(
-                        f"{label}: missing old baseline; refusing to bless drift"
-                    )
-                elif (
-                    theirs.exists()
-                    or theirs.is_symlink()
-                    or any(
-                        p.is_symlink() or (p.exists() and not p.is_dir())
-                        for p in theirs.parents
-                        if p != new.parent
-                    )
-                ):
-                    unresolved.append(
-                        f"{label}: upstream collides with suite-only addition"
-                    )
-                    if regular(theirs):
-                        set_aside[ours] = theirs
-                continue
-            if not regular(base) or digest(base) != baseline[name]:
-                unresolved.append(f"{label}: old pristine baseline mismatch")
-                continue
-            if not regular(theirs):
-                unresolved.append(
-                    f"{label}: upstream deletion, rename or type change; review destination/API"
-                )
-                deleted.append((label, base))
-                if not (theirs.exists() or theirs.is_symlink()):
-                    set_aside[ours] = base
-                continue
-            if (base.stat().st_mode & 0o111) != (theirs.stat().st_mode & 0o111):
-                unresolved.append(f"{label}: upstream executable mode change")
-                continue
-            hashes.append(f"{digest(theirs)}  {name}\n")
-            if base.read_bytes() == theirs.read_bytes():
-                if ours.read_bytes() == theirs.read_bytes():
-                    no_delta.append(label)
-                continue
-            if any(b"\0" in p.read_bytes() for p in (base, ours, theirs)):
-                unresolved.append(f"{label}: binary change requires review")
-                continue
-            result = subprocess.run(
-                [
-                    "git",
-                    "merge-file",
-                    "-p",
-                    "--diff3",
-                    *("-L", "suite", "-L", "old-upstream", "-L", "new-upstream"),
-                    str(ours),
-                    str(base),
-                    str(theirs),
-                ],
-                capture_output=True,
-                check=False,
+            item = Replacement(
+                f"{component}/{name}", overlay / name, old / name, new / name
             )
-            if result.returncode:
-                unresolved.append(
-                    f"{label}: overlapping three-way conflict ({result.returncode}); compare old/ours/candidate"
-                )
-                if result.returncode > 0:
-                    conflicts[ours] = result.stdout
-            else:
-                writes[ours] = result.stdout
-                merged.append(label)
-                if result.stdout == theirs.read_bytes():
-                    no_delta.append(label)
-        manifests[suite / "upstream" / f"{component}.sha256"] = "".join(hashes).encode()
-    return writes | manifests, merged, unresolved
+            if plan_file(plan, item, new, baseline.get(name)):
+                hashes.append(f"{digest(item.theirs)}  {name}\n")
+                plan_merge(plan, item)
+        manifests[manifest] = "".join(hashes).encode()
+    return plan.writes | manifests, plan.merged, plan.unresolved
 
 
-def upstream_changes(old, new):
+def upstream_changes(old: Path, new: Path) -> dict[str, list[str]]:
     """Paths added, removed or modified between two pristine sources."""
     before, after = set(files(old)), set(files(new))
     modified = [
@@ -170,7 +232,9 @@ IDENTIFIER = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{6,}")
 SOURCE_SUFFIXES = {".erl", ".gleam", ".go", ".mjs", ".py", ".rs", ".ts"}
 
 
-def rename_hints(deleted, new, limit=3, rare=20):
+def rename_hints(
+    deleted: list[tuple[str, Path]], new: Path, limit: int = 3, rare: int = 20
+) -> dict[str, list[Any]]:
     """Rank candidate files by the share of a deleted file's rare identifiers they
     contain. Works across Erlang-to-Gleam ports where line similarity fails."""
     tokens = {
@@ -187,14 +251,19 @@ def rename_hints(deleted, new, limit=3, rare=20):
         if not wanted:
             continue
         ranked = sorted(
-            ((len(wanted & found) / len(wanted), name) for name, found in tokens.items()),
+            (
+                (len(wanted & found) / len(wanted), name)
+                for name, found in tokens.items()
+            ),
             reverse=True,
         )
-        hints[label] = [[round(score, 2), name] for score, name in ranked[:limit] if score]
+        hints[label] = [
+            [round(score, 2), name] for score, name in ranked[:limit] if score
+        ]
     return hints
 
 
-def port_patch(reference, ours, label):
+def port_patch(reference: Path, ours: Path, label: str) -> str:
     """The suite delta still to port, as a unified diff from its reference."""
     return "".join(
         difflib.unified_diff(
@@ -206,7 +275,13 @@ def port_patch(reference, ours, label):
     )
 
 
-def write_review(directory, conflicts, root, changes, set_aside=None):
+def write_review(
+    directory: Path,
+    conflicts: dict[Path, bytes],
+    root: Path,
+    changes: dict[str, list[str]],
+    set_aside: dict[Path, Path] | None = None,
+) -> None:
     """Write conflict merges, set-aside suite files with their port patches, and
     the upstream change list outside the checkout."""
     shutil.rmtree(directory, ignore_errors=True)
@@ -230,12 +305,12 @@ def write_review(directory, conflicts, root, changes, set_aside=None):
     )
 
 
-def source_expr(root):
+def source_expr(root: Path) -> str:
     # The locked upstream flake input, without evaluating the suite packages.
     return f"(builtins.getFlake {json.dumps(str(root))}).inputs.albedo"
 
 
-def source(root):
+def source(root: Path) -> tuple[dict[str, str], Path]:
     expr = source_expr(root)
     identity = json.loads(
         run(
@@ -247,18 +322,18 @@ def source(root):
             f"let s = {expr}; in {{ inherit (s) rev narHash; }}",
         )
     )
-    if not re.fullmatch("[0-9a-f]{40}", identity["rev"]):
+    if not re.fullmatch(r"[0-9a-f]{40}", identity["rev"]):
         raise ValueError("the albedo input must lock an exact 40-character revision")
-    path = Path(
-        run("nix", "eval", "--impure", "--raw", "--expr", f"({expr}).outPath")
-    )
+    path = Path(run("nix", "eval", "--impure", "--raw", "--expr", f"({expr}).outPath"))
     actual = run("nix", "hash", "path", str(path))
     if actual != identity["narHash"]:
-        raise ValueError("realized source NAR hash differs from the locked albedo input")
+        raise ValueError(
+            "realized source NAR hash differs from the locked albedo input"
+        )
     return identity, path
 
 
-def albedo_nodes(lock):
+def albedo_nodes(lock: dict[str, dict[str, Any]]) -> set[str]:
     """The albedo node and every node its inputs reach: upstream's own lock."""
     seen, stack = set(), ["albedo"]
     while stack:
@@ -270,8 +345,8 @@ def albedo_nodes(lock):
     return seen
 
 
-def check_lock(old, new):
-    def rest(lock):
+def check_lock(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> None:
+    def rest(lock: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         skip = albedo_nodes(lock)
         return {k: v for k, v in lock["nodes"].items() if k not in skip}
 
@@ -279,7 +354,7 @@ def check_lock(old, new):
         raise ValueError("Albedo update changed unrelated lock nodes")
 
 
-def apply(writes):
+def apply(writes: dict[Path, bytes | None]) -> None:
     """Rollback all files if applying the fully resolved plan fails.
 
     A None content deletes the file."""
@@ -299,7 +374,7 @@ def apply(writes):
         raise
 
 
-def sync_manifests(root):
+def sync_manifests(root: Path) -> int:
     """Rewrite both manifests for the current overlay, hashing pristine files
     of the already pinned source. Run after porting a
     suite change into another upstream file or retiring a replacement."""
@@ -318,10 +393,7 @@ def sync_manifests(root):
     return 0
 
 
-def update(root, rev, report, apply_conflicts=False):
-    report = report.resolve()
-    if report.is_relative_to(root.resolve()):
-        raise ValueError("report must be outside the checkout")
+def require_clean(root: Path) -> None:
     if (root / ".jj").exists():
         dirty = run("jj", "diff", "--summary", cwd=root)
     else:
@@ -330,6 +402,80 @@ def update(root, rev, report, apply_conflicts=False):
         )
     if dirty:
         raise ValueError("working copy must be clean; preserve existing changes first")
+
+
+def stage_lock(
+    root: Path, stage: Path, rev: str | None, old_lock: dict[str, Any]
+) -> dict[str, Any]:
+    """Copy the checkout to stage and lock its albedo input at the candidate."""
+    shutil.copytree(
+        root,
+        stage,
+        ignore=shutil.ignore_patterns(
+            ".git",
+            ".jj",
+            ".workspaces",
+            ".direnv",
+            ".hypothesis",
+            ".pytest_cache",
+            "result*",
+            "__pycache__",
+        ),
+    )
+    if rev:
+        if not re.fullmatch(r"[0-9a-f]{40}", rev):
+            raise ValueError("--rev must be an exact Albedo commit SHA")
+        url = old_lock["nodes"]["albedo"]["original"]["url"]
+        run(
+            "nix",
+            "flake",
+            "lock",
+            "--override-input",
+            "albedo",
+            f"git+{url}?rev={rev}",
+            cwd=stage,
+        )
+    else:
+        run("nix", "flake", "update", "albedo", cwd=stage)
+    new_lock = json.loads((stage / "flake.lock").read_text())
+    check_lock(old_lock, new_lock)
+    # Keep the original input URL for subsequent updates.
+    new_lock["nodes"]["albedo"]["original"] = old_lock["nodes"]["albedo"]["original"]
+    (stage / "flake.lock").write_text(json.dumps(new_lock, indent=2) + "\n")
+    return new_lock
+
+
+def merge_update(
+    root: Path, report: Path, old_source: Path, candidate: Path
+) -> tuple[dict[Path, bytes | None], dict[str, Any]]:
+    """Plan the overlay merge, write the review, and summarise both."""
+    details = {}
+    writes, merged, unresolved = merge_overlay(root, old_source, candidate, details)
+    conflicts, set_aside = details["conflicts"], details["setAside"]
+    changes = upstream_changes(old_source, candidate)
+    review = report.parent / (report.stem + "-review")
+    write_review(review, conflicts, root, changes, set_aside)
+    return writes, {
+        "merged": merged,
+        "unresolved": unresolved,
+        "oldSource": str(old_source),
+        "candidateSource": str(candidate),
+        "review": str(review),
+        "conflicts": [str(p.relative_to(root)) for p in conflicts],
+        "setAside": [str(p.relative_to(root)) for p in set_aside],
+        "noDelta": details["noDelta"],
+        "renameHints": rename_hints(details["deleted"], candidate),
+        "upstreamChanges": {k: len(v) for k, v in changes.items()},
+    } | {"_conflicts": conflicts, "_setAside": set_aside}
+
+
+def update(
+    root: Path, rev: str | None, report: Path, *, apply_conflicts: bool = False
+) -> int:
+    report = report.resolve()
+    if report.is_relative_to(root.resolve()):
+        raise ValueError("report must be outside the checkout")
+    require_clean(root)
     pin = json.loads((root / "upstream/pin.json").read_text())
     old_lock = json.loads((root / "flake.lock").read_text())
     old_identity, old_source = source(root)
@@ -337,40 +483,7 @@ def update(root, rev, report, apply_conflicts=False):
         raise ValueError("current pin does not match the locked albedo input")
     with tempfile.TemporaryDirectory(prefix="albedo-update-") as temporary:
         stage = Path(temporary) / "suite"
-        shutil.copytree(
-            root,
-            stage,
-            ignore=shutil.ignore_patterns(
-                ".git",
-                ".jj",
-                ".workspaces",
-                ".direnv",
-                ".hypothesis",
-                ".pytest_cache",
-                "result*",
-                "__pycache__",
-            ),
-        )
-        if rev:
-            if not re.fullmatch("[0-9a-f]{40}", rev):
-                raise ValueError("--rev must be an exact Albedo commit SHA")
-            url = old_lock["nodes"]["albedo"]["original"]["url"]
-            run(
-                "nix",
-                "flake",
-                "lock",
-                "--override-input",
-                "albedo",
-                f"git+{url}?rev={rev}",
-                cwd=stage,
-            )
-        else:
-            run("nix", "flake", "update", "albedo", cwd=stage)
-        new_lock = json.loads((stage / "flake.lock").read_text())
-        check_lock(old_lock, new_lock)
-        # Keep the original input URL for subsequent updates.
-        new_lock["nodes"]["albedo"]["original"] = old_lock["nodes"]["albedo"]["original"]
-        (stage / "flake.lock").write_text(json.dumps(new_lock, indent=2) + "\n")
+        new_lock = stage_lock(root, stage, rev, old_lock)
         identity, candidate = source(stage)
         summary = {
             "oldAlbedo": old_identity,
@@ -380,24 +493,9 @@ def update(root, rev, report, apply_conflicts=False):
             "status": "no-change",
         }
         if identity != old_identity:
-            details = {}
-            writes, summary["merged"], summary["unresolved"] = merge_overlay(
-                root, old_source, candidate, details
-            )
-            conflicts, set_aside = details["conflicts"], details["setAside"]
-            changes = upstream_changes(old_source, candidate)
-            review = report.parent / (report.stem + "-review")
-            write_review(review, conflicts, root, changes, set_aside)
-            summary |= {
-                "oldSource": str(old_source),
-                "candidateSource": str(candidate),
-                "review": str(review),
-                "conflicts": [str(p.relative_to(root)) for p in conflicts],
-                "setAside": [str(p.relative_to(root)) for p in set_aside],
-                "noDelta": details["noDelta"],
-                "renameHints": rename_hints(details["deleted"], candidate),
-                "upstreamChanges": {k: len(v) for k, v in changes.items()},
-            }
+            writes, merge = merge_update(root, report, old_source, candidate)
+            conflicts, set_aside = merge.pop("_conflicts"), merge.pop("_setAside")
+            summary |= merge
             # Text conflicts are finished in place and vanished or colliding
             # replacements are set aside; any other reason needs review first.
             in_place = apply_conflicts and len(conflicts) + len(set_aside) == len(
@@ -423,7 +521,7 @@ def update(root, rev, report, apply_conflicts=False):
         return 2 if summary["unresolved"] else 0
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--rev", help="exact Albedo commit; default resolves the albedo input once"
@@ -446,7 +544,7 @@ def main():
         if args.sync_manifests:
             return sync_manifests(ROOT)
         return update(
-            ROOT, args.rev, args.report.resolve(), args.apply_conflicts
+            ROOT, args.rev, args.report.resolve(), apply_conflicts=args.apply_conflicts
         )
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         if not args.report.resolve().is_relative_to(ROOT.resolve()):

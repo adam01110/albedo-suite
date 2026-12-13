@@ -53,7 +53,10 @@ fn mode_name(mode: Mode) -> String {
 fn probe(mode: Mode) -> List(#(String, Json)) {
   case mode {
     Answer(v) -> [#("mode", json.string("value")), #("v", v)]
-    Fail(message) -> [#("mode", json.string("error")), #("e", json.string(message))]
+    Fail(message) -> [
+      #("mode", json.string("error")),
+      #("e", json.string(message)),
+    ]
     Foreign -> [#("mode", json.string("proto"))]
     Junk(raw) -> [#("mode", json.string("raw")), #("raw", json.string(raw))]
     Die -> [#("mode", json.string("die"))]
@@ -126,19 +129,19 @@ fn value(depth: Int) -> qcheck.Generator(Json) {
 }
 
 fn mode() -> qcheck.Generator(Mode) {
-  qcheck.from_generators(
-    qcheck.map(value(2), Answer),
-    [
-      qcheck.map(text(), Fail),
-      qcheck.return(Foreign),
-      // Text that is no JSON, whatever it says.
-      qcheck.generic_list(pick(["x", "{", "}", "\"", "1", " "]), qcheck.bounded_int(0, 6))
-        |> qcheck.map(string.concat)
-        |> qcheck.map(fn(raw) { Junk("not json " <> raw) }),
-      qcheck.return(Die),
-      qcheck.return(Echo),
-    ],
-  )
+  qcheck.from_generators(qcheck.map(value(2), Answer), [
+    qcheck.map(text(), Fail),
+    qcheck.return(Foreign),
+    // Text that is no JSON, whatever it says.
+    qcheck.generic_list(
+      pick(["x", "{", "}", "\"", "1", " "]),
+      qcheck.bounded_int(0, 6),
+    )
+      |> qcheck.map(string.concat)
+      |> qcheck.map(fn(raw) { Junk("not json " <> raw) }),
+    qcheck.return(Die),
+    qcheck.return(Echo),
+  ])
 }
 
 /// A history of requests to one worker, honouring how the corpus concentrates:
@@ -218,44 +221,45 @@ fn check_step(index: Int, mode: Mode, reply: Result(String, String)) -> Nil {
 
 pub fn main() -> Nil {
   lifecycle()
-  proptest.check("every request is answered by its own request", 4, history(), fn(modes) {
-    let probes =
-      list.index_map(modes, fn(mode, index) {
-        proptest.bump(case index {
-          0 -> "first"
-          _ -> "after"
-        })
-        json.object(probe(mode)) |> json.to_string
-      })
-    let _ =
-      list.index_map(list.zip(modes, scenario(probes)), fn(step, index) {
-        check_step(index, step.0, step.1)
-      })
-    Nil
-  })
-  // A worker that died is replaced, so the request after any history answers.
   proptest.check(
-    "a worker answers after any history",
-    2,
+    "every request is answered by its own request",
+    4,
     history(),
     fn(modes) {
-      proptest.bump("recovery")
-      let probes = list.map(modes, fn(mode) { json.object(probe(mode)) |> json.to_string })
-      scenario(probes)
-      let fresh = [json.object(probe(Answer(json.int(7)))) |> json.to_string]
-      case scenario(fresh) {
-        [Ok(encoded)] ->
-          case json.parse(encoded, decode.int) {
-            Ok(7) -> Nil
-            _ -> panic as { "the request after a history answered " <> encoded }
-          }
-        other ->
-          panic as {
-            "the request after a history gave " <> string.inspect(other)
-          }
-      }
+      let probes =
+        list.index_map(modes, fn(mode, index) {
+          proptest.bump(case index {
+            0 -> "first"
+            _ -> "after"
+          })
+          json.object(probe(mode)) |> json.to_string
+        })
+      let _ =
+        list.index_map(list.zip(modes, scenario(probes)), fn(step, index) {
+          check_step(index, step.0, step.1)
+        })
+      Nil
     },
   )
+  // A worker that died is replaced, so the request after any history answers.
+  proptest.check("a worker answers after any history", 2, history(), fn(modes) {
+    proptest.bump("recovery")
+    let probes =
+      list.map(modes, fn(mode) { json.object(probe(mode)) |> json.to_string })
+    scenario(probes)
+    let fresh = [json.object(probe(Answer(json.int(7)))) |> json.to_string]
+    case scenario(fresh) {
+      [Ok(encoded)] ->
+        case json.parse(encoded, decode.int) {
+          Ok(7) -> Nil
+          _ -> panic as { "the request after a history answered " <> encoded }
+        }
+      other ->
+        panic as { "the request after a history gave " <> string.inspect(other) }
+    }
+  })
   stop()
-  io.println("FFF worker lifecycle: every generated request kept its own answer")
+  io.println(
+    "FFF worker lifecycle: every generated request kept its own answer",
+  )
 }

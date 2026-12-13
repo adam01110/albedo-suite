@@ -1,19 +1,19 @@
 """Remote bundle publication stays atomic when another connection wins."""
 
-from concurrent.futures import ThreadPoolExecutor
 import importlib
 import io
-from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 ssh = importlib.import_module("albedo_ssh")
 
 
 class RemoteStagingTests(unittest.TestCase):
-    def archive(self, directory_mode):
+    def archive(self, directory_mode: int) -> bytes:
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode="w") as archive:
             for name in (".", "albedo_bridge.py", "nested", "nested/module.py"):
@@ -29,14 +29,15 @@ class RemoteStagingTests(unittest.TestCase):
                     archive.addfile(entry, io.BytesIO(content))
         return data.getvalue()
 
-    def stage(self, target, archive):
-        return subprocess.run(
-            ["sh", "-c", ssh.stage_script(str(target))],
+    def stage(self, target: Path, archive: bytes) -> subprocess.CompletedProcess:
+        return subprocess.run(  # noqa: S603  # the staging script under test
+            ["sh", "-c", ssh.stage_script(str(target))],  # noqa: S607  # sh from the check's PATH
             input=archive,
             capture_output=True,
+            check=False,
         )
 
-    def assert_complete(self, root, target):
+    def assert_complete(self, root: Path, target: Path) -> None:
         self.assertEqual(sorted(p.name for p in root.iterdir()), [target.name])
         self.assertEqual(
             sorted(str(p.relative_to(target)) for p in target.rglob("*")),
@@ -44,7 +45,7 @@ class RemoteStagingTests(unittest.TestCase):
         )
         self.assertEqual((target / "albedo_bridge.py").read_bytes(), b"bundle source\n")
 
-    def test_duplicate_stages_never_nest_or_fail_cleanup(self):
+    def test_duplicate_stages_never_nest_or_fail_cleanup(self) -> None:
         for mode in (0o555, 0o755):
             with (
                 self.subTest(mode=oct(mode)),
@@ -55,7 +56,9 @@ class RemoteStagingTests(unittest.TestCase):
                 data = self.archive(mode)
                 # One publisher wins the rename; the losers must not fail.
                 with ThreadPoolExecutor(max_workers=4) as pool:
-                    results = list(pool.map(lambda _: self.stage(target, data), range(4)))
+                    results = list(
+                        pool.map(lambda _: self.stage(target, data), range(4))  # noqa: B023  # the pool finishes within this iteration
+                    )
                 for result in results:
                     self.assertEqual(result.returncode, 0, result.stderr.decode())
                 self.assert_complete(root, target)
@@ -64,7 +67,7 @@ class RemoteStagingTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr.decode())
                     self.assert_complete(root, target)
 
-    def test_existing_incomplete_bundle_is_not_accepted(self):
+    def test_existing_incomplete_bundle_is_not_accepted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "bundle"
             target.mkdir()

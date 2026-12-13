@@ -4,10 +4,10 @@ import asyncio
 import importlib
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -26,9 +26,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.temp.name).resolve()  # noqa: ASYNC240  # setup before the code under test runs
         self.fs = file_plugin.Files()
         self.control = self.root / "control.json"
         self.control.write_text(json.dumps({"mode": "uppercase"}))
@@ -52,7 +52,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         lsp_plugin._STATE.manager = None
         self.managers = []
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         for manager in self.managers:
             await manager.close()
         lsp_plugin._STATE.manager = self.old_manager
@@ -63,12 +63,12 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         formatter._STATE.versions.clear()
         self.temp.cleanup()
 
-    def write(self, name="a.py", content="lower\n"):
+    def write(self, name: str = "a.py", content: str = "lower\n") -> Path:
         path = self.root / name
         self.fs.write(str(path), content)
         return path
 
-    def lsp(self):
+    def lsp(self) -> Lsp:
         self.log = self.root / "lsp.jsonl"
         manager = Lsp(
             {
@@ -95,7 +95,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         lsp_plugin._STATE.manager = manager
         return manager
 
-    async def test_batch_edit_records_only_the_committed_result(self):
+    async def test_batch_edit_records_only_the_committed_result(self) -> None:
         manager = self.lsp()
         path = self.root / "batch.py"
         path.write_text("one two\n")
@@ -117,7 +117,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((formatter._STATE.pending, manager.pending), before)
         self.assertIn(other, formatter._STATE.pending)
 
-    async def test_completed_manual_formatter_is_adopted(self):
+    async def test_completed_manual_formatter_is_adopted(self) -> None:
         path = self.write()
         path.write_text("EXTERNALLY FORMATTED\n")
         result = await self.fs.check()
@@ -128,7 +128,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.fs.check())["status"], "idle")
         self.assertEqual((await self.fs.check())["formatting"]["status"], "idle")
 
-    async def test_explicit_scope_enrolls_shell_paths_and_leaves_pending(self):
+    async def test_explicit_scope_enrolls_shell_paths_and_leaves_pending(self) -> None:
         first = self.write()
         second = self.write("b.py")
         shell = self.root / "shell.py"
@@ -142,7 +142,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["pending"]["formatting"], [str(second)])
         self.assertEqual(shell.read_text(), "SHELL\n")
 
-    async def test_both_stages_check_formatted_bytes_in_one_call(self):
+    async def test_both_stages_check_formatted_bytes_in_one_call(self) -> None:
         self.lsp()
         path = self.write(content="bad\n")
         (self.root / "unrelated.py").write_text("BAD")
@@ -162,7 +162,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["diagnostics"]["checked"], [str(path)])
         self.assertEqual((await self.fs.check())["status"], "idle")
 
-    async def test_failed_formatting_skips_diagnostics_and_retains_work(self):
+    async def test_failed_formatting_skips_diagnostics_and_retains_work(self) -> None:
         manager = self.lsp()
         path = self.write()
         self.control.write_text(json.dumps({"mode": "failure", "diagnostic": "failed"}))
@@ -180,7 +180,9 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(formatter._STATE.pending)
         self.assertFalse(manager.pending)
 
-    async def test_linting_reads_formatted_output_and_skips_failed_formatting(self):
+    async def test_linting_reads_formatted_output_and_skips_failed_formatting(
+        self,
+    ) -> None:
         linter.configure(
             {
                 "linters": {
@@ -190,7 +192,10 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
                             str(FIXTURES / "linter-fixture.py"),
                             "regex",
                         ],
-                        "pattern": r"^(?P<path>[^:\n]+):(?P<line>\d+):\d+: \w+\[[^\]]+\]: (?P<message>.*)$",
+                        "pattern": (
+                            r"^(?P<path>[^:\n]+):(?P<line>\d+):\d+: "
+                            r"\w+\[[^\]]+\]: (?P<message>.*)$"
+                        ),
                     }
                 },
                 "chains": {".py": ["fake"]},
@@ -211,7 +216,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["linting"]["status"], "skipped")
         self.assertEqual(result["pending"]["linting"], [str(path)])
 
-    async def test_disabled_remote_and_unmatched_do_not_fabricate_passes(self):
+    async def test_disabled_remote_and_unmatched_do_not_fabricate_passes(self) -> None:
         formatter._STATE.root = None
         result = await self.fs.check()
         self.assertEqual(result["status"], "disabled")
@@ -225,11 +230,11 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "unmatched")
         self.assertIsNone(result["clean"])
 
-    async def test_post_start_external_edit_is_never_overwritten(self):
+    async def test_post_start_external_edit_is_never_overwritten(self) -> None:
         path = self.write()
 
-        async def edit(argv, cwd, **kwargs):
-            Path(argv[-1]).write_text("FORMATTED")
+        async def edit(argv: list[str], cwd: Path, **kwargs: bool | None) -> None:
+            Path(argv[-1]).write_text("FORMATTED")  # noqa: ASYNC240  # stand-in for the subprocess; blocking I/O keeps the batch deterministic
             path.write_text("USER EDIT")
 
         with patch.object(formatter, "_run", edit):
@@ -240,10 +245,12 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(str(path), result["conflicts"])
         self.assertFalse(list(self.root.glob("albedo-format-*")))
 
-    async def test_same_bytes_new_edit_generation_is_not_lost(self):
+    async def test_same_bytes_new_edit_generation_is_not_lost(self) -> None:
         path = self.write()
 
-        async def record_again(argv, cwd, **kwargs):
+        async def record_again(
+            argv: list[str], cwd: Path, **kwargs: bool | None
+        ) -> None:
             formatter.record(path)
 
         with patch.object(formatter, "_run", record_again):
@@ -252,11 +259,11 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(path, formatter._STATE.pending)
         self.assertIn("edited during", result["formatting"]["error"])
 
-    async def test_two_files_instances_serialize_whole_batches(self):
+    async def test_two_files_instances_serialize_whole_batches(self) -> None:
         self.write()
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def blocked(argv, cwd, **kwargs):
+        async def blocked(argv: list[str], cwd: Path, **kwargs: bool | None) -> None:
             entered.set()
             await release.wait()
 
@@ -271,11 +278,13 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(one["ok"], one)
         self.assertEqual(two["status"], "idle")
 
-    async def test_new_paths_arriving_during_batch_remain_pending(self):
+    async def test_new_paths_arriving_during_batch_remain_pending(self) -> None:
         self.write()
         extra = self.root / "extra.py"
 
-        async def write_extra(argv, cwd, **kwargs):
+        async def write_extra(
+            argv: list[str], cwd: Path, **kwargs: bool | None
+        ) -> None:
             self.fs.write(str(extra), "new")
 
         with patch.object(formatter, "_run", write_extra):
@@ -283,7 +292,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["pending"]["formatting"], [str(extra)])
 
-    async def test_lsp_only_rechecks_entire_batch_stability(self):
+    async def test_lsp_only_rechecks_entire_batch_stability(self) -> None:
         for timing in ("after_first", "before_second"):
             with self.subTest(timing=timing):
                 formatter._STATE.root = None
@@ -293,9 +302,9 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
                 order = list(manager.pending)
                 target = order[0] if timing == "after_first" else order[1]
 
-                async def diagnose(path, **kwargs):
-                    if path == (order[1] if timing == "after_first" else order[0]):
-                        target.write_text("NEW UNCHECKED")
+                async def diagnose(path: Path, **kwargs: str) -> dict[str, list[Any]]:
+                    if path == (order[1] if timing == "after_first" else order[0]):  # noqa: B023  # called within this iteration
+                        target.write_text("NEW UNCHECKED")  # noqa: B023  # called within this iteration
                     return {"diagnostics": []}
 
                 with patch.object(manager, "diagnostics", diagnose):
@@ -306,12 +315,12 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(target, manager.pending)
                 await manager.close()
 
-    async def test_cancel_after_formatting_requeues_and_cleans_versions(self):
+    async def test_cancel_after_formatting_requeues_and_cleans_versions(self) -> None:
         manager = self.lsp()
         first, second = self.write(), self.write("b.py")
         entered = asyncio.Event()
 
-        async def blocked(path, **kwargs):
+        async def blocked(path: Path, **kwargs: str) -> dict[str, list[Any]]:
             if path == list(manager.pending)[-1]:
                 first.write_text("USER CHANGE")
                 entered.set()
@@ -330,7 +339,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(second, manager.pending)
         self.assertTrue(set(formatter._STATE.versions) <= set(formatter._STATE.pending))
 
-    async def test_capacity_rejection_has_no_tracking_side_effects(self):
+    async def test_capacity_rejection_has_no_tracking_side_effects(self) -> None:
         path = self.root / "extra.py"
         path.write_text("extra")
         for index in range(1024):
@@ -353,15 +362,17 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.pending, before)
         self.assertFalse(manager.overflow)
 
-    async def test_partial_formatting_success_is_not_lost_on_later_failure(self):
+    async def test_partial_formatting_success_is_not_lost_on_later_failure(
+        self,
+    ) -> None:
         manager = self.lsp()
         first, second = self.write(), self.write("b.py")
 
-        async def partial(argv, cwd, **kwargs):
+        async def partial(argv: list[str], cwd: Path, **kwargs: bool | None) -> None:
             staged = Path(argv[-1])
             if staged.name == "b.py":
                 raise ValueError("later formatter failed")
-            staged.write_text(staged.read_text().upper())
+            staged.write_text(staged.read_text().upper())  # noqa: ASYNC240  # stand-in for the subprocess; blocking I/O keeps the batch deterministic
 
         with patch.object(formatter, "_run", partial):
             result = await self.fs.check()
@@ -372,7 +383,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(manager.pending), {first, second})
         self.assertFalse(self.log.exists())
 
-    async def test_secret_store_is_refused_by_edit_and_write(self):
+    async def test_secret_store_is_refused_by_edit_and_write(self) -> None:
         home = self.root / "albedo-home"
         home.mkdir()
         creds = home / "creds.json"
@@ -398,7 +409,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(creds.read_text().count("rt-fake"), 2)
         self.assertNotIn("REPLACED", creds.read_text())
 
-    async def test_symlink_edit_and_write_track_the_canonical_file(self):
+    async def test_symlink_edit_and_write_track_the_canonical_file(self) -> None:
         manager = self.lsp()
         real = self.root / "real.py"
         real.write_text("alpha\n")
@@ -420,7 +431,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(formatter._STATE.pending), {real})
         self.assertEqual(set(manager.pending), {real})
 
-    async def test_symlink_escape_remains_visible_to_checks(self):
+    async def test_symlink_escape_remains_visible_to_checks(self) -> None:
         manager = self.lsp()
         with tempfile.TemporaryDirectory() as outside:
             real = Path(outside) / "outside.py"
@@ -434,7 +445,7 @@ class FilesCheckTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result["ok"], result)
             self.assertIn("without symlinks", result["error"])
 
-    async def test_invalid_paths_rejected_without_enrollment(self):
+    async def test_invalid_paths_rejected_without_enrollment(self) -> None:
         path = self.write()
         link = self.root / "link.py"
         link.symlink_to(path)

@@ -43,15 +43,12 @@ fn pick(values: List(a)) -> qcheck.Generator(a) {
 }
 
 fn flag() -> qcheck.Generator(Flag) {
-  qcheck.from_weighted_generators(
-    #(6, qcheck.return(Missing)),
-    [
-      #(2, qcheck.return(Flag(True))),
-      #(3, qcheck.return(Flag(False))),
-      // A raw JSON value in place of the flag.
-      #(1, pick(["null", "3", "\"no\"", "[]"]) |> qcheck.map(Other)),
-    ],
-  )
+  qcheck.from_weighted_generators(#(6, qcheck.return(Missing)), [
+    #(2, qcheck.return(Flag(True))),
+    #(3, qcheck.return(Flag(False))),
+    // A raw JSON value in place of the flag.
+    #(1, pick(["null", "3", "\"no\"", "[]"]) |> qcheck.map(Other)),
+  ])
 }
 
 fn optional(values: List(a)) -> qcheck.Generator(Option(a)) {
@@ -62,13 +59,10 @@ fn optional(values: List(a)) -> qcheck.Generator(Option(a)) {
 }
 
 fn model_field() -> qcheck.Generator(Option(String)) {
-  qcheck.from_weighted_generators(
-    #(8, pick(["m1", "m2"]) |> qcheck.map(Some)),
-    [
-      #(1, qcheck.return(Some(""))),
-      #(1, qcheck.return(None)),
-    ],
-  )
+  qcheck.from_weighted_generators(#(8, pick(["m1", "m2"]) |> qcheck.map(Some)), [
+    #(1, qcheck.return(Some(""))),
+    #(1, qcheck.return(None)),
+  ])
 }
 
 fn protocol_field() -> qcheck.Generator(Option(String)) {
@@ -80,10 +74,9 @@ fn protocol_field() -> qcheck.Generator(Option(String)) {
 
 fn saved_generator() -> qcheck.Generator(Saved) {
   qcheck.map6(
-    qcheck.from_weighted_generators(
-      #(8, pick(["openai", "anthropic-api"])),
-      [#(2, pick(["bedrock", "zed", ""]))],
-    ),
+    qcheck.from_weighted_generators(#(8, pick(["openai", "anthropic-api"])), [
+      #(2, pick(["bedrock", "zed", ""])),
+    ]),
     model_field(),
     protocol_field(),
     optional(["messages", "converse", "text"]),
@@ -103,17 +96,13 @@ pub type Document {
 fn named_generator() -> qcheck.Generator(Document) {
   qcheck.map3(
     qcheck.generic_list(saved_generator(), qcheck.bounded_int(0, 5)),
-    qcheck.from_weighted_generators(
-      #(6, qcheck.return(None)),
-      [
-        #(2, pick(["p0", "p1", ""]) |> qcheck.map(Some)),
-        #(2, qcheck.return(Some("ghost"))),
-      ],
-    ),
-    qcheck.from_weighted_generators(
-      #(9, qcheck.return("")),
-      [#(1, pick(["p0", "p1"]))],
-    ),
+    qcheck.from_weighted_generators(#(6, qcheck.return(None)), [
+      #(2, pick(["p0", "p1", ""]) |> qcheck.map(Some)),
+      #(2, qcheck.return(Some("ghost"))),
+    ]),
+    qcheck.from_weighted_generators(#(9, qcheck.return("")), [
+      #(1, pick(["p0", "p1"])),
+    ]),
     fn(entries, active, drop) {
       // Names follow position, so each saved name is unique.
       let profiles =
@@ -129,10 +118,9 @@ fn named_generator() -> qcheck.Generator(Document) {
 
 fn case_generator() -> qcheck.Generator(Document) {
   let legacy =
-    qcheck.from_weighted_generators(
-      #(9, qcheck.return(False)),
-      [#(1, qcheck.return(True))],
-    )
+    qcheck.from_weighted_generators(#(9, qcheck.return(False)), [
+      #(1, qcheck.return(True)),
+    ])
   qcheck.bind(legacy, fn(legacy) {
     case legacy {
       True ->
@@ -153,10 +141,13 @@ fn json_text(value: String) -> String {
 fn flag_fields(flag: Flag) -> List(String) {
   case flag {
     Missing -> []
-    Flag(value) -> ["\"enabled\":" <> case value {
-      True -> "true"
-      False -> "false"
-    }]
+    Flag(value) -> [
+      "\"enabled\":"
+      <> case value {
+        True -> "true"
+        False -> "false"
+      },
+    ]
     Other(raw) -> ["\"enabled\":" <> raw]
   }
 }
@@ -325,7 +316,11 @@ fn expect_kind(what: String, found: Kind, expected: Kind) -> Nil {
     True -> Nil
     False ->
       panic as {
-        what <> ": found " <> describe(found) <> ", expected " <> describe(expected)
+        what
+        <> ": found "
+        <> describe(found)
+        <> ", expected "
+        <> describe(expected)
       }
   }
 }
@@ -400,9 +395,7 @@ fn check_named(home: String, wanted: List(#(String, Kind))) -> Nil {
             case provider.name == want.0 {
               True -> Nil
               False ->
-                panic as {
-                  "named(" <> want.0 <> ") answered another profile"
-                }
+                panic as { "named(" <> want.0 <> ") answered another profile" }
             }
           Error(failure) ->
             panic as {
@@ -415,9 +408,7 @@ fn check_named(home: String, wanted: List(#(String, Kind))) -> Nil {
       Unusable ->
         case found {
           Ok(_) ->
-            panic as {
-              "named(" <> want.0 <> ") accepted an unusable profile"
-            }
+            panic as { "named(" <> want.0 <> ") accepted an unusable profile" }
           Error(configuration.Disabled) ->
             panic as {
               "named(" <> want.0 <> ") called an unusable profile disabled"
@@ -448,14 +439,14 @@ fn check_active(
     Ok(provider) ->
       case kind_of(wanted, provider.name) {
         Some(Usable) -> Nil
-        _ ->
-          panic as "active() answered a profile the model calls unusable"
+        _ -> panic as "active() answered a profile the model calls unusable"
       }
     Error(failure) ->
       case chosen {
         Some(Usable) ->
           panic as {
-            "active() refused a usable profile: " <> configuration.explain(failure)
+            "active() refused a usable profile: "
+            <> configuration.explain(failure)
           }
         _ -> Nil
       }
@@ -484,7 +475,8 @@ pub fn main() -> Nil {
     20,
     case_generator(),
     fn(document) {
-      let home = "/tmp/albedo-proptest-avail-" <> int.to_string(proptest.unique())
+      let home =
+        "/tmp/albedo-proptest-avail-" <> int.to_string(proptest.unique())
       proptest.remove_tree(home)
       proptest.putenv("ALBEDO_HOME", home)
       proptest.write_file(

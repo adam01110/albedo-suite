@@ -11,19 +11,19 @@ plugins over it:
       python -m unittest discover -s test -p api_docs_property_test.py -v
 """
 
-from __future__ import annotations
-
 import asyncio
 import importlib
 import unittest
 from typing import Any
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from suite_paths import hypothesis_profiles, use_python_source
 
 cases = hypothesis_profiles().cases
 use_python_source()
 
-from hypothesis import given, settings, strategies as st  # noqa: E402
 
 api_docs_module: Any = importlib.import_module("albedo_plugins.api_docs")
 ApiDocs = api_docs_module.ApiDocs
@@ -33,7 +33,7 @@ ApiDocsSetup = api_docs_module.setup
 class HostError(RuntimeError):
     """What `api.HostError` looks like from a plugin."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
 
@@ -58,14 +58,19 @@ class ApiDocsWrapperTests(unittest.IsolatedAsyncioTestCase):
 
     @settings(max_examples=cases(100))
     @given(topic=st.sampled_from(["agents", "mail"]), repeats=st.integers(1, 3))
-    def test_read_returns_complete_text_every_time(self, topic: str, repeats: int) -> None:
+    def test_read_returns_complete_text_every_time(
+        self, topic: str, repeats: int
+    ) -> None:
         async def drive() -> list[Any]:
             api = ApiDocs(self.host)
             return [await api.read(topic) for _ in range(repeats)]
 
         answers = asyncio.run(drive())
         for answer in answers:
-            self.assertEqual(str(answer), {"agents": "AGENTS REFERENCE", "mail": "MAIL REFERENCE"}[topic])
+            self.assertEqual(
+                str(answer),
+                {"agents": "AGENTS REFERENCE", "mail": "MAIL REFERENCE"}[topic],
+            )
             self.assertEqual(answer.content, str(answer))
             self.assertEqual(answer.text, str(answer))
 
@@ -79,7 +84,9 @@ class ApiDocsWrapperTests(unittest.IsolatedAsyncioTestCase):
                     await api.read(topic)
                 except HostError:
                     raised += 1
-            bindings = ApiDocsSetup(type("Api", (), {"host": self.host, "HostError": HostError})())
+            bindings = ApiDocsSetup(
+                type("Api", (), {"host": self.host, "HostError": HostError})()
+            )
             assert bindings["ApiDocsError"] is HostError
             assert isinstance(bindings["api_docs"], ApiDocs)
             return topics, raised

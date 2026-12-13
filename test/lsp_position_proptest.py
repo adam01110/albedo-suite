@@ -1,10 +1,11 @@
-"""Property tests for the LSP tools' positions, sync payloads and diagnostics.
+r"""Property tests for the LSP tools' positions, sync payloads and diagnostics.
 
 Run with a Python that has hypothesis, and point PYTHONPATH and
 ALBEDO_LSP_SOURCE at a writable copy of upstream ``python/`` with
 ``src/server/python`` copied over it:
 
     PYTHONPATH=<copy> ALBEDO_LSP_SOURCE=<copy> \
+    ALBEDO_UPSTREAM_SOURCE=<pristine upstream> \
     python3 test/lsp_position_proptest.py
 
 The oracles do not call the code under test: line contents come from an
@@ -17,19 +18,21 @@ Excluded on purpose (known ambiguities, not assertions): lone CR line endings
 eviction order once 32 files are open.
 """
 
-from __future__ import annotations
-
 import asyncio
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+
+from suite_paths import hypothesis_profiles
 
 SOURCE = Path(
     os.environ.get(
@@ -38,15 +41,11 @@ SOURCE = Path(
     )
 )
 sys.path.insert(0, str(SOURCE))
-from albedo_lsp import Lsp, LspError  # noqa: E402
+from albedo_lsp import Lsp, LspError  # noqa: E402  # imports from the tree put on sys.path above
 
-EXAMPLES = int(os.environ.get("PROPTEST_COUNT", "200"))
-SEED = os.environ.get("PROPTEST_SEED")
+cases = hypothesis_profiles().cases
 SETTINGS = settings(
-    max_examples=EXAMPLES,
-    deadline=None,
-    derandomize=bool(SEED),
-    database=None,
+    max_examples=cases(200),
     suppress_health_check=[
         HealthCheck.too_slow,
         HealthCheck.data_too_large,
@@ -92,8 +91,7 @@ def boundaries(line: str) -> list[int]:
 
 CONTENT = st.text(
     alphabet=st.sampled_from(
-        list("ab \t_0123;()[]{}")
-        + ["\u00e9", "\u4e2d", "\u00a0", "\ud7ff", "\uffff", "\U0001f600", "\U0001d518"]
+        [*list("ab \t_0123;()[]{}"), "é", "中", "\xa0", "\ud7ff", "\uffff", "😀", "𝔘"]
     ),
     max_size=10,
 )
@@ -114,14 +112,16 @@ DOCUMENTS = st.one_of(
 
 
 @st.composite
-def distinct_steps(draw, minimum: int = 33, maximum: int = 45):
+def distinct_steps(
+    draw: Callable[..., Any], minimum: int = 33, maximum: int = 45
+) -> list[tuple[int, str]]:
     """(file index, text) steps over distinct files, enough to hit the open cap."""
     count = draw(st.integers(minimum, maximum))
     indices = draw(
         st.lists(st.integers(0, 60), min_size=count, max_size=count, unique=True)
     )
     texts = draw(st.lists(DOCUMENTS, min_size=count, max_size=count))
-    return list(zip(indices, texts))
+    return list(zip(indices, texts, strict=False))
 
 
 class FakeEndpoint:
@@ -165,11 +165,11 @@ class FakeEndpoint:
         return None
 
     # -- process -----------------------------------------------------------
-    async def wait(self):
+    async def wait(self) -> int:
         self.returncode = 0
         return 0
 
-    def send(self, value) -> None:
+    def send(self, value: dict[str, Any]) -> None:
         data = json.dumps({"jsonrpc": "2.0", **value}).encode()
         self.stdout.feed_data(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
 
@@ -297,11 +297,11 @@ class Harness:
             self.root,
         )
 
-    def spawn(self, *_args, **_kwargs):
+    def spawn(self, *_args: str, **_kwargs: Path | int) -> Any:
         endpoint = FakeEndpoint(self.mode)
         self.endpoints.append(endpoint)
 
-        async def started():
+        async def started() -> FakeEndpoint:
             return endpoint
 
         return started()
@@ -315,10 +315,12 @@ class Harness:
         self.temp.cleanup()
 
 
-def case(body, *, mode: str = "normal", wait_ms: int = 5000):
+def case(
+    body: Callable[..., Any], *, mode: str = "normal", wait_ms: int = 5000
+) -> None:
     """Run one async property body on a fresh harness in its own loop."""
 
-    async def main():
+    async def main() -> None:
         harness = Harness(mode, wait_ms)
         try:
             await body(harness)
@@ -347,12 +349,17 @@ class PositionProperties(unittest.TestCase):
             (-1, 0),
             (-0, -1),
         ):
-            with self.subTest(line=line, character=character):
-                with self.assertRaises(ValueError):
-                    self.hover_result(text, line, character)
+            with (
+                self.subTest(line=line, character=character),
+                self.assertRaises(ValueError),
+            ):
+                self.hover_result(text, line, character)
 
-    def hover_result(self, text: str, line, character):
+    def hover_result(
+        self, text: str, line: float | str | None, character: float | str | None
+    ) -> None:
         """Call hover with arbitrary arguments, returning the call's outcome."""
+
         async def body(harness: Harness) -> None:
             harness.write(text)
             await harness.manager.hover("doc.nix", line, character)
@@ -368,7 +375,7 @@ class PositionProperties(unittest.TestCase):
             expected = boundaries_by_line(text)
             for line, valid in enumerate(expected):
                 # Every boundary, plus two units past the end of the line.
-                for character in range(0, valid[-1] + 3):
+                for character in range(valid[-1] + 3):
                     try:
                         _, position = harness.manager.snapshot(
                             harness.path, "hover", line, character
@@ -388,7 +395,9 @@ class PositionProperties(unittest.TestCase):
 
     @SETTINGS
     @given(DOCUMENTS, st.data())
-    def test_hover_echoes_the_requested_boundary(self, text: str, data) -> None:
+    def test_hover_echoes_the_requested_boundary(
+        self, text: str, data: st.DataObject
+    ) -> None:
         async def body(harness: Harness) -> None:
             harness.write(text)
             expected = boundaries_by_line(text)
@@ -423,7 +432,7 @@ class PositionProperties(unittest.TestCase):
 
     @SETTINGS
     @given(st.lists(DOCUMENTS, min_size=1, max_size=6))
-    def test_sync_sends_exact_text_once_per_change(self, texts) -> None:
+    def test_sync_sends_exact_text_once_per_change(self, texts: list[str]) -> None:
         async def body(harness: Harness) -> None:
             versions: list[int] = []
             previous = None
@@ -466,7 +475,9 @@ class PositionProperties(unittest.TestCase):
 
     @SETTINGS
     @given(distinct_steps())
-    def test_open_documents_match_the_server(self, steps) -> None:
+    def test_open_documents_match_the_server(
+        self, steps: list[tuple[int, str]]
+    ) -> None:
         async def body(harness: Harness) -> None:
             for index, text in steps:
                 name = f"file{index}.nix"
@@ -482,11 +493,11 @@ class PositionProperties(unittest.TestCase):
 
     @SETTINGS
     @given(st.lists(st.tuples(st.integers(0, 3), DOCUMENTS), min_size=1, max_size=8))
-    def test_batch_reports_every_matching_server(self, steps) -> None:
+    def test_batch_reports_every_matching_server(
+        self, steps: list[tuple[int, str]]
+    ) -> None:
         async def body(harness: Harness) -> None:
-            harness.manager.config.append(
-                {**harness.manager.config[0], "id": "second"}
-            )
+            harness.manager.config.append({**harness.manager.config[0], "id": "second"})
             for index, text in steps:
                 name = f"batch{index}.nix"
                 (harness.root / name).write_bytes(text.encode("utf-8"))

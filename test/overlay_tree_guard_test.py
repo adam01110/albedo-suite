@@ -16,7 +16,7 @@ SCRIPT = Path(
 
 
 class GuardTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -26,15 +26,18 @@ class GuardTests(unittest.TestCase):
         shutil.copyfile(SCRIPT, self.checkout / "scripts/overlay-tree.sh")
         (self.checkout / "src/server/a.txt").write_text("overlay\n")
 
-    def run_script(self, checkout, tree, env=None):
-        return subprocess.run(
-            ["bash", str(checkout / "scripts/overlay-tree.sh"), "server", str(tree)],
+    def run_script(
+        self, checkout: Path, tree: Path, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess:
+        return subprocess.run(  # noqa: S603  # the script under test
+            ["bash", str(checkout / "scripts/overlay-tree.sh"), "server", str(tree)],  # noqa: S607  # bash from the check's PATH
             capture_output=True,
             text=True,
             env=env,
+            check=False,
         )
 
-    def fake_nix(self):
+    def fake_nix(self) -> dict[str, str]:
         # Stands in for `nix eval`, naming an empty pristine tree, and for the
         # dev shell, which runs nothing.
         bin_temp = tempfile.TemporaryDirectory()
@@ -49,13 +52,13 @@ class GuardTests(unittest.TestCase):
         nix.chmod(0o755)
         return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
-    def test_tree_inside_the_checkout_is_refused(self):
+    def test_tree_inside_the_checkout_is_refused(self) -> None:
         tree = self.checkout / "tree"
         result = self.run_script(self.checkout, tree)
         self.assertEqual(result.returncode, 2)
         self.assertIn("outside the checkout", result.stderr)
 
-    def test_tree_inside_a_symlinked_checkout_is_refused(self):
+    def test_tree_inside_a_symlinked_checkout_is_refused(self) -> None:
         link = self.root / "link"
         link.symlink_to(self.checkout)
         tree = self.checkout / "tree"
@@ -65,13 +68,13 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertTrue((tree / "keep/keep.txt").exists())
 
-    def test_tree_containing_the_checkout_is_refused(self):
+    def test_tree_containing_the_checkout_is_refused(self) -> None:
         result = self.run_script(self.checkout, self.root, self.fake_nix())
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("contain the checkout", result.stderr)
         self.assertEqual((self.checkout / "src/server/a.txt").read_text(), "overlay\n")
 
-    def test_existing_foreign_directory_is_refused(self):
+    def test_existing_foreign_directory_is_refused(self) -> None:
         tree = self.root / "foreign"
         (tree / "docs").mkdir(parents=True)
         (tree / "docs/notes.txt").write_text("notes\n")
@@ -81,7 +84,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual((tree / "docs/notes.txt").read_text(), "notes\n")
         self.assertEqual(sorted(p.name for p in tree.iterdir()), ["docs"])
 
-    def test_existing_tree_is_rebuilt(self):
+    def test_existing_tree_is_rebuilt(self) -> None:
         tree = self.root / "tree"
         (tree / "source").mkdir(parents=True)
         (tree / "source/stale.txt").write_text("stale\n")

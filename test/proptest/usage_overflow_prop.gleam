@@ -76,16 +76,15 @@ fn case_generator() -> qcheck.Generator(Case) {
     |> qcheck.map(fn(slots) { slots |> list.unique |> list.sort(int.compare) })
   use slots <- qcheck.bind(slots)
   // One count for each hour, so a day folds several rows into one total.
-  use counts <- qcheck.bind(
-    qcheck.generic_list(counts_generator(), qcheck.return(list.length(slots))),
-  )
-  use #(now_in_day, offset_minutes) <- qcheck.bind(
-    qcheck.tuple2(
-      // Well after every hour above, so no row is a client day in the future.
-      qcheck.bounded_int(3 * day, 4 * day - 1),
-      pick([0, 0, 0, 180, -420, 330]),
-    ),
-  )
+  use counts <- qcheck.bind(qcheck.generic_list(
+    counts_generator(),
+    qcheck.return(list.length(slots)),
+  ))
+  use #(now_in_day, offset_minutes) <- qcheck.bind(qcheck.tuple2(
+    // Well after every hour above, so no row is a client day in the future.
+    qcheck.bounded_int(3 * day, 4 * day - 1),
+    pick([0, 0, 0, 180, -420, 330]),
+  ))
   qcheck.return(Case(
     list.zip(slots, counts)
       |> list.map(fn(entry) {
@@ -114,8 +113,8 @@ fn model_days(c: Case) -> List(#(Int, Int, Int)) {
     dict.insert(days, key, #(tokens + row.input + row.output, calls + row.calls))
   })
   |> dict.to_list
-  |> list.filter(fn(entry) { { entry.1 }.1 > 0 })
-  |> list.map(fn(entry) { #(entry.0, { entry.1 }.0, { entry.1 }.1) })
+  |> list.filter(fn(entry) { entry.1.1 > 0 })
+  |> list.map(fn(entry) { #(entry.0, entry.1.0, entry.1.1) })
   |> list.sort(fn(a, b) { int.compare(a.0, b.0) })
 }
 
@@ -153,10 +152,14 @@ fn model(c: Case) -> usage_profile.Profile {
     lifetime_tokens: list.fold(days, 0, fn(sum, d) { sum + d.1 }),
     lifetime_calls: list.fold(days, 0, fn(sum, d) { sum + d.2 }),
     active_days: list.length(days),
-    first_day_ms: list.first(days) |> result.map(fn(d) { start(d.0) }) |> option.from_result,
+    first_day_ms: list.first(days)
+      |> result.map(fn(d) { start(d.0) })
+      |> option.from_result,
     peak_day_ms: option.map(peak, fn(p) { start(p.0) }),
     peak_day_tokens: option.map(peak, fn(p) { p.1 }) |> option.unwrap(0),
-    longest_streak_days: list.map(active, fn(d) { usage_support.run_ending(active, d) })
+    longest_streak_days: list.map(active, fn(d) {
+      usage_support.run_ending(active, d)
+    })
       |> list.fold(0, int.max),
     current_streak_days: current,
     longest_turn_ms: None,
@@ -181,13 +184,19 @@ fn with_ledger(c: Case, body: fn(store.Store) -> a) -> a {
   let ledger = usage_support.ledger()
   list.index_map(c.rows, fn(row, i) {
     let assert Ok(_) =
-      store.writing(ledger, fn(db) { albedo_sqlite.run("INSERT INTO usage_hours(hour_ms,profile,provider,account,model,kind,calls,errors,input_tokens,cached_input_tokens,cache_creation_tokens,output_tokens,reasoning_tokens) VALUES(?,'p','prov','',?,'turn',?,0,?,0,0,?,0)", on: db, with: [
-          sqlight.int(row_ms(row)),
-          sqlight.text("m" <> int.to_string(i)),
-          sqlight.int(row.calls),
-          sqlight.int(row.input),
-          sqlight.int(row.output),
-        ]) })
+      store.writing(ledger, fn(db) {
+        albedo_sqlite.run(
+          "INSERT INTO usage_hours(hour_ms,profile,provider,account,model,kind,calls,errors,input_tokens,cached_input_tokens,cache_creation_tokens,output_tokens,reasoning_tokens) VALUES(?,'p','prov','',?,'turn',?,0,?,0,0,?,0)",
+          on: db,
+          with: [
+            sqlight.int(row_ms(row)),
+            sqlight.text("m" <> int.to_string(i)),
+            sqlight.int(row.calls),
+            sqlight.int(row.input),
+            sqlight.int(row.output),
+          ],
+        )
+      })
     Nil
   })
   let found = body(ledger)
@@ -204,84 +213,102 @@ fn coverage(c: Case, found: Result(a, String)) -> Nil {
     Ok(_) -> "answered"
     Error(_) -> "refused"
   })
-  proptest.bump(case list.any(c.rows, fn(row) { row.input > int64_max / 4 || row.output > int64_max / 4 }) {
-    True -> "extreme_row"
-    False -> "ordinary_row"
-  })
+  proptest.bump(
+    case
+      list.any(c.rows, fn(row) {
+        row.input > int64_max / 4 || row.output > int64_max / 4
+      })
+    {
+      True -> "extreme_row"
+      False -> "ordinary_row"
+    },
+  )
   Nil
 }
 
 pub fn main() -> Nil {
-  proptest.check("profile is exact, saturated past int64, never refused", 8, case_generator(), fn(
-    c,
-  ) {
-    let expected = saturated(c)
-    let found = with_ledger(c, usage_profile.read(_, now_ms(c), c.offset_ms))
-    coverage(c, found)
-    case found {
-      Ok(profile) ->
-        case profile == expected {
-          True -> Nil
-          False ->
-            panic as {
-              "profile differs from the saturated exact model: expected "
-              <> string.inspect(expected)
-              <> ", found "
-              <> string.inspect(profile)
-            }
-        }
-      Error(error) ->
-        panic as {
-          case fits(c) {
-            True -> "profile refused exact data inside int64: "
-            False -> "profile refused data past int64 instead of saturating: "
+  proptest.check(
+    "profile is exact, saturated past int64, never refused",
+    8,
+    case_generator(),
+    fn(c) {
+      let expected = saturated(c)
+      let found = with_ledger(c, usage_profile.read(_, now_ms(c), c.offset_ms))
+      coverage(c, found)
+      case found {
+        Ok(profile) ->
+          case profile == expected {
+            True -> Nil
+            False ->
+              panic as {
+                "profile differs from the saturated exact model: expected "
+                <> string.inspect(expected)
+                <> ", found "
+                <> string.inspect(profile)
+              }
           }
-          <> error
-        }
-    }
-  })
-
-  proptest.check("window summary is exact or refuses only past int64", 8, case_generator(), fn(
-    c,
-  ) {
-    let found =
-      with_ledger(
-        c,
-        usage_hours.summary(_, now_ms(c), 371, c.offset_ms, usage_hours.AllScopes),
-      )
-    coverage(c, found)
-    case found {
-      Ok(summary) -> {
-        let expected =
-          list.map(model_days(c), fn(d) { #(d.0 * day - c.offset_ms, d.1, d.2) })
-        let found_days =
-          list.filter_map(summary.days, fn(d) {
-            case d.total.calls > 0 {
-              True ->
-                Ok(#(
-                  d.start_ms,
-                  d.total.input_tokens + d.total.output_tokens,
-                  d.total.calls,
-                ))
-              False -> Error(Nil)
+        Error(error) ->
+          panic as {
+            case fits(c) {
+              True -> "profile refused exact data inside int64: "
+              False -> "profile refused data past int64 instead of saturating: "
             }
-          })
-        case found_days == expected {
-          True -> Nil
-          False ->
-            panic as {
-              "summary differs from the exact model: expected "
-              <> string.inspect(expected)
-              <> ", found "
-              <> string.inspect(found_days)
-            }
-        }
+            <> error
+          }
       }
-      Error(error) ->
-        case fits(c) {
-          True -> panic as { "summary refused exact data inside int64: " <> error }
-          False -> Nil
+    },
+  )
+
+  proptest.check(
+    "window summary is exact or refuses only past int64",
+    8,
+    case_generator(),
+    fn(c) {
+      let found =
+        with_ledger(c, usage_hours.summary(
+          _,
+          now_ms(c),
+          371,
+          c.offset_ms,
+          usage_hours.AllScopes,
+        ))
+      coverage(c, found)
+      case found {
+        Ok(summary) -> {
+          let expected =
+            list.map(model_days(c), fn(d) {
+              #(d.0 * day - c.offset_ms, d.1, d.2)
+            })
+          let found_days =
+            list.filter_map(summary.days, fn(d) {
+              case d.total.calls > 0 {
+                True ->
+                  Ok(#(
+                    d.start_ms,
+                    d.total.input_tokens + d.total.output_tokens,
+                    d.total.calls,
+                  ))
+                False -> Error(Nil)
+              }
+            })
+          case found_days == expected {
+            True -> Nil
+            False ->
+              panic as {
+                "summary differs from the exact model: expected "
+                <> string.inspect(expected)
+                <> ", found "
+                <> string.inspect(found_days)
+              }
+          }
         }
-    }
-  })
+        Error(error) ->
+          case fits(c) {
+            True ->
+              panic as { "summary refused exact data inside int64: " <> error }
+            False -> Nil
+          }
+      }
+    },
+  )
 }

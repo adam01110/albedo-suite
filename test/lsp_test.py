@@ -4,11 +4,13 @@ import asyncio
 import importlib.util
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import types
 import unittest
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, patch
 
 SOURCE = Path(
@@ -18,14 +20,14 @@ SOURCE = Path(
     )
 )
 sys.path.insert(0, str(SOURCE))
-import albedo_lsp
-from albedo_lsp import Lsp, LspError
+import albedo_lsp  # noqa: E402  # imports from the tree put on sys.path above
+from albedo_lsp import Lsp, LspError  # noqa: E402  # imports from the tree put on sys.path above
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/lsp-server.py"
 
 
 class LspTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.path = self.root / "test.nix"
@@ -33,7 +35,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.log = self.root / "log"
         self.managers = []
 
-    def manager(self, mode="normal", **overrides):
+    def manager(self, mode: str = "normal", **overrides: list[str] | int | str) -> Lsp:
         server = {
             "id": "fixture",
             "bin": sys.executable,
@@ -51,15 +53,15 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.managers.append(manager)
         return manager
 
-    def logs(self):
+    def logs(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         for manager in self.managers:
             await manager.close()
         self.temp.cleanup()
 
-    async def test_deferred_diagnostics_and_edit_scope(self):
+    async def test_deferred_diagnostics_and_edit_scope(self) -> None:
         manager = self.manager()
         manager.record(self.path)
         self.assertFalse(self.log.exists())
@@ -80,7 +82,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await manager.finish())["ok"])
         self.assertEqual(manager.pending, {})
 
-    async def test_deferred_all_matching_servers(self):
+    async def test_deferred_all_matching_servers(self) -> None:
         manager = self.manager()
         manager.config.append({**manager.config[0], "id": "other"})
         manager.record(self.path)
@@ -89,7 +91,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"server": "fixture"', result["feedback"])
         self.assertIn('"server": "other"', result["feedback"])
 
-    async def test_failed_retries_preserve_cause_and_do_not_replay(self):
+    async def test_failed_retries_preserve_cause_and_do_not_replay(self) -> None:
         manager = self.manager("death")
         manager.record(self.path)
         first = await manager.finish()
@@ -111,12 +113,12 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         manager.config[0]["args"][2] = "normal"
         self.assertTrue((await manager.finish())["ok"])
 
-    async def test_deferred_concurrent_edit(self):
+    async def test_deferred_concurrent_edit(self) -> None:
         manager = self.manager()
         manager.record(self.path)
         original = manager.diagnostics
 
-        async def changed(*args, **kwargs):
+        async def changed(*args: Path, **kwargs: str) -> dict[str, Any]:
             result = await original(*args, **kwargs)
             self.path.write_text("clean")
             manager.record(self.path)
@@ -129,7 +131,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(self.path, manager.pending)
         self.assertEqual((await manager.finish())["feedback"], "")
 
-    async def test_deferred_tracking_and_feedback_caps(self):
+    async def test_deferred_tracking_and_feedback_caps(self) -> None:
         manager = self.manager()
         manager.record(self.path)
         self.assertTrue((await manager.finish())["ok"])
@@ -152,7 +154,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertIn("1024", result["error"])
 
-    async def test_invalid_reference_argument_keeps_live_server(self):
+    async def test_invalid_reference_argument_keeps_live_server(self) -> None:
         manager = self.manager()
         first = await manager.diagnostics("test.nix")
         self.assertTrue(first["diagnostics"])
@@ -178,7 +180,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(context["params"]["context"]["includeDeclaration"])
 
-    async def test_deferred_disabled_and_scope(self):
+    async def test_deferred_disabled_and_scope(self) -> None:
         manager = self.manager(enabled=False)
         manager.record(self.path)
         self.assertTrue((await manager.finish())["ok"])
@@ -189,7 +191,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             manager.record(target)
             self.assertEqual(manager.pending, {})
 
-    async def test_operation_admission_bounds_snapshot_queue(self):
+    async def test_operation_admission_bounds_snapshot_queue(self) -> None:
         manager = self.manager()
         await manager.diagnostics("test.nix")
         client = manager.clients["fixture"]
@@ -218,14 +220,14 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*tasks, return_exceptions=True)
         self.assertTrue((await manager.diagnostics("test.nix"))["diagnostics"])
 
-    async def test_cancelled_graceful_close_reaps_process(self):
+    async def test_cancelled_graceful_close_reaps_process(self) -> None:
         manager = self.manager("shutdown-timeout")
         await manager.diagnostics("test.nix")
         pid = manager.clients["fixture"].proc.pid
         closing = asyncio.create_task(manager.close())
         try:
             async with asyncio.timeout(2):
-                while not any(e["event"] == "shutdown" for e in self.logs()):
+                while not any(e["event"] == "shutdown" for e in self.logs()):  # noqa: ASYNC110  # polls the fixture server's log
                     await asyncio.sleep(0.01)
             closing.cancel()
             with self.assertRaises(asyncio.CancelledError):
@@ -239,7 +241,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
                 closing.cancel()
                 await asyncio.gather(closing, return_exceptions=True)
 
-    async def test_idle_shutdown_and_lazy_restart_with_fresh_documents(self):
+    async def test_idle_shutdown_and_lazy_restart_with_fresh_documents(self) -> None:
         manager = self.manager()
         with patch.object(albedo_lsp, "IDLE_SECONDS", 0.05):
             first = await manager.diagnostics("test.nix")
@@ -265,7 +267,9 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
                 [e["params"]["textDocument"]["version"] for e in opened], [1, 1]
             )
 
-    async def test_idle_shutdown_does_not_interrupt_active_or_queued_requests(self):
+    async def test_idle_shutdown_does_not_interrupt_active_or_queued_requests(
+        self,
+    ) -> None:
         manager = self.manager()
         await manager.diagnostics("test.nix")
         client = manager.clients["fixture"]
@@ -285,7 +289,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_idle_shutdown_kills_unresponsive_server_and_close_cancels_timer(
         self,
-    ):
+    ) -> None:
         manager = self.manager("shutdown-timeout")
         with patch.object(albedo_lsp, "IDLE_SECONDS", 0.05):
             await manager.diagnostics("test.nix")
@@ -301,7 +305,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(manager.idle_timer)
         self.assertEqual(manager.idle_tasks, set())
 
-    async def test_rejected_close_keeps_idle_shutdown_armed(self):
+    async def test_rejected_close_keeps_idle_shutdown_armed(self) -> None:
         manager = self.manager()
         await manager.diagnostics("test.nix")
         self.assertIsNotNone(manager.idle_timer)
@@ -321,7 +325,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*manager.idle_tasks)
         self.assertEqual(manager.clients, {})
 
-    async def test_lazy_refresh_and_navigation(self):
+    async def test_lazy_refresh_and_navigation(self) -> None:
         manager = self.manager()
         self.assertEqual(manager.servers()[0]["state"], "unloaded")
         self.assertFalse(self.log.exists())
@@ -360,8 +364,8 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(edit["message"]["result"]["applied"])
 
-    async def test_failure_modes_no_replay(self):
-        async def attempt(manager, mode):
+    async def test_failure_modes_no_replay(self) -> None:
+        async def attempt(manager: Lsp, mode: str) -> None:
             if mode in ("unsupported", "error", "request-timeout"):
                 await manager.hover("test.nix", 0, 0)
             else:
@@ -405,7 +409,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             await manager.diagnostics("test.nix")
         self.assertEqual(len(self.logs()), before)
 
-    async def test_cancel_reaps_process(self):
+    async def test_cancel_reaps_process(self) -> None:
         manager = self.manager("timeout", startupTimeoutMs=5000)
         task = asyncio.create_task(manager.diagnostics("test.nix"))
         # Synchronize on actual process creation, without depending on log flushing.
@@ -432,7 +436,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertEqual(manager.servers()[0]["state"], "unloaded")
 
-    async def test_path_and_config_rejections(self):
+    async def test_path_and_config_rejections(self) -> None:
         manager = self.manager()
         with tempfile.TemporaryDirectory() as outside:
             target = Path(outside) / "outside.nix"
@@ -456,7 +460,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 self.manager(**overrides)
 
-    async def test_caps_ambiguity_and_eviction(self):
+    async def test_caps_ambiguity_and_eviction(self) -> None:
         manager = self.manager()
         manager.config.append({**manager.config[0], "id": "other"})
         with self.assertRaisesRegex(LspError, "ambiguous"):
@@ -486,7 +490,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
             if key.startswith("placeholder"):
                 del manager.clients[key]
 
-    async def test_root_and_stderr_bound(self):
+    async def test_root_and_stderr_bound(self) -> None:
         nested = self.root / "project"
         nested.mkdir()
         (nested / ".git").mkdir()
@@ -500,7 +504,7 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(initialize["params"]["rootUri"], nested.as_uri())
         self.assertLessEqual(len(manager.clients["fixture"].stderr), 16384)
 
-    async def test_other_project_root_requires_close(self):
+    async def test_other_project_root_requires_close(self) -> None:
         manager = self.manager()
         for name in ("first", "second"):
             folder = self.root / name
@@ -515,26 +519,26 @@ class LspTests(unittest.IsolatedAsyncioTestCase):
         await manager.diagnostics("second/file.nix")
         self.assertEqual(sum(e["event"] == "START" for e in self.logs()), 2)
 
-    async def test_plugin_remote_and_cleanup(self):
+    async def test_plugin_remote_and_cleanup(self) -> None:
         spec = importlib.util.spec_from_file_location(
             "temporary_lsp_plugin", SOURCE / "albedo_plugins/lsp.py"
         )
         assert spec is not None and spec.loader is not None
         plugin = importlib.util.module_from_spec(spec)
-        # This source overlay may not contain the upstream API; supply only its interface.
+        # This source overlay may lack the upstream API; supply only its interface.
         stub = types.ModuleType("albedo_api")
-        setattr(stub, "PythonApi", object)
+        stub.PythonApi = object
         with patch.dict(sys.modules, {"albedo_api": stub}):
             spec.loader.exec_module(plugin)
 
         class Api:
-            callbacks = []
+            callbacks: ClassVar[list[Any]] = []
 
-            async def host(self, name, _params):
+            async def host(self, name: str, _params: dict[str, Any]) -> dict[str, Any]:
                 self.name = name
                 return {}
 
-            def on_shutdown(self, callback):
+            def on_shutdown(self, callback: Callable[..., Any]) -> None:
                 self.callbacks.append(callback)
 
         api = Api()

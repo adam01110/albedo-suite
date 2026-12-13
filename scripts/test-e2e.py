@@ -10,7 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from argparse import Namespace
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 # Upstream scenarios a packaged run cannot pass, left out unless named with
 # --case: each needs upstream's checkout or development shell, a component the
@@ -66,7 +69,9 @@ HARNESS_UNSUPPORTED = {
 }
 
 
-def synchronize_typed_response_fixtures(directory, specifications):
+def synchronize_typed_response_fixtures(
+    directory: Path, specifications: dict[str, dict[str, Any]]
+) -> None:
     """Apply reviewed replacements to pinned upstream files: typed Responses
     content and the packaged shipment's entry point."""
     writes = {}
@@ -85,7 +90,7 @@ def synchronize_typed_response_fixtures(directory, specifications):
         path.write_text(source)
 
 
-def owner_writable(tree):
+def owner_writable(tree: Path) -> None:
     for entry in tree.rglob("*"):
         if not entry.is_symlink():
             owner_permissions = 0o200 | (0o100 if entry.is_dir() else 0)
@@ -93,7 +98,7 @@ def owner_writable(tree):
     tree.chmod(0o700)
 
 
-def prepare_source(upstream, destination, suite):
+def prepare_source(upstream: Path, destination: Path, suite: Path) -> None:
     shutil.copytree(upstream, destination)
     owner_writable(destination)
 
@@ -121,30 +126,51 @@ def prepare_source(upstream, destination, suite):
     owner_writable(destination)
 
 
-def link_cli(source, package):
+def link_cli(source: Path, package: Path) -> None:
     """Scenarios that run the CLI from the checkout find the package's."""
     cli = source / "cli/bin/albedo"
     cli.parent.mkdir(parents=True, exist_ok=True)
     cli.symlink_to(package / "bin/albedo")
 
 
-def scenarios(source):
+def scenarios(source: Path) -> dict[str, str]:
     """Every scenario file by basename: upstream's core and extension
     scenarios, and the suite cases copied beside the core ones."""
     found = [*source.glob("e2e/*_test.py"), *source.glob("extensions/*/e2e/*_test.py")]
     return {path.name: path.relative_to(source).as_posix() for path in sorted(found)}
 
 
-def run_cases(source, environment, paths, jobs, *, retry=False, deselect=()):
+def run_cases(
+    source: Path | str,
+    environment: dict[str, str],
+    paths: list[str],
+    jobs: int,
+    *,
+    retry: bool = False,
+    deselect: Iterable[str] = (),
+) -> int:
     """One pytest-xdist invocation over `paths`; a retry reruns only the last
     run's failures, one at a time."""
     command = [sys.executable, "-B", "-m", "pytest", "-n", str(jobs)]
     command += [f"--deselect={test}" for test in deselect]
-    command += ["--lf", "--last-failed-no-failures", "none"] if retry else ["--dist", "worksteal"]
-    return subprocess.run([*command, *paths], cwd=source, env=environment).returncode
+    command += (
+        ["--lf", "--last-failed-no-failures", "none"]
+        if retry
+        else ["--dist", "worksteal"]
+    )
+    return subprocess.run(  # noqa: S603  # argv built here from fixed parts
+        [*command, *paths], cwd=source, env=environment, check=False
+    ).returncode
 
 
-def run_retried(source, environment, paths, args, *, deselect=()):
+def run_retried(
+    source: Path,
+    environment: dict[str, str],
+    paths: list[str],
+    args: Namespace,
+    *,
+    deselect: Iterable[str] = (),
+) -> int:
     status = run_cases(source, environment, paths, args.jobs, deselect=deselect)
     if status in (0, 5) or args.no_retry:
         return status
@@ -156,7 +182,7 @@ def run_retried(source, environment, paths, args, *, deselect=()):
     return retried
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument(
@@ -181,7 +207,7 @@ def main():
         os.environ,
         PYTHONDONTWRITEBYTECODE="1",
         OPENCODE_API_KEY="",
-        # Upstream shell-command cases use POSIX syntax; the caller's login shell may not.
+        # Upstream shell-command cases use POSIX syntax; the login shell may not.
         SHELL=shutil.which("bash") or "/bin/sh",
         ALBEDO_TEST_CLI=str(args.package / "bin/albedo"),
     )
@@ -235,9 +261,7 @@ def main():
             parser.error(f"unknown E2E cases: {', '.join(unknown)}")
         default = [name for name in known if name not in UNSUPPORTED]
         paths = [
-            known[name]
-            for name in (args.case or default)
-            if name not in args.skip_case
+            known[name] for name in (args.case or default) if name not in args.skip_case
         ]
         if not paths:
             parser.error("no E2E cases selected")

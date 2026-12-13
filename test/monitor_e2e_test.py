@@ -16,7 +16,7 @@ spec.loader.exec_module(monitor)
 
 
 class MonitorTests(unittest.TestCase):
-    def test_snapshot_reads_the_running_daemon(self):
+    def test_snapshot_reads_the_running_daemon(self) -> None:
         with Albedo() as app:
             session = app.session(name="monitored")
             snapshot = monitor.snapshot(app.home, timeout=10)

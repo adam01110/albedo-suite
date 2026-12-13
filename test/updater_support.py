@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from suite_paths import load_script
@@ -26,18 +27,26 @@ LOCK = {
 }
 
 
-def prepare_suite(suite, identity):
+def prepare_suite(suite: Path, identity: dict[str, str]) -> None:
     """Pin ``identity`` and write the fixture lock into ``suite``."""
     (suite / "upstream/pin.json").write_text(json.dumps(identity))
     (suite / "flake.lock").write_text(json.dumps(LOCK))
 
 
-def execute(suite, old, new, report, pinned, candidate, apply_conflicts=False):
+def execute(
+    suite: Path,
+    old: Path,
+    new: Path,
+    report: Path,
+    pinned: dict[str, str],
+    candidate: dict[str, str],
+    apply_conflicts: bool = False,
+) -> tuple[int, dict[str, Any]]:
     """Run ``updater.update`` from the ``pinned`` source in ``old`` to the
     ``candidate`` in ``new`` with no network, VCS or Nix, and return its exit
     status and report."""
 
-    def fake_run(*args, cwd=None):
+    def fake_run(*args: str, cwd: Path | None = None) -> str:
         if args[:2] in (("git", "status"), ("jj", "diff")):
             return ""
         if args[:3] == ("nix", "flake", "update"):
@@ -60,5 +69,5 @@ def execute(suite, old, new, report, pinned, candidate, apply_conflicts=False):
         patch.object(updater, "run", side_effect=fake_run),
         contextlib.redirect_stdout(io.StringIO()),
     ):
-        status = updater.update(suite, None, report, apply_conflicts)
+        status = updater.update(suite, None, report, apply_conflicts=apply_conflicts)
     return status, json.loads(report.read_text())

@@ -1,10 +1,13 @@
 """Native Zed envelopes and chunked NDJSON through an isolated daemon."""
 
 import base64
+import http.server
 import json
 import time
 import unittest
 import urllib.error
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import quote
 
 from harness import Albedo, Provider, wait_until
@@ -15,16 +18,20 @@ from harness import Albedo, Provider, wait_until
 EXPIRES = int(time.time()) + 3600
 
 
-def zed_jwt(account):
+def zed_jwt(account: str) -> str:
     payload = json.dumps({"exp": EXPIRES, "account": account}).encode()
-    return "header." + base64.urlsafe_b64encode(payload).rstrip(b"=").decode() + ".signature"
+    return (
+        "header."
+        + base64.urlsafe_b64encode(payload).rstrip(b"=").decode()
+        + ".signature"
+    )
 
 
 ZED_JWT = zed_jwt("one")
 OTHER_ZED_JWT = zed_jwt("two")
 
 
-def zed_account(account_id, user_id, jwt):
+def zed_account(account_id: str, user_id: str, jwt: str) -> dict[str, int | str]:
     return {
         "type": "oauth",
         "user_id": user_id,
@@ -38,90 +45,152 @@ def zed_account(account_id, user_id, jwt):
     }
 
 
-def messages(tool=False):
+def messages(tool: bool = False) -> list[dict[str, Any]]:
     events = [
-        {"type": "message_start", "message": {"id": "zed-message", "usage": {"input_tokens": 11, "output_tokens": 0}}},
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
-        {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "zed-thought"}},
+        {
+            "type": "message_start",
+            "message": {
+                "id": "zed-message",
+                "usage": {"input_tokens": 11, "output_tokens": 0},
+            },
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "thinking", "thinking": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "zed-thought"},
+        },
         {"type": "content_block_stop", "index": 0},
-        {"type": "content_block_start", "index": 1, "content_block": (
-            {"type": "tool_use", "id": "zed-call", "name": "python", "input": {}}
-            if tool else {"type": "text", "text": ""})},
-        {"type": "content_block_delta", "index": 1, "delta": (
-            {"type": "input_json_delta", "partial_json": json.dumps({"code": "print('zed-tool')"})}
-            if tool else {"type": "text_delta", "text": "zed-reply-é"})},
+        {
+            "type": "content_block_start",
+            "index": 1,
+            "content_block": (
+                {"type": "tool_use", "id": "zed-call", "name": "python", "input": {}}
+                if tool
+                else {"type": "text", "text": ""}
+            ),
+        },
+        {
+            "type": "content_block_delta",
+            "index": 1,
+            "delta": (
+                {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps({"code": "print('zed-tool')"}),
+                }
+                if tool
+                else {"type": "text_delta", "text": "zed-reply-é"}
+            ),
+        },
         {"type": "content_block_stop", "index": 1},
-        {"type": "message_delta", "delta": {"stop_reason": "tool_use" if tool else "end_turn"}, "usage": {"output_tokens": 9}},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use" if tool else "end_turn"},
+            "usage": {"output_tokens": 9},
+        },
         {"type": "message_stop"},
     ]
     return [{"event": event} for event in events]
 
 
-def google_messages():
+def google_messages() -> list[dict[str, Any]]:
     """One GenerateContent candidate with a thought part and a text part."""
-    content = {"role": "model", "parts": [
-        {"text": "zed-gemini-thought", "thought": True},
-        {"text": "zed-gemini-reply-é"},
-    ]}
+    content = {
+        "role": "model",
+        "parts": [
+            {"text": "zed-gemini-thought", "thought": True},
+            {"text": "zed-gemini-reply-é"},
+        ],
+    }
     event = {
         "candidates": [{"content": content, "finishReason": "STOP"}],
         "usageMetadata": {
-            "promptTokenCount": 11, "candidatesTokenCount": 5,
-            "thoughtsTokenCount": 2, "totalTokenCount": 18,
+            "promptTokenCount": 11,
+            "candidatesTokenCount": 5,
+            "thoughtsTokenCount": 2,
+            "totalTokenCount": 18,
         },
     }
     return [{"event": event}]
 
 
 class ZedProvider(Provider):
-    def __init__(self, script):
-        super().__init__(script, catalog={"models": [{
-            "id": "claude-sonnet-4-6", "provider": "anthropic",
-            "max_token_count": 200000, "max_output_tokens": 64000,
-            "supports_images": True,
-            "supported_effort_levels": [{"name": "High", "value": "high"}],
-        }, {
-            "id": "gemini-3.1-pro-preview", "provider": "google",
-            "max_token_count": 1000000, "max_output_tokens": 65536,
-            "supports_images": True,
-            "supported_effort_levels": [{"name": "High", "value": "high"}],
-        }]})
+    def __init__(self, script: Callable[..., Any]) -> None:
+        super().__init__(
+            script,
+            catalog={
+                "models": [
+                    {
+                        "id": "claude-sonnet-4-6",
+                        "provider": "anthropic",
+                        "max_token_count": 200000,
+                        "max_output_tokens": 64000,
+                        "supports_images": True,
+                        "supported_effort_levels": [{"name": "High", "value": "high"}],
+                    },
+                    {
+                        "id": "gemini-3.1-pro-preview",
+                        "provider": "google",
+                        "max_token_count": 1000000,
+                        "max_output_tokens": 65536,
+                        "supports_images": True,
+                        "supported_effort_levels": [{"name": "High", "value": "high"}],
+                    },
+                ]
+            },
+        )
         self.headers = []
         self.get_headers = []
 
-    def _get(owner, self):
-        owner.get_headers.append(dict(self.headers))
-        catalog = owner.catalog
+    def _get(self, handler: http.server.BaseHTTPRequestHandler) -> None:
+        self.get_headers.append(dict(handler.headers))
+        catalog = self.catalog
         assert catalog is not None
-        if self.headers.get("Authorization") == "Bearer " + OTHER_ZED_JWT:
+        if handler.headers.get("Authorization") == "Bearer " + OTHER_ZED_JWT:
             catalog = {"models": [dict(catalog["models"][0], id="claude-account-two")]}
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(catalog).encode())
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.end_headers()
+        handler.wfile.write(json.dumps(catalog).encode())
 
-    def _post(owner, self):
-        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        owner.requests.append(request)
-        owner.headers.append(dict(self.headers))
-        events = owner.script(request)
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson")
-        self.send_header("x-zed-server-supports-status-messages", "true")
-        self.end_headers()
+    def _post(self, handler: http.server.BaseHTTPRequestHandler) -> None:
+        request = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+        self.requests.append(request)
+        self.headers.append(dict(handler.headers))
+        events = self.script(request)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/x-ndjson")
+        handler.send_header("x-zed-server-supports-status-messages", "true")
+        handler.end_headers()
         # Small writes split JSON and multibyte text; no newline on the last record.
-        payload = "\r\n".join(json.dumps(e, ensure_ascii=False) for e in events).encode()
+        payload = "\r\n".join(
+            json.dumps(e, ensure_ascii=False) for e in events
+        ).encode()
         for start in range(0, len(payload), 7):
-            self.wfile.write(payload[start:start + 7])
-            self.wfile.flush()
+            handler.wfile.write(payload[start : start + 7])
+            handler.wfile.flush()
 
 
 class ZedE2ETests(unittest.TestCase):
-    def start(self, script=None, extra=False, api_key=None, effort="high", google=False, providers=None):
-        self.provider = ZedProvider(script or (lambda _: messages() + [{"status": "stream_ended"}]))
+    def start(
+        self,
+        script: Callable[..., Any] | None = None,
+        extra: bool = False,
+        api_key: str | None = None,
+        effort: str | None = "high",
+        google: bool = False,
+        providers: dict[str, dict[str, str]] | None = None,
+    ) -> str:
+        self.provider = ZedProvider(
+            script or (lambda _: [*messages(), {"status": "stream_ended"}])
+        )
         self.addCleanup(self.provider.release)
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             app.env.pop("ZED_TOKEN", None)
             accounts = [zed_account("zed-one", "41", ZED_JWT)]
             if extra:
@@ -133,15 +202,18 @@ class ZedE2ETests(unittest.TestCase):
                 app.store_secrets("providers", {"zed": {"apiKey": api_key}})
 
         profile = {
-            "extension": "zed", "baseUrl": self.provider.url,
+            "extension": "zed",
+            "baseUrl": self.provider.url,
             "model": "gemini-3.1-pro-preview" if google else "claude-sonnet-4-6",
             "protocol": "chat_completions",
         }
         if effort is not None:
             profile["effort"] = effort
         other = {
-            "extension": "zed", "baseUrl": self.provider.url,
-            "model": "claude-account-two", "protocol": "chat_completions",
+            "extension": "zed",
+            "baseUrl": self.provider.url,
+            "model": "claude-account-two",
+            "protocol": "chat_completions",
         }
         if extra:
             profile["accountId"] = "zed-one"
@@ -155,41 +227,50 @@ class ZedE2ETests(unittest.TestCase):
                 **(providers or {}),
             },
         )
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         # A named session asks for no generated title, which would consume a
         # scripted reply.
         return self.app.session(name="zed")
 
-    def refusal(self, session, *needles):
+    def refusal(self, session: str, *needles: str) -> str:
         """Wait for the daemon to block the prompt with a refusal naming `needles`."""
-        def reasons():
+
+        def reasons() -> list[str]:
             with self.app.api(f"/sessions/{session}?tail=0") as response:
                 snapshot = json.load(response)
             found = [line["text"] for line in snapshot["activity"]["lines"]]
-            found += [item["blocking_reason"]["detail"] for item in snapshot["pending_inputs"]
-                      if item.get("blocking_reason")]
+            found += [
+                item["blocking_reason"]["detail"]
+                for item in snapshot["pending_inputs"]
+                if item.get("blocking_reason")
+            ]
             status = snapshot["status"].get("blocking_reason") or {}
             found.append(status.get("detail", ""))
-            return [reason for reason in found if reason and all(needle in reason for needle in needles)]
+            return [
+                reason
+                for reason in found
+                if reason and all(needle in reason for needle in needles)
+            ]
 
         found = {}
 
-        def blocked():
+        def blocked() -> bool:
             found["reasons"] = reasons()
             return bool(found["reasons"])
 
-        wait_until(blocked, 20, f"the daemon did not refuse this Zed credential: {session}")
+        wait_until(
+            blocked, 20, f"the daemon did not refuse this Zed credential: {session}"
+        )
         return found["reasons"][0]
 
-    def turn(self, session):
+    def turn(self, session: str) -> str:
         self.app.prompt(session, "reply").close()
         self.app.idle(session)
         # Unescaped: a mangled multibyte character must fail the assertion, and
         # an escaped history would hide it.
         return json.dumps(self.app.history(session), ensure_ascii=False)
 
-    def test_budget_command_and_route_are_removed(self):
+    def test_budget_command_and_route_are_removed(self) -> None:
         session = self.start()
         self.turn(session)
         with self.app.api(f"/sessions/{session}/catalog") as response:
@@ -199,7 +280,7 @@ class ZedE2ETests(unittest.TestCase):
             self.app.api("/extensions/zed/budget")
         self.assertEqual(error.exception.code, 404)
 
-    def test_native_stream_thinking_usage_and_metadata(self):
+    def test_native_stream_thinking_usage_and_metadata(self) -> None:
         session = self.start()
         history = self.turn(session)
         self.assertIn("zed-reply-é", history)
@@ -214,7 +295,9 @@ class ZedE2ETests(unittest.TestCase):
         headers = {k.lower(): v for k, v in self.provider.headers[-1].items()}
         self.assertEqual(headers["authorization"], "Bearer " + ZED_JWT)
         self.assertEqual(headers["x-zed-client-supports-status-messages"], "true")
-        with self.app.api("/models?provider=zed&endpoint=" + quote(self.provider.url, safe="")) as response:
+        with self.app.api(
+            "/models?provider=zed&endpoint=" + quote(self.provider.url, safe="")
+        ) as response:
             catalog = json.load(response)
         self.assertEqual(
             [m["id"] for m in catalog["items"]],
@@ -222,19 +305,26 @@ class ZedE2ETests(unittest.TestCase):
         )
         self.assertTrue(self.provider.get_headers)
         for headers in self.provider.get_headers:
-            self.assertEqual({k.lower(): v for k, v in headers.items()}["authorization"], "Bearer " + ZED_JWT)
+            self.assertEqual(
+                {k.lower(): v for k, v in headers.items()}["authorization"],
+                "Bearer " + ZED_JWT,
+            )
 
-    def test_tool_result_replayed_without_proxy(self):
+    def test_tool_result_replayed_without_proxy(self) -> None:
         replies = iter([messages(tool=True), messages()])
-        session = self.start(lambda _: next(replies) + [{"status": "stream_ended"}])
+        session = self.start(lambda _: [*next(replies), {"status": "stream_ended"}])
         history = self.turn(session)
         self.assertIn("zed-tool", history)
         self.assertIn("zed-reply-é", history)
         self.assertEqual(len(self.provider.requests), 2)
-        blocks = [b for m in self.provider.requests[-1]["provider_request"]["messages"] for b in m["content"]]
+        blocks = [
+            b
+            for m in self.provider.requests[-1]["provider_request"]["messages"]
+            for b in m["content"]
+        ]
         self.assertTrue(any(b["type"] == "tool_result" for b in blocks))
 
-    def test_profile_key_is_refused_then_cleared_for_browser_sign_in(self):
+    def test_profile_key_is_refused_then_cleared_for_browser_sign_in(self) -> None:
         """The recovery the refusal names: after a keyless save it must work."""
         session = self.start(api_key="leftover-zed-jwt", effort=None)
         self.app.prompt(session, "reply").close()
@@ -250,8 +340,10 @@ class ZedE2ETests(unittest.TestCase):
         # What the client sends when a browser sign-in saves this profile: an
         # explicit null, because an omitted api_key keeps the stored one.
         with self.app.api(
-            route, {"profiles": {"zed": {"api_key": None}}},
-            method="PATCH", headers={"If-Match": etag},
+            route,
+            {"profiles": {"zed": {"api_key": None}}},
+            method="PATCH",
+            headers={"If-Match": etag},
         ) as response:
             response.read()
         # The profile now runs on the stored browser account, with no refusal.
@@ -259,15 +351,19 @@ class ZedE2ETests(unittest.TestCase):
         headers = {k.lower(): v for k, v in self.provider.headers[-1].items()}
         self.assertEqual(headers["authorization"], "Bearer " + ZED_JWT)
 
-    def test_daemon_leftovers_are_refused_and_never_sent(self):
+    def test_daemon_leftovers_are_refused_and_never_sent(self) -> None:
         # A profile-level custom endpoint is refused instead of being sent the
         # stored account, and so is the daemon-wide ZED_TOKEN.
         self.start(
             effort=None,
-            providers={"custom": {
-                "extension": "zed", "baseUrl": "https://custom.invalid",
-                "model": "claude-sonnet-4-6", "protocol": "chat_completions",
-            }},
+            providers={
+                "custom": {
+                    "extension": "zed",
+                    "baseUrl": "https://custom.invalid",
+                    "model": "claude-sonnet-4-6",
+                    "protocol": "chat_completions",
+                }
+            },
         )
         self.app.profile = "custom"
         custom = self.app.session()
@@ -285,16 +381,32 @@ class ZedE2ETests(unittest.TestCase):
         reason = self.refusal(session, "ZED_TOKEN", "/login zed")
         self.assertIn("unset it", reason)
         self.assertNotIn("environment-zed-jwt", reason)
-        self.assertEqual(settled, (len(self.provider.requests), len(self.provider.get_headers)))
+        self.assertEqual(
+            settled, (len(self.provider.requests), len(self.provider.get_headers))
+        )
 
-    def test_failure_after_message_stop_is_not_success(self):
-        session = self.start(lambda _: messages() + [{"status": {"failed": {"code": "quota", "message": "zed-quota-exhausted"}}}])
+    def test_failure_after_message_stop_is_not_success(self) -> None:
+        session = self.start(
+            lambda _: (
+                [
+                    *messages(),
+                    {
+                        "status": {
+                            "failed": {
+                                "code": "quota",
+                                "message": "zed-quota-exhausted",
+                            }
+                        }
+                    },
+                ]
+            )
+        )
         self.assertIn("zed-quota-exhausted", self.turn(session))
 
-    def test_gemini_generate_content_end_to_end(self):
+    def test_gemini_generate_content_end_to_end(self) -> None:
         """The documented GenerateContent route, driven through the daemon."""
         session = self.start(
-            lambda _: google_messages() + [{"status": "stream_ended"}], google=True
+            lambda _: [*google_messages(), {"status": "stream_ended"}], google=True
         )
         history = self.turn(session)
         self.assertIn("zed-gemini-reply-é", history)
@@ -321,18 +433,24 @@ class ZedE2ETests(unittest.TestCase):
         headers = {k.lower(): v for k, v in self.provider.headers[-1].items()}
         self.assertEqual(headers["authorization"], "Bearer " + ZED_JWT)
 
-    def test_selected_account_owns_inference_discovery(self):
+    def test_selected_account_owns_inference_discovery(self) -> None:
         first = self.start(extra=True)
         self.assertIn("zed-reply-é", self.turn(first))
-        first_headers = [{k.lower(): v for k, v in h.items()} for h in self.provider.get_headers]
+        first_headers = [
+            {k.lower(): v for k, v in h.items()} for h in self.provider.get_headers
+        ]
         self.assertTrue(first_headers)
-        self.assertEqual({h["authorization"] for h in first_headers}, {"Bearer " + ZED_JWT})
+        self.assertEqual(
+            {h["authorization"] for h in first_headers}, {"Bearer " + ZED_JWT}
+        )
         self.app.profile = "a-other"
         second = self.app.session()
         self.assertIn("zed-reply-é", self.turn(second))
         request = self.provider.requests[-1]
         self.assertEqual(request["model"], "claude-account-two")
         self.assertEqual(
-            {k.lower(): v for k, v in self.provider.headers[-1].items()}["authorization"],
+            {k.lower(): v for k, v in self.provider.headers[-1].items()}[
+                "authorization"
+            ],
             "Bearer " + OTHER_ZED_JWT,
         )

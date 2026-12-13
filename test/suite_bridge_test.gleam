@@ -81,7 +81,11 @@ fn completed(output: List(json.Json)) -> String {
   |> json.to_string
 }
 
-fn assert_replayed(turn: types.Turn, first: json.Json, second: json.Json) -> Nil {
+fn assert_replayed(
+  turn: types.Turn,
+  first: json.Json,
+  second: json.Json,
+) -> Nil {
   let assert [portable] = turn.output
   types.replay_protocol(portable) |> should.equal(types.ChatCompletions)
   let assert Ok([

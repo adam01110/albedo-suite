@@ -1,7 +1,7 @@
 import os
-from pathlib import Path
 import runpy
 import sys
+from pathlib import Path
 
 control = Path(sys.argv[1])
 server = Path(sys.argv[2])

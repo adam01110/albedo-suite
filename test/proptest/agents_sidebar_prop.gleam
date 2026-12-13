@@ -25,7 +25,9 @@ import sqlight
 // "session not found" while one child transfers in. That is a robustness
 // question, not a stated contract, so the pool keeps the settled stages.
 const stages = [
-  session_info.Idle, session_info.Model, session_info.Tool,
+  session_info.Idle,
+  session_info.Model,
+  session_info.Tool,
   session_info.Interrupted,
 ]
 
@@ -37,13 +39,11 @@ pub type Child {
 /// a row order that follows insertion would differ from the promised one.
 pub fn children() -> qcheck.Generator(List(Child)) {
   use flags <- qcheck.map(
-    qcheck.list_from(
-      qcheck.tuple3(
-        qcheck.bool(),
-        qcheck.bounded_int(0, 20),
-        qcheck.bounded_int(0, 3),
-      ),
-    ),
+    qcheck.list_from(qcheck.tuple3(
+      qcheck.bool(),
+      qcheck.bounded_int(0, 20),
+      qcheck.bounded_int(0, 3),
+    )),
   )
   let ranks =
     list.index_map(flags, fn(flag, index) { #(flag.1, index) })
@@ -84,27 +84,51 @@ fn child(
   closed: Bool,
 ) -> Nil {
   let assert Ok(_) =
-    store.writing(ledger, fn(db) { albedo_sqlite.run("INSERT INTO session_family(session,parent,name,depth,created_at,closed_at) VALUES(?,?,?,1,?,?)", on: db, with: [
-        sqlight.text(id),
-        sqlight.text(parent),
-        sqlight.text(id),
-        sqlight.int(created_at),
-        case closed {
-          True -> sqlight.int(created_at)
-          False -> sqlight.null()
-        },
-      ]) })
+    store.writing(ledger, fn(db) {
+      albedo_sqlite.run(
+        "INSERT INTO session_family(session,parent,name,depth,created_at,closed_at) VALUES(?,?,?,1,?,?)",
+        on: db,
+        with: [
+          sqlight.text(id),
+          sqlight.text(parent),
+          sqlight.text(id),
+          sqlight.int(created_at),
+          case closed {
+            True -> sqlight.int(created_at)
+            False -> sqlight.null()
+          },
+        ],
+      )
+    })
   Nil
 }
 
 fn glance(children: List(Child)) -> Nil {
   let ledger = proptest.daemon_ledger(":memory:")
   let assert Ok(_) = core_family.initialise(ledger)
-  proptest.create_session(ledger, "lead", "provider", "model", session_info.Idle)
-  proptest.create_session(ledger, "other", "provider", "model", session_info.Model)
+  proptest.create_session(
+    ledger,
+    "lead",
+    "provider",
+    "model",
+    session_info.Idle,
+  )
+  proptest.create_session(
+    ledger,
+    "other",
+    "provider",
+    "model",
+    session_info.Model,
+  )
   let _ = child(ledger, "stray", "other", 1, False)
   list.each(children, fn(value) {
-    proptest.create_session(ledger, value.name, "provider", "model", stage(value.stage))
+    proptest.create_session(
+      ledger,
+      value.name,
+      "provider",
+      "model",
+      stage(value.stage),
+    )
     child(ledger, value.name, "lead", value.created_at, value.closed)
   })
   let agents = albedo_ext_agents.extension()
@@ -131,8 +155,7 @@ fn glance(children: List(Child)) -> Nil {
   let expected = model_rows(children)
   case rows == expected {
     True -> Nil
-    False ->
-      panic as "sidebar rows differ from the model"
+    False -> panic as "sidebar rows differ from the model"
   }
 }
 

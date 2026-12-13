@@ -7,6 +7,7 @@ ALBEDO_PYTHON_SOURCE at a writable copy of upstream ``python/`` with
     PYTHONPATH=<copy> ALBEDO_FFF_SOURCE=<copy> ALBEDO_PYTHON_SOURCE=<copy> \
     ALBEDO_FFF_ERLANG=src/server/extensions/files/src/albedo_fff.erl \
     ALBEDO_FFF_COMMAND=$(command -v albedo-fff) \
+    ALBEDO_UPSTREAM_SOURCE=<pristine upstream> PROPTEST_FIND_READ_LINES=1 \
     python3 test/files_line_number_prop_test.py
 
 The oracle is independent of the plugin: ``str.splitlines`` (stdlib) defines
@@ -15,8 +16,6 @@ numbered whole lines" and that "the numbers are what ``edit(line_hint=)``
 takes". A line number any tool reports for a match must therefore make
 ``read(path, start_line=N, end_line=N)`` show a line that contains the match.
 """
-
-from __future__ import annotations
 
 import asyncio
 import importlib.util
@@ -29,6 +28,8 @@ from typing import Any
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+
+from suite_paths import hypothesis_profiles
 
 CORE = os.environ.get("ALBEDO_PYTHON_SOURCE")
 if CORE:
@@ -49,10 +50,9 @@ sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fff_test  # noqa: E402  (production daemon RPC bridge shared with fff_test)
+import fff_test  # noqa: E402  # imports from the tree put on sys.path above
 
-EXAMPLES = int(os.environ.get("PROPTEST_COUNT", "200"))
-SEED = os.environ.get("PROPTEST_SEED")
+cases = hypothesis_profiles().cases
 # The line boundaries `read` documents: one per character here, with CRLF as a
 # single boundary. The oracle below uses str.splitlines, not this list.
 SEPARATORS = [
@@ -69,6 +69,7 @@ SEPARATORS = [
     "\u2029",
 ]
 
+
 def model_lines(text: str) -> list[str]:
     """The lines `read` promises, straight from the standard library."""
     return text.splitlines()
@@ -80,7 +81,7 @@ NEEDLE = "needle"
 def content() -> st.SearchStrategy[str]:
     return st.text(
         alphabet=st.sampled_from(
-            list("abcdefgh \t0123_-.,:;'()[]{}") + ["\u00e9", "\u4e2d", "\u00a0"]
+            [*list("abcdefgh \t0123_-.,:;'()[]{}"), "é", "中", "\xa0"]
         ),
         min_size=1,
         max_size=24,
@@ -88,9 +89,7 @@ def content() -> st.SearchStrategy[str]:
 
 
 @st.composite
-def texts_with_needles(
-    draw: st.DrawFn, needles: int = 2, max_lines: int = 8
-) -> str:
+def texts_with_needles(draw: st.DrawFn, needles: int = 2, max_lines: int = 8) -> str:
     """Lines joined by every separator `read` splits on, with `needles` lines that
     are exactly NEEDLE."""
     bodies = draw(st.lists(content(), min_size=max(2, needles), max_size=max_lines))
@@ -164,13 +163,7 @@ class FindLineNumberProperties(unittest.TestCase):
             )
         )
 
-    @settings(
-        max_examples=max(1, EXAMPLES // 4),
-        deadline=None,
-        database=None,
-        derandomize=bool(SEED),
-        suppress_health_check=[HealthCheck.too_slow],
-    )
+    @settings(max_examples=cases(50), suppress_health_check=[HealthCheck.too_slow])
     @given(text=texts_with_needles(max_lines=6))
     def test_find_line_points_read_at_the_match(self, text: str) -> None:
         path = self.write(text)
@@ -181,7 +174,9 @@ class FindLineNumberProperties(unittest.TestCase):
         reported = [row.line for row in rows if not row.context]
         self.assertEqual(reported, expected, repr(text))
         for number in reported:
-            self.assertIn(NEEDLE, self.read_line(path, number), f"{text!r} line {number}")
+            self.assertIn(
+                NEEDLE, self.read_line(path, number), f"{text!r} line {number}"
+            )
 
 
 if __name__ == "__main__":

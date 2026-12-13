@@ -5,10 +5,11 @@ into the pinned upstream test tree and uses the supplied runtime binaries.
 """
 
 import json
-from pathlib import Path
 import sys
 import time
 import unittest
+from pathlib import Path
+from typing import Any
 
 from harness import Albedo, Provider, alive, python, system_prompt, text
 
@@ -18,11 +19,12 @@ REMOTE = "REMOTE_SCHEMA_SENTINEL"
 
 class LazyMcpTests(unittest.TestCase):
     markers: Path
-    def setUp(self):
+
+    def setUp(self) -> None:
         self.code = None
         self.lazy = self._testMethodName != "test_eager_default_is_unchanged"
 
-        def script(_request):
+        def script(_request: dict[str, Any]) -> Any:
             if self.code is not None:
                 code, self.code = self.code, None
                 return python(code + "\nprint('LAZY_CELL_OK')")
@@ -31,7 +33,7 @@ class LazyMcpTests(unittest.TestCase):
         self.provider = Provider(script)
         self.addCleanup(self.provider.release)
 
-        def prepare(app):
+        def prepare(app: Albedo) -> None:
             self.markers = app.root / "mcp-markers"
             self.markers.mkdir()
             servers = {}
@@ -72,12 +74,11 @@ class LazyMcpTests(unittest.TestCase):
             app.write_extensions(self.settings)
 
         self.app = Albedo(self.provider, protocol="responses", prepare=prepare)
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.session = self.app.session()
         self.selection({"extensions": {"mcp": True}, "mcp": {"excluded": False}})
 
-    def selection(self, value):
+    def selection(self, value: dict[str, dict[str, bool]]) -> None:
         route = f"/sessions/{self.session}/configuration"
         with self.app.api(route) as response:
             json.load(response)
@@ -86,30 +87,30 @@ class LazyMcpTests(unittest.TestCase):
             route, {"selection": value}, method="PATCH", headers={"If-Match": etag}
         ).close()
 
-    def idle_timeout(self, milliseconds, **servers):
+    def idle_timeout(self, milliseconds: int, **servers: int) -> None:
         self.settings["mcp"]["idleTimeoutMs"] = milliseconds
         for name, value in servers.items():
             self.settings["mcp"]["servers"][name]["idleTimeoutMs"] = value
         self.app.write_extensions(self.settings)
         self.reload()
 
-    def reload(self):
+    def reload(self) -> None:
         with self.app.api(
             f"/sessions/{self.session}/reload", {"target": "session"}
         ) as response:
             result = json.load(response)
         self.assertEqual(result["session"]["state"], "applied")
 
-    def starts(self, name):
+    def starts(self, name: str) -> list[Path]:
         return sorted((self.markers / name).glob("pid-*"))
 
-    def stopped(self, markers):
+    def stopped(self, markers: list[Path]) -> None:
         deadline = time.monotonic() + 10
         while any(alive(int(path.name[4:])) for path in markers):
             self.assertLess(time.monotonic(), deadline, "MCP process leaked")
             time.sleep(0.02)
 
-    def turn(self, code=None):
+    def turn(self, code: str | None = None) -> dict[str, Any]:
         self.code = code
         before = len(self.provider.requests)
         self.app.prompt(
@@ -141,7 +142,7 @@ class LazyMcpTests(unittest.TestCase):
                 self.assertNotIn(REMOTE, json.dumps(request.get("tools", [])))
         return requests[0]
 
-    def test_boot_listing_and_repeated_activity_never_dial(self):
+    def test_boot_listing_and_repeated_activity_never_dial(self) -> None:
         self.assertFalse(list(self.markers.glob("*/pid-*")))
         self.reload()
         initial = self.turn()
@@ -160,7 +161,7 @@ assert await mcp.tools() == []
 """)
         self.assertFalse(list(self.markers.glob("*/pid-*")))
 
-    def test_load_and_reload_are_explicit(self):
+    def test_load_and_reload_are_explicit(self) -> None:
         self.turn("assert await mcp.load('fake')")
         self.assertEqual(len(self.starts("fake")), 1)
         self.assertFalse(self.starts("other"))
@@ -176,7 +177,7 @@ assert all(not s.loaded for s in await mcp.servers())
         self.assertEqual(len(self.starts("fake")), 2)
         self.assertFalse(self.starts("other"))
 
-    def test_describe_and_call_load_only_the_requested_server(self):
+    def test_describe_and_call_load_only_the_requested_server(self) -> None:
         self.turn("""
 schema = await mcp.describe('fake/echo')
 assert schema.parameters['type'] == 'object'
@@ -189,7 +190,7 @@ assert {s.name for s in await mcp.servers() if s.loaded} == {'fake', 'other'}
         self.assertEqual(len(self.starts("other")), 1)
         self.assertFalse(self.starts("filtered"))
 
-    def test_filters_and_disabled_or_excluded_servers_cannot_be_bypassed(self):
+    def test_filters_and_disabled_or_excluded_servers_cannot_be_bypassed(self) -> None:
         self.turn("""
 ops = await mcp.load('filtered')
 assert [op.tool for op in ops] == ['echo']
@@ -216,7 +217,7 @@ assert 'echo' in [op.tool for op in await mcp.tools()]
         self.assertFalse(self.starts("excluded"))
         self.assertEqual(len(self.starts("filtered")), 1)
 
-    def test_failed_load_can_retry_and_idle_timeout_is_honored(self):
+    def test_failed_load_can_retry_and_idle_timeout_is_honored(self) -> None:
         self.turn("""
 try:
     await mcp.load('broken')
@@ -247,9 +248,12 @@ assert state['other'].loaded and state['other'].connected
         self.stopped(self.starts("fake"))
         self.assertTrue(all(alive(int(p.name[4:])) for p in self.starts("other")))
 
-    def test_eager_default_is_unchanged(self):
+    def test_eager_default_is_unchanged(self) -> None:
         self.turn()
-        self.turn("assert any('REMOTE_SCHEMA_SENTINEL' in item.description for item in await mcp.tools('fake'))")
+        self.turn(
+            "assert any('REMOTE_SCHEMA_SENTINEL' in item.description for item in "
+            "await mcp.tools('fake'))"
+        )
         self.assertTrue(self.starts("fake"))
         self.assertTrue(self.starts("other"))
         self.assertFalse(self.starts("disabled"))

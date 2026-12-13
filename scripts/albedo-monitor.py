@@ -12,6 +12,8 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+from types import FrameType
+from typing import Any, Never
 from urllib.parse import urlencode
 
 ALBEDO_CLI = "albedo"
@@ -23,75 +25,78 @@ class MonitorError(Exception):
     pass
 
 
-def text(value, fallback=""):
+def text(value: object, fallback: str | None = "") -> str | None:
     return value[:4096] if isinstance(value, str) else fallback
 
 
-def object_value(value):
+def object_value(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise MonitorError("invalid_response")
     return value
 
 
-def array(value):
+def array(value: object) -> list[Any]:
     if not isinstance(value, list):
         raise MonitorError("invalid_response")
     return value
 
 
 class Client:
-    def __init__(self, discovery, timeout):
+    def __init__(self, discovery: dict[str, Any], timeout: float) -> None:
         self.discovery = discovery
         self.deadline = time.monotonic() + timeout
 
-    def get(self, path):
+    def remaining(self) -> float:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise MonitorError("timeout")
+        return remaining
+
+    def get(self, path: str) -> dict[str, Any]:
         conn = http.client.HTTPConnection(
-            "127.0.0.1", self.discovery["port"], timeout=remaining
+            "127.0.0.1", self.discovery["port"], timeout=self.remaining()
         )
         try:
-            conn.request(
-                "GET",
-                path,
-                headers={
-                    "Authorization": "Bearer " + self.discovery["token"],
-                    "Accept": "application/json",
-                },
-            )
-            response = conn.getresponse()
-            if response.status in (401, 403):
-                raise MonitorError("authentication_failed")
-            if response.status != 200:
-                raise MonitorError("http_" + str(response.status))
-            chunks = []
-            size = 0
-            while True:
-                remaining = self.deadline - time.monotonic()
-                if remaining <= 0:
-                    raise MonitorError("timeout")
-                if conn.sock is not None:
-                    conn.sock.settimeout(remaining)
-                chunk = response.read1(65536)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > 8 * 1024 * 1024:
-                    raise MonitorError("response_too_large")
-                chunks.append(chunk)
-            return object_value(json.loads(b"".join(chunks)))
+            return object_value(json.loads(self.body(conn, path)))
         except TimeoutError:
             raise MonitorError("timeout") from None
-        except (OSError, http.client.HTTPException):
+        except OSError, http.client.HTTPException:
             raise MonitorError("daemon_unreachable") from None
-        except (ValueError, UnicodeError, RecursionError, OverflowError):
+        except ValueError, UnicodeError, RecursionError, OverflowError:
             raise MonitorError("invalid_response") from None
         finally:
             conn.close()
 
+    def body(self, conn: http.client.HTTPConnection, path: str) -> bytes:
+        conn.request(
+            "GET",
+            path,
+            headers={
+                "Authorization": "Bearer " + self.discovery["token"],
+                "Accept": "application/json",
+            },
+        )
+        response = conn.getresponse()
+        if response.status in (401, 403):
+            raise MonitorError("authentication_failed")
+        if response.status != 200:
+            raise MonitorError("http_" + str(response.status))
+        chunks = []
+        size = 0
+        while True:
+            remaining = self.remaining()
+            if conn.sock is not None:
+                conn.sock.settimeout(remaining)
+            chunk = response.read1(65536)
+            if not chunk:
+                return b"".join(chunks)
+            size += len(chunk)
+            if size > 8 * 1024 * 1024:
+                raise MonitorError("response_too_large")
+            chunks.append(chunk)
 
-def read_local_json(path, limit):
+
+def read_local_json(path: Path, limit: int) -> dict[str, Any]:
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
@@ -105,31 +110,39 @@ def read_local_json(path, limit):
         raise ValueError("invalid JSON") from None
 
 
-def discover(home):
+def valid_token(token: object) -> bool:
+    return (
+        isinstance(token, str)
+        and 0 < len(token) <= 4096
+        and token.isascii()
+        and all(32 < ord(c) != 127 for c in token)
+    )
+
+
+def positive_int(value: object, limit: float = math.inf) -> bool:
+    return type(value) is int and 0 < value <= limit
+
+
+def discover(home: Path | str) -> dict[str, Any]:
     try:
         value = read_local_json(Path(home) / "daemon.json", 65536)
-        if (
-            type(value.get("port")) is not int
-            or not 1 <= value["port"] <= 65535
-            or type(value.get("pid")) is not int
-            or value["pid"] <= 0
-            or value.get("version") != PROTOCOL
-            or type(value.get("version")) is not int
-            or not isinstance(value.get("token"), str)
-            or not value["token"]
-            or len(value["token"]) > 4096
-            or not value["token"].isascii()
-            or any(ord(c) < 33 or ord(c) == 127 for c in value["token"])
-        ):
-            raise MonitorError("invalid_discovery")
-        return value
     except FileNotFoundError:
         raise MonitorError("daemon_not_running") from None
-    except (OSError, ValueError, UnicodeError):
+    except OSError, ValueError, UnicodeError:
         raise MonitorError("invalid_discovery") from None
+    version = value.get("version")
+    if not (
+        positive_int(value.get("port"), 65535)
+        and positive_int(value.get("pid"))
+        and type(version) is int
+        and version == PROTOCOL
+        and valid_token(value.get("token"))
+    ):
+        raise MonitorError("invalid_discovery")
+    return value
 
 
-def session_row(item):
+def session_row(item: object) -> dict[str, str | None]:
     item = object_value(item)
     state = object_value(item.get("status"))
     phase = text(state.get("phase"), "unknown")
@@ -150,16 +163,16 @@ def session_row(item):
     }
 
 
-def timestamp(value):
+def timestamp(value: object) -> float | None:
     try:
         parsed = datetime.fromisoformat(value)
         epoch = parsed.timestamp() if parsed.tzinfo is not None else None
         return epoch if epoch is not None and math.isfinite(epoch) else None
-    except (AttributeError, ValueError, TypeError, OverflowError, OSError):
+    except AttributeError, ValueError, TypeError, OverflowError, OSError:
         return None
 
 
-def stale_reason(observed_at, resets_at, now):
+def stale_reason(observed_at: float | None, resets_at: float | None, now: float) -> str:
     if resets_at is not None and resets_at <= now:
         return "reset_passed"
     if observed_at is None:
@@ -171,11 +184,11 @@ def stale_reason(observed_at, resets_at, now):
     return ""
 
 
-def stale_window(observed, resets, now):
+def stale_window(observed: object, resets: object, now: float) -> bool:
     return bool(stale_reason(timestamp(observed), timestamp(resets), now))
 
 
-def account_rows(readings):
+def account_rows(readings: object) -> list[dict[str, Any]]:
     accounts = {}
     now = time.time()
     readings = [object_value(reading) for reading in array(readings)]
@@ -252,55 +265,63 @@ def account_rows(readings):
     return list(accounts.values())
 
 
-def identity_index(home):
+def credential_identity(provider: str, credential: dict[str, Any]) -> str | None:
+    if provider == "anthropic":
+        return text(credential.get("accountId", credential.get("email")))
+    if provider == "openai-codex":
+        # The daemon lowercases Codex's stored email into its label.
+        return text(credential.get("email")).lower() or text(
+            credential.get("accountId")
+        )
+    if provider == "google-antigravity":
+        return text(credential.get("email"))
+    if provider == "opencode-go":
+        email = text(credential.get("email"))
+        org = text(credential.get("orgName"))
+        if email and org:
+            return email + " · " + org
+        return email or org or text(credential.get("accountId")) or "OpenCode Go"
+    return ""
+
+
+def identity_candidates(
+    accounts: dict[str, Any],
+) -> dict[tuple[str, str], list[str]]:
+    index = {}
+    stores = {
+        "anthropic": "anthropic",
+        "openai-codex": "openai-codex",
+        "google-antigravity": "google-antigravity",
+        "opencode-go": "opencode-go",
+    }
+    for store, provider in stores.items():
+        stored = accounts.get(store, [])
+        for credential in stored if isinstance(stored, list) else [stored]:
+            if not isinstance(credential, dict):
+                continue
+            public_id = text(credential.get("_albedo_account_id"))
+            identity = credential_identity(provider, credential)
+            if public_id and identity:
+                index.setdefault((provider, public_id), []).append(identity)
+    return index
+
+
+def identity_index(home: Path | str) -> tuple[dict[tuple[str, str], str], str]:
     try:
         accounts = object_value(
             read_local_json(Path(home) / "creds.json", 1024 * 1024).get("accounts", {})
         )
-        index = {}
-        stores = {
-            "anthropic": "anthropic",
-            "openai-codex": "openai-codex",
-            "google-antigravity": "google-antigravity",
-            "opencode-go": "opencode-go",
-        }
-        for store, provider in stores.items():
-            stored = accounts.get(store, [])
-            for credential in stored if isinstance(stored, list) else [stored]:
-                if not isinstance(credential, dict):
-                    continue
-                public_id = text(credential.get("_albedo_account_id"))
-                identity = ""
-                if provider == "anthropic":
-                    identity = text(
-                        credential.get("accountId", credential.get("email"))
-                    )
-                elif provider == "openai-codex":
-                    # The daemon lowercases Codex's stored email into its label.
-                    identity = text(credential.get("email")).lower() or text(
-                        credential.get("accountId")
-                    )
-                elif provider == "google-antigravity":
-                    identity = text(credential.get("email"))
-                elif provider == "opencode-go":
-                    email = text(credential.get("email"))
-                    org = text(credential.get("orgName"))
-                    identity = (
-                        email + " · " + org
-                        if email and org
-                        else email
-                        or org
-                        or text(credential.get("accountId"))
-                        or "OpenCode Go"
-                    )
-                if public_id and identity:
-                    index.setdefault((provider, public_id), []).append(identity)
-        return {key: values[0] for key, values in index.items() if len(values) == 1}, ""
-    except (OSError, ValueError, UnicodeError, MonitorError):
+        index = identity_candidates(accounts)
+    except OSError, ValueError, UnicodeError, MonitorError:
         return {}, "account_identity_unavailable"
+    return {key: values[0] for key, values in index.items() if len(values) == 1}, ""
 
 
-def connected_accounts(auth, readings, identities):
+def connected_accounts(
+    auth: dict[str, Any],
+    readings: object,
+    identities: dict[tuple[str, str], str],
+) -> list[dict[str, Any]]:
     samples = {(row["provider"], row["account"]): row for row in account_rows(readings)}
     aliases = {
         "claude": "anthropic",
@@ -309,8 +330,8 @@ def connected_accounts(auth, readings, identities):
     }
     inventory = array(auth.get("accounts"))
     keys = []
-    for raw in inventory:
-        raw = object_value(raw)
+    for item in inventory:
+        raw = object_value(item)
         provider = text(raw.get("provider"))
         canonical = aliases.get(provider, provider)
         if raw.get("kind") == "key":
@@ -326,7 +347,7 @@ def connected_accounts(auth, readings, identities):
             identity = identities.get((canonical, text(raw.get("id"))))
         keys.append((canonical, identity))
     result = []
-    for raw, key in zip(inventory, keys):
+    for raw, key in zip(inventory, keys, strict=False):
         provider = text(raw.get("provider"))
         label = text(raw.get("label"))
         public_id = text(raw.get("id"))
@@ -361,7 +382,7 @@ def connected_accounts(auth, readings, identities):
     return result
 
 
-def daemon_absent(home):
+def daemon_absent(home: Path | str) -> bool:
     try:
         discovery = discover(home)
     except MonitorError as exc:
@@ -374,38 +395,41 @@ def daemon_absent(home):
         return True
     except PermissionError:
         pass
-    except (OSError, OverflowError):
+    except OSError, OverflowError:
         raise MonitorError("invalid_discovery") from None
     return False
 
 
-def start_daemon(home, deadline):
+def launch_daemon(home: Path, deadline: float) -> None:
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Keep concurrent monitor invocations out of the native startup command.
+    with (home / "monitor-start.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MonitorError("daemon_start_in_progress") from None
+        if not daemon_absent(home):
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise MonitorError("daemon_start_failed")
+        subprocess.run(  # noqa: S603  # fixed argv naming the packaged CLI
+            [ALBEDO_CLI, "daemon"],
+            env={**os.environ, "ALBEDO_HOME": str(home)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=remaining,
+            check=True,
+        )
+
+
+def start_daemon(home: Path | str, deadline: float) -> None:
     if not daemon_absent(home):
         return
     try:
-        home = Path(home).resolve()
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Keep concurrent monitor invocations out of the native startup command.
-        with (home / "monitor-start.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise MonitorError("daemon_start_in_progress") from None
-            if not daemon_absent(home):
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise MonitorError("daemon_start_failed")
-            subprocess.run(
-                [ALBEDO_CLI, "daemon"],
-                env={**os.environ, "ALBEDO_HOME": str(home)},
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=remaining,
-                check=True,
-            )
-    except (OSError, subprocess.SubprocessError):
+        launch_daemon(Path(home).resolve(), deadline)
+    except OSError, subprocess.SubprocessError:
         raise MonitorError("daemon_start_failed") from None
     except MonitorError as exc:
         if str(exc) == "timeout":
@@ -413,7 +437,60 @@ def start_daemon(home, deadline):
         raise
 
 
-def snapshot(home, timeout=5.0, start=False):
+def connect(home: Path | str, deadline: float, *, start: bool) -> Client:
+    if start:
+        start_daemon(home, deadline)
+    discovery = discover(home)
+    client = Client(discovery, max(0, deadline - time.monotonic()))
+    server = client.get("/server")
+    if server.get("protocol") != PROTOCOL or server.get("state") != "ready":
+        raise MonitorError("incompatible_daemon")
+    for field in ("instance_id", "build", "digest"):
+        if discovery.get(field) and discovery[field] != server.get(field):
+            raise MonitorError("daemon_identity_changed")
+    return client
+
+
+def account_fields(client: Client, home: Path | str) -> dict[str, Any]:
+    try:
+        auth = client.get("/auth")
+        quota = array(client.get("/usage/quota").get("items"))
+        identities, error = identity_index(home)
+        accounts = connected_accounts(auth, quota, identities)
+    except MonitorError as exc:
+        return {"accounts_error": str(exc)}
+    if len(quota) >= 200 and not error:
+        error = "quota_may_be_truncated"
+    return {"accounts": accounts, "accounts_error": error}
+
+
+def collect_sessions(client: Client, sessions: list[dict[str, str | None]]) -> None:
+    cursor = None
+    seen = set()
+    for _ in range(20):
+        query = {"scope": "all", "archived": "false", "limit": 100}
+        if cursor:
+            query["next"] = cursor
+        page = client.get("/sessions?" + urlencode(query))
+        sessions.extend(
+            [
+                session_row(row)
+                for row in array(page.get("items"))
+                if not object_value(row).get("closed", False)
+            ]
+        )
+        cursor = page.get("next")
+        if cursor is None:
+            return
+        if not isinstance(cursor, str) or not cursor or cursor in seen:
+            raise MonitorError("invalid_pagination")
+        seen.add(cursor)
+    raise MonitorError("sessions_truncated")
+
+
+def snapshot(
+    home: Path | str, timeout: float = 5.0, *, start: bool = False
+) -> dict[str, Any]:
     result = {
         "version": 1,
         "online": False,
@@ -424,58 +501,16 @@ def snapshot(home, timeout=5.0, start=False):
     }
     deadline = time.monotonic() + timeout
     try:
-        if start:
-            start_daemon(home, deadline)
-        discovery = discover(home)
-        client = Client(discovery, max(0, deadline - time.monotonic()))
-        server = client.get("/server")
-        if server.get("protocol") != PROTOCOL or server.get("state") != "ready":
-            raise MonitorError("incompatible_daemon")
-        for saved, observed in (
-            ("instance_id", "instance_id"),
-            ("build", "build"),
-            ("digest", "digest"),
-        ):
-            if discovery.get(saved) and discovery[saved] != server.get(observed):
-                raise MonitorError("daemon_identity_changed")
+        client = connect(home, deadline, start=start)
         result["online"] = True
-        try:
-            auth = client.get("/auth")
-            quota = array(client.get("/usage/quota").get("items"))
-            identities, identity_error = identity_index(home)
-            result["accounts_error"] = identity_error
-            result["accounts"] = connected_accounts(auth, quota, identities)
-            if len(quota) >= 200 and not result["accounts_error"]:
-                result["accounts_error"] = "quota_may_be_truncated"
-        except MonitorError as exc:
-            result["accounts_error"] = str(exc)
-        cursor = None
-        seen = set()
-        for _ in range(20):
-            query = {"scope": "all", "archived": "false", "limit": 100}
-            if cursor:
-                query["next"] = cursor
-            page = client.get("/sessions?" + urlencode(query))
-            rows = [
-                session_row(row)
-                for row in array(page.get("items"))
-                if not object_value(row).get("closed", False)
-            ]
-            result["sessions"].extend(rows)
-            cursor = page.get("next")
-            if cursor is None:
-                break
-            if not isinstance(cursor, str) or not cursor or cursor in seen:
-                raise MonitorError("invalid_pagination")
-            seen.add(cursor)
-        else:
-            raise MonitorError("sessions_truncated")
+        result.update(account_fields(client, home))
+        collect_sessions(client, result["sessions"])
     except MonitorError as exc:
         result["error"] = str(exc)
     return result
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--home", default=os.environ.get("ALBEDO_HOME") or str(Path.home() / ".albedo")
@@ -486,7 +521,7 @@ def main():
     if not math.isfinite(args.timeout) or not 0 < args.timeout <= 30:
         parser.error("--timeout must be greater than zero and at most 30 seconds")
 
-    def timed_out(_signum, _frame):
+    def timed_out(_signum: int, _frame: FrameType | None) -> Never:
         raise MonitorError("timeout")
 
     signal.signal(signal.SIGALRM, timed_out)

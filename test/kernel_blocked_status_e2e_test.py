@@ -5,34 +5,35 @@ import json
 import queue
 import time
 import unittest
+from typing import Any
 
 from harness import Albedo, Provider, text, wait_until
+
 from session_stream_support import Stream
 
 
 class BlockedStatusTests(unittest.TestCase):
-    def setUp(self):
-        def script(_request):
+    def setUp(self) -> None:
+        def script(_request: dict[str, Any]) -> Any:
             return text("recovered")
 
         self.provider = Provider(script)
         self.addCleanup(self.provider.release)
         self.app = Albedo(self.provider, protocol="responses")
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.workspace = self.app.workspace / "project"
         self.workspace.mkdir()
         (self.workspace / "project-marker").write_text("original project")
         self.session = self.app.session(self.workspace)
 
-    def api(self, path, body=None, **options):
+    def api(self, path: str, body: object = None, **options: object) -> dict[str, Any]:
         with self.app.api(path, body, **options) as response:
             return json.load(response)
 
-    def snapshot(self):
+    def snapshot(self) -> dict[str, Any]:
         return self.api(f"/sessions/{self.session}?tail=0")
 
-    def block(self):
+    def block(self) -> dict[str, Any]:
         """Blocks the session's inputs by taking its workspace away."""
         with self.app.prompt(self.session, "original input") as response:
             response.read()
@@ -50,10 +51,10 @@ class BlockedStatusTests(unittest.TestCase):
         self.assertEqual(self.provider.requests, [])
         return blocked
 
-    def unblocked_status(self, event):
+    def unblocked_status(self, event: dict[str, Any]) -> bool:
         return event["type"] == "status" and event["data"]["blocking_reason"] is None
 
-    def events_for(self, stream, seconds):
+    def events_for(self, stream: Stream, seconds: float) -> list[dict[str, Any]]:
         """Every event the stream pushes in `seconds`, without failing when quiet."""
         seen = []
         deadline = time.monotonic() + seconds
@@ -68,7 +69,9 @@ class BlockedStatusTests(unittest.TestCase):
                 continue
             seen.extend(batch["events"])
 
-    def test_the_blocked_status_survives_until_the_person_sends_another_message(self):
+    def test_the_blocked_status_survives_until_the_person_sends_another_message(
+        self,
+    ) -> None:
         saved = self.workspace.with_name("saved-project")
         self.workspace.rename(saved)
         self.block()
@@ -87,7 +90,7 @@ class BlockedStatusTests(unittest.TestCase):
             )
         self.assertIsNotNone(self.snapshot()["status"]["blocking_reason"])
 
-    def test_the_person_sending_another_message_drops_the_blocked_status(self):
+    def test_the_person_sending_another_message_drops_the_blocked_status(self) -> None:
         saved = self.workspace.with_name("saved-project")
         self.workspace.rename(saved)
         self.block()

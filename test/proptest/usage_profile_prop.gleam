@@ -47,12 +47,17 @@ fn hour_generator(span_days: Int) -> qcheck.Generator(Hour) {
     qcheck.tuple3(
       qcheck.from_weighted_generators(
         #(8, qcheck.bounded_int(-24 * span_days, 24)),
-        [#(1, qcheck.bounded_int(24, 24 * 4)), #(1, qcheck.bounded_int(-24 * 400, 0))],
+        [
+          #(1, qcheck.bounded_int(24, 24 * 4)),
+          #(1, qcheck.bounded_int(-24 * 400, 0)),
+        ],
       ),
       qcheck.bounded_int(0, 500),
       qcheck.bounded_int(0, 500),
     ),
-    qcheck.from_weighted_generators(#(9, qcheck.bounded_int(1, 3)), [#(1, qcheck.return(0))]),
+    qcheck.from_weighted_generators(#(9, qcheck.bounded_int(1, 3)), [
+      #(1, qcheck.return(0)),
+    ]),
   )
   case calls {
     0 -> Hour(slot, 0, 0, 0)
@@ -80,9 +85,12 @@ fn case_generator() -> qcheck.Generator(Case) {
     qcheck.generic_list(turn_generator(), qcheck.bounded_int(0, 4)),
     qcheck.tuple2(
       qcheck.bounded_int(0, day - 1),
-      qcheck.from_weighted_generators(#(3, pick([-720, -480, -60, 0, 0, 60, 330, 345, 540, 840])), [
-        #(1, qcheck.bounded_int(-720, 840)),
-      ]),
+      qcheck.from_weighted_generators(
+        #(3, pick([-720, -480, -60, 0, 0, 60, 330, 345, 540, 840])),
+        [
+          #(1, qcheck.bounded_int(-720, 840)),
+        ],
+      ),
     ),
   )
   Case(hours, turns, base_day * day + now_in_day, offset_minutes * 60_000)
@@ -96,12 +104,13 @@ fn hour_ms(h: Hour) -> Int {
 fn model_days(c: Case) -> List(#(Int, Int, Int)) {
   list.fold(c.hours, dict.new(), fn(days, h) {
     let key = usage_support.floor_div(hour_ms(h) + c.offset_ms, day)
-    let #(tokens, calls) = dict.get(days, key) |> option.from_result |> option.unwrap(#(0, 0))
+    let #(tokens, calls) =
+      dict.get(days, key) |> option.from_result |> option.unwrap(#(0, 0))
     dict.insert(days, key, #(tokens + h.input + h.output, calls + h.calls))
   })
   |> dict.to_list
-  |> list.filter(fn(entry) { { entry.1 }.1 > 0 })
-  |> list.map(fn(entry) { #(entry.0, { entry.1 }.0, { entry.1 }.1) })
+  |> list.filter(fn(entry) { entry.1.1 > 0 })
+  |> list.map(fn(entry) { #(entry.0, entry.1.0, entry.1.1) })
   |> list.sort(fn(a, b) { int.compare(a.0, b.0) })
 }
 
@@ -139,7 +148,10 @@ pub fn model(c: Case) -> usage_profile.Profile {
     first_day_ms: list.first(active) |> option.from_result |> option.map(start),
     peak_day_ms: option.map(peak, fn(p) { start(p.0) }),
     peak_day_tokens: option.map(peak, fn(p) { p.1 }) |> option.unwrap(0),
-    longest_streak_days: list.map(active, fn(d) { usage_support.run_ending(active, d) }) |> list.fold(0, int.max),
+    longest_streak_days: list.map(active, fn(d) {
+      usage_support.run_ending(active, d)
+    })
+      |> list.fold(0, int.max),
     current_streak_days: current,
     longest_turn_ms: longest_turn,
   )
@@ -149,17 +161,29 @@ fn with_ledger(c: Case, body: fn(store.Store) -> a) -> a {
   let ledger = usage_support.ledger()
   list.index_map(c.hours, fn(h, i) {
     let assert Ok(_) =
-      store.writing(ledger, fn(db) { albedo_sqlite.run("INSERT INTO usage_hours VALUES(?,'p','prov','',?,'turn',?,0,?,0,0,?,0)", on: db, with: [
-          sqlight.int(hour_ms(h)),
-          sqlight.text("m" <> int.to_string(i)),
-          sqlight.int(h.calls),
-          sqlight.int(h.input),
-          sqlight.int(h.output),
-        ]) })
+      store.writing(ledger, fn(db) {
+        albedo_sqlite.run(
+          "INSERT INTO usage_hours VALUES(?,'p','prov','',?,'turn',?,0,?,0,0,?,0)",
+          on: db,
+          with: [
+            sqlight.int(hour_ms(h)),
+            sqlight.text("m" <> int.to_string(i)),
+            sqlight.int(h.calls),
+            sqlight.int(h.input),
+            sqlight.int(h.output),
+          ],
+        )
+      })
     Nil
   })
   list.index_map(c.turns, fn(t, i) {
-    usage_support.insert_turn(ledger, int.to_string(i), t.state, t.started, t.ended)
+    usage_support.insert_turn(
+      ledger,
+      int.to_string(i),
+      t.state,
+      t.started,
+      t.ended,
+    )
   })
   let found = body(ledger)
   assert store.close(ledger) == Ok(Nil)
@@ -167,56 +191,84 @@ fn with_ledger(c: Case, body: fn(store.Store) -> a) -> a {
 }
 
 pub fn main() -> Nil {
-  proptest.check("profile matches the day-bucketing model", 6, case_generator(), fn(c) {
-    let found = with_ledger(c, usage_profile.read(_, c.now, c.offset_ms))
-    let expected = model(c)
-    let today = usage_support.floor_div(c.now + c.offset_ms, day)
-    let days = model_days(c)
-    proptest.bump(case list.any(days, fn(d) { d.0 > today }) {
-      True -> "future_day"
-      False -> "no_future_day"
-    })
-    proptest.bump("current_streak_" <> int.to_string(int.min(expected.current_streak_days, 3)))
-    proptest.bump("longest_streak_" <> int.to_string(int.min(expected.longest_streak_days, 5)))
-    case found == Ok(expected) {
-      True -> Nil
-      False ->
-        panic as {
-          "profile differs from the model: expected "
-          <> string.inspect(expected)
-          <> ", found "
-          <> string.inspect(found)
-        }
-    }
-  })
-
-  proptest.check("profile agrees with a whole-history window summary", 6, case_generator(), fn(c) {
-    // Only hours the window can show: none in the client's future and none
-    // older than its 371 days.
-    let today = usage_support.floor_div(c.now + c.offset_ms, day)
-    let c =
-      Case(
-        ..c,
-        hours: list.filter(c.hours, fn(h) {
-          let d = usage_support.floor_div(hour_ms(h) + c.offset_ms, day)
-          d <= today && d > today - 371
-        }),
-      )
-    let #(profile, summary) =
-      with_ledger(c, fn(ledger) {
-        #(
-          usage_profile.read(ledger, c.now, c.offset_ms),
-          usage_hours.summary(ledger, c.now, 371, c.offset_ms, usage_hours.AllScopes),
-        )
+  proptest.check(
+    "profile matches the day-bucketing model",
+    6,
+    case_generator(),
+    fn(c) {
+      let found = with_ledger(c, usage_profile.read(_, c.now, c.offset_ms))
+      let expected = model(c)
+      let today = usage_support.floor_div(c.now + c.offset_ms, day)
+      let days = model_days(c)
+      proptest.bump(case list.any(days, fn(d) { d.0 > today }) {
+        True -> "future_day"
+        False -> "no_future_day"
       })
-    let assert Ok(profile) = profile
-    let assert Ok(summary) = summary
-    let used = list.filter(summary.days, fn(d) { d.total.calls > 0 })
-    assert profile.lifetime_tokens
-      == list.fold(used, 0, fn(sum, d) { sum + d.total.input_tokens + d.total.output_tokens })
-    assert profile.lifetime_calls == list.fold(used, 0, fn(sum, d) { sum + d.total.calls })
-    assert profile.active_days == list.length(used)
-    assert profile.first_day_ms == list.first(used) |> option.from_result |> option.map(fn(d) { d.start_ms })
-    Nil
-  })
+      proptest.bump(
+        "current_streak_"
+        <> int.to_string(int.min(expected.current_streak_days, 3)),
+      )
+      proptest.bump(
+        "longest_streak_"
+        <> int.to_string(int.min(expected.longest_streak_days, 5)),
+      )
+      case found == Ok(expected) {
+        True -> Nil
+        False ->
+          panic as {
+            "profile differs from the model: expected "
+            <> string.inspect(expected)
+            <> ", found "
+            <> string.inspect(found)
+          }
+      }
+    },
+  )
+
+  proptest.check(
+    "profile agrees with a whole-history window summary",
+    6,
+    case_generator(),
+    fn(c) {
+      // Only hours the window can show: none in the client's future and none
+      // older than its 371 days.
+      let today = usage_support.floor_div(c.now + c.offset_ms, day)
+      let c =
+        Case(
+          ..c,
+          hours: list.filter(c.hours, fn(h) {
+            let d = usage_support.floor_div(hour_ms(h) + c.offset_ms, day)
+            d <= today && d > today - 371
+          }),
+        )
+      let #(profile, summary) =
+        with_ledger(c, fn(ledger) {
+          #(
+            usage_profile.read(ledger, c.now, c.offset_ms),
+            usage_hours.summary(
+              ledger,
+              c.now,
+              371,
+              c.offset_ms,
+              usage_hours.AllScopes,
+            ),
+          )
+        })
+      let assert Ok(profile) = profile
+      let assert Ok(summary) = summary
+      let used = list.filter(summary.days, fn(d) { d.total.calls > 0 })
+      assert profile.lifetime_tokens
+        == list.fold(used, 0, fn(sum, d) {
+          sum + d.total.input_tokens + d.total.output_tokens
+        })
+      assert profile.lifetime_calls
+        == list.fold(used, 0, fn(sum, d) { sum + d.total.calls })
+      assert profile.active_days == list.length(used)
+      assert profile.first_day_ms
+        == list.first(used)
+        |> option.from_result
+        |> option.map(fn(d) { d.start_ms })
+      Nil
+    },
+  )
 }

@@ -3,12 +3,13 @@
 import json
 import unittest
 import urllib.error
+from typing import Any
 
 from harness import Albedo, Provider, operation_id, text
 
 
 class AccountAvailabilityTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.provider = Provider(lambda _request: text("ok"))
         self.addCleanup(self.provider.release)
         self.app = Albedo(
@@ -22,8 +23,7 @@ class AccountAvailabilityTests(unittest.TestCase):
                 },
             },
         )
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.first = self.key("key-first", "first")
         self.second = self.key("key-second", "second")
         route = "/settings/providers"
@@ -45,7 +45,7 @@ class AccountAvailabilityTests(unittest.TestCase):
         ) as response:
             json.load(response)
 
-    def key(self, secret, label):
+    def key(self, secret: str, label: str) -> str:
         account = operation_id()
         with self.app.api(
             f"/auth/keys/{account}",
@@ -60,17 +60,17 @@ class AccountAvailabilityTests(unittest.TestCase):
             self.assertEqual(json.load(response)["id"], account)
         return account
 
-    def patch(self, account, body):
+    def patch(self, account: str, body: dict[str, str | int]) -> dict[str, Any]:
         with self.app.api(
             f"/auth/accounts/{account}", body, method="PATCH"
         ) as response:
             return json.load(response)
 
-    def accounts(self):
+    def accounts(self) -> dict[str, dict[str, Any]]:
         with self.app.api("/auth") as response:
             return {a["id"]: a for a in json.load(response)["accounts"]}
 
-    def used_key(self):
+    def used_key(self) -> str:
         """The key a new session's first request sends."""
         before = len(self.provider.requests)
         session = self.app.session()
@@ -84,7 +84,7 @@ class AccountAvailabilityTests(unittest.TestCase):
         self.assertTrue(sent, "no model request was sent")
         return sent[0]
 
-    def test_disable_skips_one_account_then_enable_restores_it(self):
+    def test_disable_skips_one_account_then_enable_restores_it(self) -> None:
         self.assertEqual(self.used_key(), "Bearer key-first")
         config_path = self.app.home / "config.json"
         config = config_path.read_bytes()
@@ -102,7 +102,7 @@ class AccountAvailabilityTests(unittest.TestCase):
         self.assertTrue(self.patch(self.first, {"enabled": True})["enabled"])
         self.assertEqual(self.used_key(), "Bearer key-first")
 
-    def test_patch_rejects_empty_and_non_boolean_bodies(self):
+    def test_patch_rejects_empty_and_non_boolean_bodies(self) -> None:
         for body in ({}, {"enabled": "false"}, {"enabled": False, "other": 1}):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 self.patch(self.first, body)

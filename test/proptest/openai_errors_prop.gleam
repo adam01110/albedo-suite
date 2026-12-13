@@ -1,4 +1,3 @@
-
 //// Responses error envelopes. A generated envelope carrying a message must
 //// report that message, a code-only envelope its code, and an unrecognised
 //// shape a typed malformed diagnostic instead of the raw payload. Every
@@ -64,126 +63,111 @@ fn event(shape: Shape, marker: String) -> #(json.Json, Expectation) {
   let code = "code-" <> marker
   let object = json.object
   case shape {
-    NestedMessage ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #(
-            "error",
-            object([
-              #("message", json.string(message)),
-              #("code", json.string(code)),
-            ]),
-          ),
-        ]),
-        Detail(message),
-      )
-    TopMessage ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #("message", json.string(message)),
-          #("code", json.string(code)),
-        ]),
-        Detail(message),
-      )
-    TopMessageNestedCode ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #("message", json.string(message)),
-          #("error", object([#("code", json.string(code))])),
-        ]),
-        Detail(message),
-      )
-    StringError ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #("error", json.string(message)),
-        ]),
-        Detail(message),
-      )
-    NestedCode ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #("error", object([#("code", json.string(code))])),
-        ]),
-        Detail(code),
-      )
-    TopCode ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #("code", json.string(code)),
-        ]),
-        Detail(code),
-      )
-    FailedNestedMessage ->
-      #(
-        object([
-          #("type", json.string("response.failed")),
-          #(
-            "response",
-            object([
-              #("error", object([#("message", json.string(message))])),
-            ]),
-          ),
-        ]),
-        Detail(message),
-      )
-    FailedNestedCode ->
-      #(
-        object([
-          #("type", json.string("response.failed")),
-          #(
-            "response",
-            object([
-              #("error", object([#("code", json.string(code))])),
-            ]),
-          ),
-        ]),
-        Detail(code),
-      )
-    FailedStringError ->
-      #(
-        object([
-          #("type", json.string("response.failed")),
-          #(
-            "response",
-            object([#("error", json.string(message))]),
-          ),
-        ]),
-        Detail(message),
-      )
-    FailedResponseMessage ->
-      #(
-        object([
-          #("type", json.string("response.failed")),
-          #("response", object([#("message", json.string(message))])),
-        ]),
-        Detail(message),
-      )
-    MalformedObject ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #("error", object([#("detail", json.string(marker))])),
-          #("unknown", json.string(marker)),
-        ]),
-        Malformed("error", marker),
-      )
-    MalformedNonString ->
-      #(
-        object([
-          #("type", json.string("error")),
-          #("message", json.int(42)),
-          #("error", object([#("code", json.null())])),
-          #("unknown", json.string(marker)),
-        ]),
-        Malformed("error", marker),
-      )
+    NestedMessage -> #(
+      object([
+        #("type", json.string("error")),
+        #(
+          "error",
+          object([
+            #("message", json.string(message)),
+            #("code", json.string(code)),
+          ]),
+        ),
+      ]),
+      Detail(message),
+    )
+    TopMessage -> #(
+      object([
+        #("type", json.string("error")),
+        #("message", json.string(message)),
+        #("code", json.string(code)),
+      ]),
+      Detail(message),
+    )
+    TopMessageNestedCode -> #(
+      object([
+        #("type", json.string("error")),
+        #("message", json.string(message)),
+        #("error", object([#("code", json.string(code))])),
+      ]),
+      Detail(message),
+    )
+    StringError -> #(
+      object([
+        #("type", json.string("error")),
+        #("error", json.string(message)),
+      ]),
+      Detail(message),
+    )
+    NestedCode -> #(
+      object([
+        #("type", json.string("error")),
+        #("error", object([#("code", json.string(code))])),
+      ]),
+      Detail(code),
+    )
+    TopCode -> #(
+      object([
+        #("type", json.string("error")),
+        #("code", json.string(code)),
+      ]),
+      Detail(code),
+    )
+    FailedNestedMessage -> #(
+      object([
+        #("type", json.string("response.failed")),
+        #(
+          "response",
+          object([
+            #("error", object([#("message", json.string(message))])),
+          ]),
+        ),
+      ]),
+      Detail(message),
+    )
+    FailedNestedCode -> #(
+      object([
+        #("type", json.string("response.failed")),
+        #(
+          "response",
+          object([
+            #("error", object([#("code", json.string(code))])),
+          ]),
+        ),
+      ]),
+      Detail(code),
+    )
+    FailedStringError -> #(
+      object([
+        #("type", json.string("response.failed")),
+        #("response", object([#("error", json.string(message))])),
+      ]),
+      Detail(message),
+    )
+    FailedResponseMessage -> #(
+      object([
+        #("type", json.string("response.failed")),
+        #("response", object([#("message", json.string(message))])),
+      ]),
+      Detail(message),
+    )
+    MalformedObject -> #(
+      object([
+        #("type", json.string("error")),
+        #("error", object([#("detail", json.string(marker))])),
+        #("unknown", json.string(marker)),
+      ]),
+      Malformed("error", marker),
+    )
+    MalformedNonString -> #(
+      object([
+        #("type", json.string("error")),
+        #("message", json.int(42)),
+        #("error", object([#("code", json.null())])),
+        #("unknown", json.string(marker)),
+      ]),
+      Malformed("error", marker),
+    )
   }
 }
 

@@ -2,9 +2,9 @@
 
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 state = json.loads(Path(sys.argv[1]).read_text())
 target = Path(sys.argv[-1])

@@ -15,7 +15,9 @@ from pathlib import Path
 from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHON_SOURCE = Path(os.environ.get("ALBEDO_PYTHON_SOURCE") or ROOT / "src/server/python")
+PYTHON_SOURCE = Path(
+    os.environ.get("ALBEDO_PYTHON_SOURCE") or ROOT / "src/server/python"
+)
 
 
 def use_python_source() -> Path:

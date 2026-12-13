@@ -7,13 +7,14 @@ import asyncio
 import importlib
 import json
 import os
-import signal
 import shutil
+import signal
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(0, os.environ["ALBEDO_FORMATTER_SOURCE"])
@@ -23,10 +24,10 @@ files_plugin = importlib.import_module("albedo_plugins.files")
 
 
 class FormatterTest(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.temp.name).resolve()  # noqa: ASYNC240  # setup before the code under test runs
         self.script = Path(__file__).parent / "fixtures" / "formatter-unit.py"
         self.control = self.root / "formatter-state.json"
         self.set_fixture("uppercase")
@@ -44,16 +45,18 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         formatter.configure(self.config, str(self.root))
         self.fs = files_plugin.Files()
 
-    def set_fixture(self, mode, *, control=None, **parameters):
+    def set_fixture(
+        self, mode: str, *, control: Path | None = None, **parameters: str | int
+    ) -> None:
         state_file = control or self.control
         state_file.write_text(json.dumps({"mode": mode, **parameters}))
 
-    def write(self, name="example.py", text="lower\n"):
+    def write(self, name: str = "example.py", text: str = "lower\n") -> Path:
         path = self.root / name
         self.fs.write(str(path), text)
         return path
 
-    async def test_no_immediate_formatting_and_mode(self):
+    async def test_no_immediate_formatting_and_mode(self) -> None:
         path = self.write()
         path.chmod(0o751)
         formatter.record(path)
@@ -65,7 +68,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o751)
         self.assertFalse(formatter._STATE.pending)
 
-    async def test_outside_workspace_paths_are_ignored(self):
+    async def test_outside_workspace_paths_are_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as outside:
             path = Path(outside) / "outside.py"
             self.fs.write(str(path), "outside")
@@ -74,14 +77,14 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(formatter._STATE.pending)
             self.assertEqual(path.read_text(), "outside")
 
-    async def test_replaced_original_identity_rejected(self):
+    async def test_replaced_original_identity_rejected(self) -> None:
         path = self.write()
         path.unlink()
         path.write_text("lower\n")
         self.assertFalse((await formatter.finish())["ok"])
         self.assertEqual(path.read_text(), "lower\n")
 
-    async def test_limits_and_output(self):
+    async def test_limits_and_output(self) -> None:
         with patch.object(formatter, "MAX_FILES", 1):
             self.write()
             self.write("other.py")
@@ -99,7 +102,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertLessEqual(len(result["error"]), 16384)
 
-    async def test_timeout_cleanup(self):
+    async def test_timeout_cleanup(self) -> None:
         path = self.write()
         self.config["timeoutMs"] = 50
         self.set_fixture("timeout")
@@ -121,13 +124,13 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(second, formatter._STATE.pending)
         self.assertFalse(list(self.root.glob("albedo-format-*")))
 
-    async def test_cancellation_kills_group_and_preserves_original(self):
+    async def test_cancellation_kills_group_and_preserves_original(self) -> None:
         path = self.write()
         started = self.root / "started"
         self.set_fixture("blocked", started=str(started))
         task = asyncio.create_task(formatter.finish())
         async with asyncio.timeout(2):
-            while not started.exists():
+            while not started.exists():  # noqa: ASYNC110  # polls a subprocess's marker file
                 await asyncio.sleep(0.005)
         pid = int(started.read_text())
         task.cancel()
@@ -139,7 +142,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(path, formatter._STATE.pending)
         self.assertFalse(list(self.root.glob("albedo-format-*")))
 
-    async def test_project_scope_treefmt_and_flake(self):
+    async def test_project_scope_treefmt_and_flake(self) -> None:
         for project in ("treefmt.toml", ".treefmt.toml", "flake.nix"):
             with self.subTest(project=project):
                 formatter.configure(self.config, str(self.root))
@@ -164,7 +167,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
                 marker.unlink()
 
     @unittest.skipUnless(shutil.which("treefmt"), "standalone test requires treefmt")
-    async def test_real_treefmt_exact_paths_and_config_context(self):
+    async def test_real_treefmt_exact_paths_and_config_context(self) -> None:
         treefmt = shutil.which("treefmt")
         assert treefmt is not None
         self.config["treefmt"] = [treefmt]
@@ -211,7 +214,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await formatter.finish())["changed"])
         self.assertEqual(path.read_text(), "context-formatted\n")
 
-    async def test_project_snapshot_reused_and_publish_guards(self):
+    async def test_project_snapshot_reused_and_publish_guards(self) -> None:
         (self.root / "treefmt.toml").write_text("")
         first = self.write()
         second = self.write("second.py")
@@ -226,7 +229,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.read_text(), "user change")
         self.assertIn(first, formatter._STATE.pending)
 
-    async def test_project_staged_symlink_is_never_published(self):
+    async def test_project_staged_symlink_is_never_published(self) -> None:
         (self.root / "treefmt.toml").write_text("")
         # The escaping symlink can replace the staged copy a project formatter is
         # about to publish or one a later target still needs.
@@ -236,10 +239,12 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
                 first, second = self.write(), self.write("second.py")
                 target = first if redirect == "current" else second
 
-                async def replace_with_symlink(argv, cwd, **kwargs):
-                    staged = Path(argv[-1]).parent / target.name
+                async def replace_with_symlink(
+                    argv: list[str], cwd: Path, **kwargs: bool | None
+                ) -> None:
+                    staged = Path(argv[-1]).parent / target.name  # noqa: B023  # called within this iteration
                     staged.unlink()
-                    staged.symlink_to(target)
+                    staged.symlink_to(target)  # noqa: B023  # called within this iteration
 
                 with patch.object(formatter, "_run", side_effect=replace_with_symlink):
                     result = await formatter.finish()
@@ -249,7 +254,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(second.read_text(), "lower\n")
                 self.assertIn(target, formatter._STATE.pending)
 
-    async def test_project_snapshot_limits_and_config_symlink_escape(self):
+    async def test_project_snapshot_limits_and_config_symlink_escape(self) -> None:
         (self.root / "treefmt.toml").write_text("")
         path = self.write()
         with patch.object(formatter, "MAX_CONTEXT_FILES", 1):
@@ -264,7 +269,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("outside workspace", (await formatter.finish())["error"])
         self.assertEqual(path.read_text(), "lower\n")
 
-    async def test_unrelated_work_does_not_suppress_explicit_checks(self):
+    async def test_unrelated_work_does_not_suppress_explicit_checks(self) -> None:
         path = self.write()
         other = asyncio.create_task(asyncio.sleep(20))
         try:
@@ -276,13 +281,14 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
                 await other
         self.assertEqual(path.read_text(), "LOWER\n")
 
-    async def test_nix_missing_formatter_falls_back_not_build_failure(self):
+    async def test_nix_missing_formatter_falls_back_not_build_failure(self) -> None:
         path = self.write()
         (self.root / "flake.nix").write_text("")
         nix_control = self.root / "nix-state.json"
         diagnostic = (
             "error: flake 'path:/workspace' does not provide attribute "
-            "'packages.x86_64-linux.formatter', 'legacyPackages.x86_64-linux.formatter' "
+            "'packages.x86_64-linux.formatter', "
+            "'legacyPackages.x86_64-linux.formatter' "
             "or 'formatter.x86_64-linux'"
         )
         self.config["nix"] = [sys.executable, str(self.script), str(nix_control)]
@@ -292,7 +298,10 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["changed"])
         self.assertEqual(path.read_text(), "LOWER\n")
         self.write(text="lower again")
-        single = "error: flake 'path:/workspace' does not provide attribute 'formatter.x86_64-linux'"
+        single = (
+            "error: flake 'path:/workspace' does not provide attribute "
+            "'formatter.x86_64-linux'"
+        )
         self.set_fixture("failure", control=nix_control, diagnostic=single)
         self.assertTrue((await formatter.finish())["ok"])
         self.assertEqual(path.read_text(), "LOWER AGAIN")
@@ -304,7 +313,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(path.read_text(), "lower again")
 
-    async def test_setup_empty_exports(self):
+    async def test_setup_empty_exports(self) -> None:
         with (
             patch.dict(os.environ, {"ALBEDO_REMOTE_TARGET": "host"}),
             patch.object(formatter, "configure") as configure,
@@ -312,7 +321,7 @@ class FormatterTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await plugin.setup(types.SimpleNamespace()), {})
             configure.assert_not_called()
 
-        async def host(name, args):
+        async def host(name: str, args: dict[str, Any]) -> dict[str, Any]:
             self.assertEqual(name, "formatter.config")
             self.assertEqual(args, {})
             return self.config

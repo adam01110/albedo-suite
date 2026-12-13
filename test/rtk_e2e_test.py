@@ -6,17 +6,17 @@ No daemon/network/provider/build required.
 """
 
 import asyncio
-from collections import OrderedDict
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shutil
 import sys
 import tempfile
 import time
-from typing import Any
 import unittest
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 SOURCE = Path(
@@ -28,7 +28,7 @@ SOURCE = Path(
 if "ALBEDO_RTK_UPSTREAM" in os.environ:
     sys.path.insert(0, os.environ["ALBEDO_RTK_UPSTREAM"])
 sys.path.insert(0, str(SOURCE))
-import albedo_capture
+import albedo_capture  # noqa: E402  # imports from the tree put on sys.path above
 
 spec = importlib.util.spec_from_file_location(
     "rtk_run_under_test", SOURCE / "albedo_plugins/run.py"
@@ -40,7 +40,7 @@ spec.loader.exec_module(plugin)
 
 
 class RtkExecutionTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="rtk tests ")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -85,13 +85,13 @@ class RtkExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         plugin.announcer = None
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         await plugin.close()
         if plugin.announcer is not None:
             plugin.announcer.cancel()
             await asyncio.gather(plugin.announcer, return_exceptions=True)
 
-    def fixture(self, name="cargo"):
+    def fixture(self, name: str = "cargo") -> Path:
         path = self.bin / name
         path.write_text(
             "#!"
@@ -100,20 +100,28 @@ class RtkExecutionTests(unittest.IsolatedAsyncioTestCase):
             + r"""
 import json, os, sys, time
 with open(os.environ['LOG'], 'a') as log:
-    log.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'marker': os.environ.get('MARKER')}) + '\n')
+    record = {
+        'argv': sys.argv[1:],
+        'cwd': os.getcwd(),
+        'marker': os.environ.get('MARKER'),
+    }
+    log.write(json.dumps(record) + '\n')
 if os.environ.get('SLOW'):
     time.sleep(30)
-print('error: fixture failure' if os.environ.get('FAIL') else 'Finished fixture successfully')
+if os.environ.get('FAIL'):
+    print('error: fixture failure')
+else:
+    print('Finished fixture successfully')
 sys.exit(int(os.environ.get('FAIL', '0')))
 """
         )
         path.chmod(0o755)
         return path
 
-    def calls(self):
+    def calls(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    async def test_literal_arguments_cwd_environment_and_failure_once(self):
+    async def test_literal_arguments_cwd_environment_and_failure_once(self) -> None:
         self.fixture()
         args = [
             "test",
@@ -140,7 +148,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         self.assertFalse((self.root / "PWN").exists())
         self.assertIn("error", job.tail())
 
-    async def test_routing_is_private_in_job_surfaces(self):
+    async def test_routing_is_private_in_job_surfaces(self) -> None:
         self.fixture()
         with patch.object(
             plugin.albedo_trace, "note", wraps=plugin.albedo_trace.note
@@ -160,7 +168,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
             self.assertNotIn(job._executed_argv[0], surface)
         self.assertNotIn("RTK", plugin.run.__doc__)
 
-    async def test_hook_rewrite_is_routed_before_dispatch(self):
+    async def test_hook_rewrite_is_routed_before_dispatch(self) -> None:
         self.fixture()
         hooked = plugin.hook.Call("run", {"command": "cargo check"})
         with patch.object(plugin.hook, "before", return_value=hooked):
@@ -171,25 +179,27 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         self.assertEqual(job.requested_argv, ["cargo", "check"])
         self.assertEqual([call["argv"] for call in self.calls()], [["check"]])
 
-    async def test_missing_rtk_fails_before_any_native_dispatch(self):
+    async def test_missing_rtk_fails_before_any_native_dispatch(self) -> None:
         self.fixture()
         real_which = shutil.which
-        with patch(
-            "albedo_rtk.shutil.which",
-            side_effect=lambda program, **kwargs: (
-                None if program == "rtk" else real_which(program, **kwargs)
+        with (
+            patch(
+                "albedo_rtk.shutil.which",
+                side_effect=lambda program, **kwargs: (
+                    None if program == "rtk" else real_which(program, **kwargs)
+                ),
             ),
+            self.assertRaisesRegex(FileNotFoundError, "rtk is required"),
         ):
-            with self.assertRaisesRegex(FileNotFoundError, "rtk is required"):
-                plugin.run(
-                    str(self.bin / "cargo").replace(str(self.bin) + "/", ""),
-                    "test",
-                    env=self.env,
-                )
+            plugin.run(
+                str(self.bin / "cargo").replace(str(self.bin) + "/", ""),
+                "test",
+                env=self.env,
+            )
         self.assertFalse(self.log.exists())
         self.assertFalse(plugin.active)
 
-    def record_hooks(self, answer=None):
+    def record_hooks(self, answer: dict[str, str] | None = None) -> list[Any]:
         asked: list[tuple[str, dict[str, Any]]] = []
 
         def host_now(method: str, args: dict[str, Any]) -> dict[str, object]:
@@ -201,27 +211,29 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         self.addCleanup(state.stop)
         return asked
 
-    def assert_hooks_heard(self, asked, error):
+    def assert_hooks_heard(self, asked: list[tuple[str, Any]], error: str) -> None:
         self.assertEqual([method for method, _ in asked], ["hook.call", "hook.called"])
         (_, call), (_, outcome) = asked
         self.assertEqual(outcome["call"]["id"], call["id"])
         self.assertIn(error, outcome["output"])
 
-    async def test_hooks_hear_missing_rtk_refusal(self):
+    async def test_hooks_hear_missing_rtk_refusal(self) -> None:
         self.fixture()
         asked = self.record_hooks()
         real_which = shutil.which
-        with patch(
-            "albedo_rtk.shutil.which",
-            side_effect=lambda program, **kwargs: (
-                None if program == "rtk" else real_which(program, **kwargs)
+        with (
+            patch(
+                "albedo_rtk.shutil.which",
+                side_effect=lambda program, **kwargs: (
+                    None if program == "rtk" else real_which(program, **kwargs)
+                ),
             ),
+            self.assertRaisesRegex(FileNotFoundError, "rtk is required"),
         ):
-            with self.assertRaisesRegex(FileNotFoundError, "rtk is required"):
-                plugin.run("cargo", "test", env=self.env)
+            plugin.run("cargo", "test", env=self.env)
         self.assert_hooks_heard(asked, "FileNotFoundError")
 
-    async def test_hooks_hear_late_pipe_refusal(self):
+    async def test_hooks_hear_late_pipe_refusal(self) -> None:
         self.fixture()
         job = plugin.run("cargo", "check", env=self.env)
         await job
@@ -230,7 +242,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
             job.pipe("wc", "-l", env=self.env)
         self.assert_hooks_heard(asked, "RuntimeError")
 
-    async def test_hook_rewrite_to_nothing_is_not_a_routing_error(self):
+    async def test_hook_rewrite_to_nothing_is_not_a_routing_error(self) -> None:
         asked = self.record_hooks({"arguments": json.dumps({"command": ""})})
         job = plugin.run("true", env=self.env)
         # Routing leaves an empty argv to the native spawn, as without RTK.
@@ -239,7 +251,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         await job
         self.assertEqual([method for method, _ in asked][:1], ["hook.call"])
 
-    async def test_real_ls_spaces_literal_metacharacters_and_nonzero_exit(self):
+    async def test_real_ls_spaces_literal_metacharacters_and_nonzero_exit(self) -> None:
         name = "literal ; $() [x] space"
         (self.root / name).write_text("hello\n")
         job = plugin.run("ls", name, cwd=self.root, env=self.env)
@@ -250,7 +262,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         await bad
         self.assertEqual(bad.exit_code, 2, bad.tail())
 
-    async def test_stdin_bytes_path_and_pipeline_dataflow(self):
+    async def test_stdin_bytes_path_and_pipeline_dataflow(self) -> None:
         path = self.root / "input file"
         path.write_text("one\ntwo\n")
         for stdin in (b"one\ntwo\n", path):
@@ -270,7 +282,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         self.assertEqual(consumer.tail().strip(), "2")
         self.assertIn(" | ", consumer.pipeline)
 
-    async def test_late_pipe_refused_without_replay(self):
+    async def test_late_pipe_refused_without_replay(self) -> None:
         self.fixture()
         job = plugin.run("cargo", "check", env=self.env)
         await job
@@ -278,7 +290,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
             job.pipe("wc", "-l", env=self.env)
         self.assertEqual(len(self.calls()), 1)
 
-    async def test_internal_start_is_raw_even_for_supported_argv(self):
+    async def test_internal_start_is_raw_even_for_supported_argv(self) -> None:
         self.fixture()
         job = plugin.start(
             ["cargo", "check"], 10, env={**os.environ, **self.env}, traced=False
@@ -287,7 +299,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         self.assertFalse(job._routed)
         self.assertIn("Finished fixture successfully", job.tail())
 
-    async def test_immediate_start_timeout_and_cancellation(self):
+    async def test_immediate_start_timeout_and_cancellation(self) -> None:
         self.fixture()
         started = time.monotonic()
         job = plugin.run("cargo", "check", env={**self.env, "SLOW": "1"}, timeout=0.1)
@@ -300,7 +312,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         await other.stop()
         self.assertTrue(other.termination.gone)
 
-    async def test_real_rg_stdin_literal_pattern_and_pipeline(self):
+    async def test_real_rg_stdin_literal_pattern_and_pipeline(self) -> None:
         payload = b"literal ; $(touch PWN) *\nother\n"
         job = plugin.run(
             "rg", "-F", "literal ; $(touch PWN) *", stdin=payload, env=self.env
@@ -313,7 +325,7 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         await missing
         self.assertEqual(missing.exit_code, 1, missing.tail())
 
-    async def test_degraded_remote_refuses_before_dispatch(self):
+    async def test_degraded_remote_refuses_before_dispatch(self) -> None:
         spec = importlib.util.spec_from_file_location(
             "rtk_remote_under_test", SOURCE / "albedo_plugins/remote.py"
         )
@@ -331,12 +343,14 @@ sys.exit(int(os.environ.get('FAIL', '0')))
             fallback.assert_called_once()
             fallback.reset_mock()
             hooked = remote.hook.Call("run", {"command": "ls"})
-            with patch.object(remote.hook, "before", return_value=hooked):
-                with self.assertRaisesRegex(remote.RemoteError, "no native fallback"):
-                    connection.run("echo", "rewritten")
+            with (
+                patch.object(remote.hook, "before", return_value=hooked),
+                self.assertRaisesRegex(remote.RemoteError, "no native fallback"),
+            ):
+                connection.run("echo", "rewritten")
             fallback.assert_not_called()
 
-    async def test_real_pytest_success_and_failure(self):
+    async def test_real_pytest_success_and_failure(self) -> None:
         if shutil.which("pytest") is None:
             self.skipTest("pytest required for pytest filter integration")
         path = self.root / "test_space case.py"

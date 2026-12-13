@@ -1,4 +1,3 @@
-
 //// The Chat Completions -> Responses input bridge. A generated history with
 //// text turns, images, tool calls, their results and encrypted reasoning must
 //// replay in order: each call exactly once, each result after its call, and
@@ -94,9 +93,11 @@ fn tool_turn() -> qcheck.Generator(Block) {
     words(),
     words(),
     qcheck.generic_list(
-      qcheck.map2(pick(["python", "read_file", "grep"]), pick([
-        "{}", "{\"code\":\"x\"}", "",
-      ]), fn(name, arguments) { Call("", name, arguments) }),
+      qcheck.map2(
+        pick(["python", "read_file", "grep"]),
+        pick(["{}", "{\"code\":\"x\"}", ""]),
+        fn(name, arguments) { Call("", name, arguments) },
+      ),
       qcheck.bounded_int(0, 3),
     ),
     qcheck.generic_list(recorded(), qcheck.bounded_int(0, 2)),
@@ -131,24 +132,18 @@ fn assign(blocks: List(Block)) -> List(Block) {
             list.fold(reasoning, #(next, []), fn(acc, item) {
               let #(n, kept) = acc
               let id = "reasoning-" <> int.to_string(n)
-              #(
-                n + 1,
-                [Recorded(id, item.encrypted, item.summary), ..kept],
-              )
+              #(n + 1, [Recorded(id, item.encrypted, item.summary), ..kept])
             })
-          #(
-            next,
-            [
-              ToolTurn(
-                text,
-                thinking,
-                list.reverse(calls),
-                list.reverse(reasoning),
-                results,
-              ),
-              ..kept
-            ],
-          )
+          #(next, [
+            ToolTurn(
+              text,
+              thinking,
+              list.reverse(calls),
+              list.reverse(reasoning),
+              results,
+            ),
+            ..kept
+          ])
         }
       }
     })
@@ -196,10 +191,7 @@ fn portable_message(
         json.preprocessed_array([
           json.object([
             #("type", json.string("openai.reasoning")),
-            #(
-              "items",
-              json.preprocessed_array(list.map(items, reasoning_json)),
-            ),
+            #("items", json.preprocessed_array(list.map(items, reasoning_json))),
           ]),
         ]),
       )
@@ -208,12 +200,10 @@ fn portable_message(
     list.map(calls, fn(call) {
       types.ToolCall(call.id, call.name, call.arguments)
     })
-  types.Replay(
-    replay_item(
-      replay.message(content, thinking, details, calls),
-      types.ChatCompletions,
-    ),
-  )
+  types.Replay(replay_item(
+    replay.message(content, thinking, details, calls),
+    types.ChatCompletions,
+  ))
 }
 
 type Expect {
@@ -250,13 +240,10 @@ fn history(blocks: List(Block)) -> #(List(types.Input), List(Expect)) {
               list.map(details, Ereason),
               list.append(
                 text_expects,
-                list.append(
-                  list.map(calls, Ecall),
-                  case results {
-                    True -> list.map(calls, fn(call) { Eresult(call.id) })
-                    False -> []
-                  },
-                ),
+                list.append(list.map(calls, Ecall), case results {
+                  True -> list.map(calls, fn(call) { Eresult(call.id) })
+                  False -> []
+                }),
               ),
             )
           #(
@@ -271,16 +258,12 @@ fn history(blocks: List(Block)) -> #(List(types.Input), List(Expect)) {
 
 fn same_json(actual: Json, expected: Json) -> Nil {
   let assert Ok(actual) = json.parse(json.to_string(actual), decode.dynamic)
-  let assert Ok(expected) =
-    json.parse(json.to_string(expected), decode.dynamic)
+  let assert Ok(expected) = json.parse(json.to_string(expected), decode.dynamic)
   actual |> should.equal(expected)
 }
 
 fn field_string(value: Json, key: String) -> Result(String, Nil) {
-  json.parse(
-    json.to_string(value),
-    decode.at([key], decode.string),
-  )
+  json.parse(json.to_string(value), decode.at([key], decode.string))
   |> result.replace_error(Nil)
 }
 
@@ -339,7 +322,6 @@ fn portable_history_property(blocks: List(Block)) -> Nil {
   }
 }
 
-
 // ---------- the reducer property ----------
 
 type OutItem {
@@ -349,15 +331,17 @@ type OutItem {
 }
 
 fn out_item() -> qcheck.Generator(OutItem) {
-  qcheck.from_weighted_generators(
-    #(3, recorded() |> qcheck.map(Oreason)),
-    [
-      #(4, qcheck.map2(pick(["python", "read_file"]), pick([
-        "{}", "{\"path\":\"/tmp\"}",
-      ]), fn(name, arguments) { Ocall(Call("", name, arguments)) })),
-      #(2, words() |> qcheck.map(Otext)),
-    ],
-  )
+  qcheck.from_weighted_generators(#(3, recorded() |> qcheck.map(Oreason)), [
+    #(
+      4,
+      qcheck.map2(
+        pick(["python", "read_file"]),
+        pick(["{}", "{\"path\":\"/tmp\"}"]),
+        fn(name, arguments) { Ocall(Call("", name, arguments)) },
+      ),
+    ),
+    #(2, words() |> qcheck.map(Otext)),
+  ])
 }
 
 fn assign_outputs(items: List(OutItem)) -> List(OutItem) {
@@ -365,21 +349,22 @@ fn assign_outputs(items: List(OutItem)) -> List(OutItem) {
     list.fold(items, #(0, []), fn(acc, item) {
       let #(n, kept) = acc
       case item {
-        Oreason(recorded) ->
-          #(
-            n + 1,
-            [Oreason(Recorded("reasoning-" <> int.to_string(n), recorded.encrypted, recorded.summary)), ..kept],
-          )
-        Ocall(call) ->
-          #(
-            n + 1,
-            [Ocall(Call("call-" <> int.to_string(n), call.name, call.arguments)), ..kept],
-          )
+        Oreason(recorded) -> #(n + 1, [
+          Oreason(Recorded(
+            "reasoning-" <> int.to_string(n),
+            recorded.encrypted,
+            recorded.summary,
+          )),
+          ..kept
+        ])
+        Ocall(call) -> #(n + 1, [
+          Ocall(Call("call-" <> int.to_string(n), call.name, call.arguments)),
+          ..kept
+        ])
         Otext(text) -> #(n, [Otext(text), ..kept])
       }
     })
   list.reverse(assigned)
-
 }
 
 fn output_json(item: OutItem) -> Json {
@@ -433,12 +418,13 @@ fn reducer_property(items: List(OutItem)) -> Nil {
   let json_items = list.map(items, output_json)
   let reducer = bridge.responses_reducer(cost.none)
   let assert Ok(#(_, _, Some(turn))) = reducer.feed(completed(json_items))
-  let calls = list.filter_map(items, fn(item) {
-    case item {
-      Ocall(call) -> Ok(call)
-      _ -> Error(Nil)
-    }
-  })
+  let calls =
+    list.filter_map(items, fn(item) {
+      case item {
+        Ocall(call) -> Ok(call)
+        _ -> Error(Nil)
+      }
+    })
   let indices =
     items
     |> list.index_map(fn(item, index) {
@@ -450,12 +436,10 @@ fn reducer_property(items: List(OutItem)) -> Nil {
     |> list.filter_map(fn(value) { value })
   turn.call_indices |> should.equal(indices)
   turn.finish
-  |> should.equal(
-    case calls {
-      [] -> types.Complete
-      _ -> types.ToolCalls
-    },
-  )
+  |> should.equal(case calls {
+    [] -> types.Complete
+    _ -> types.ToolCalls
+  })
   let assert [portable] = turn.output
   types.replay_protocol(portable) |> should.equal(types.ChatCompletions)
   let assert Ok(replayed) = bridge.responses_inputs([types.Replay(portable)])
@@ -496,7 +480,12 @@ fn reducer_property(items: List(OutItem)) -> Nil {
 }
 
 pub fn main() -> Nil {
-  proptest.check("portable history replay", 20, blocks(), portable_history_property)
+  proptest.check(
+    "portable history replay",
+    20,
+    blocks(),
+    portable_history_property,
+  )
   proptest.check(
     "reducer round trip",
     20,

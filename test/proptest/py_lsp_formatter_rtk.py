@@ -1,15 +1,12 @@
 """Hypothesis discovery properties for the Python LSP, formatter, and RTK helpers.
 
-Standalone harness: it imports the suite-owned sources from src/server/python and
-needs a python3.13+ interpreter that can import hypothesis. Run it with, for
-example:
+It imports the suite-owned sources from src/server/python, or from the directory
+ALBEDO_PY_SOURCE names, and loads upstream's hypothesis profiles from the
+pristine tree ALBEDO_UPSTREAM_SOURCE names. The `python-properties` check runs
+it; by hand, with a Python that has hypothesis:
 
-  PYTHONPATH=/nix/store/phkb1drsrhb5z2bz3nf002f5cyy9sdfc-python3.14-hypothesis-6.168.1/lib/python3.14/site-packages:/nix/store/9l217z54y7skgapjy1q3kbf20g9mlfq8-python3.14-sortedcontainers-2.4.0/lib/python3.14/site-packages:/nix/store/l19pdmyq1s4lrmqa3n4z95c4xcv7bmla-python3.14-attrs-26.1.0/lib/python3.14/site-packages \
-  /nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin/python3.14 \
-      test/proptest/py_lsp_formatter_rtk.py [-k <substring>]
-
-Set ALBEDO_PY_SOURCE to import the three modules from another directory, which
-calibrate.py uses to plant defects in throwaway copies.
+  ALBEDO_UPSTREAM_SOURCE=$(nix eval --raw .#albedo-defaults.upstream) \
+      python3 test/proptest/py_lsp_formatter_rtk.py [-k <substring>]
 
 Reference models here are deliberately independent of the production helpers:
 UTF-16 boundaries come from encode("utf-16-le") prefix decoding, document
@@ -29,19 +26,20 @@ files.check name workspace paths. The difference between those two conventions
 is documented ambiguity, not a defect.
 """
 
-from __future__ import annotations
-
 import asyncio
-from collections import OrderedDict
-import hashlib
 import fnmatch
+import hashlib
 import importlib
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
+from collections import OrderedDict
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 SOURCE = Path(
     os.environ.get("ALBEDO_PY_SOURCE")
@@ -49,18 +47,18 @@ SOURCE = Path(
 )
 sys.path.insert(0, str(SOURCE))
 
-import albedo_formatter  # noqa: E402,F401
-import albedo_lsp  # noqa: E402
-import albedo_rtk  # noqa: E402
+import albedo_formatter  # noqa: E402  # imports from the tree put on sys.path above
+import albedo_lsp  # noqa: E402  # imports from the tree put on sys.path above
+import albedo_rtk  # noqa: E402  # imports from the tree put on sys.path above
+from hypothesis import HealthCheck, given, settings  # noqa: E402  # ty: ignore[import-not-found]
+from hypothesis import strategies as st  # noqa: E402  # imports from the tree put on sys.path above
 
-import unittest.mock
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from suite_paths import hypothesis_profiles  # noqa: E402  # imports from the tree put on sys.path above
 
-from hypothesis import HealthCheck, given, settings, strategies as st  # noqa: E402  # ty: ignore[import-not-found]
-
-EXAMPLES = int(os.environ.get("PROPTEST_EXAMPLES", "60"))
+cases = hypothesis_profiles().cases
 FAST = settings(
-    max_examples=EXAMPLES,
-    deadline=None,
+    max_examples=cases(60),
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 
@@ -83,7 +81,9 @@ def is_boundary(line: str, character: int) -> bool:
     return True
 
 
-CHARACTERS = st.sampled_from(["a", "Z", " ", "\u00e9", "\u20ac", "\U0001f600", "\U0001d11e", "\t"])
+CHARACTERS = st.sampled_from(
+    ["a", "Z", " ", "\u00e9", "\u20ac", "\U0001f600", "\U0001d11e", "\t"]
+)
 LINES = st.lists(CHARACTERS, max_size=6).map("".join)
 TEXTS = st.lists(LINES, max_size=4, min_size=1).map("\n".join)
 
@@ -92,7 +92,7 @@ class SnapshotPositionTests(unittest.TestCase):
     """Lsp.snapshot must accept exactly the UTF-16 code-unit boundaries of a line."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp.name)
         cls.path = cls.root / "text.txt"
@@ -101,12 +101,14 @@ class SnapshotPositionTests(unittest.TestCase):
         )
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         cls.temp.cleanup()
 
     @FAST
     @given(text=TEXTS, data=st.data())
-    def test_position_acceptance_matches_utf16_boundaries(self, text, data):
+    def test_position_acceptance_matches_utf16_boundaries(
+        self, text: str, data: st.DataObject
+    ) -> None:
         self.path.write_bytes(text.encode("utf-8"))
         lines = text.split("\n")
         line = data.draw(st.integers(min_value=-1, max_value=len(lines)))
@@ -115,12 +117,16 @@ class SnapshotPositionTests(unittest.TestCase):
         try:
             _, position = self.manager.snapshot(self.path, "hover", line, character)
         except ValueError:
-            self.assertFalse(expected, f"rejected valid position {line}:{character} in {text!r}")
+            self.assertFalse(
+                expected, f"rejected valid position {line}:{character} in {text!r}"
+            )
         else:
-            self.assertTrue(expected, f"accepted invalid position {line}:{character} in {text!r}")
+            self.assertTrue(
+                expected, f"accepted invalid position {line}:{character} in {text!r}"
+            )
             self.assertEqual(position, {"line": line, "character": character})
 
-    def test_crlf_line_endings_are_not_content(self):
+    def test_crlf_line_endings_are_not_content(self) -> None:
         self.path.write_bytes("bad\r\n\u00e9\r\n".encode("utf-8"))
         for line, character in ((0, 0), (0, 3), (1, 0), (1, 1)):
             self.assertEqual(
@@ -131,7 +137,7 @@ class SnapshotPositionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.manager.snapshot(self.path, "hover", line, character)
 
-    def test_astral_characters_are_two_units(self):
+    def test_astral_characters_are_two_units(self) -> None:
         self.path.write_bytes("\U0001f600\n".encode("utf-8"))
         for character, accepted in ((0, True), (1, False), (2, True), (3, False)):
             try:
@@ -141,7 +147,7 @@ class SnapshotPositionTests(unittest.TestCase):
             else:
                 self.assertTrue(accepted, f"accepted character {character}")
 
-    def test_position_is_rejected_for_non_integer_arguments(self):
+    def test_position_is_rejected_for_non_integer_arguments(self) -> None:
         self.path.write_bytes(b"abc\n")
         for line, character in ((True, 0), (0, True), (0.0, 0), (0, 0.0)):
             with self.assertRaises(ValueError):
@@ -160,7 +166,7 @@ LANGUAGE_IDS = st.dictionaries(
 )
 
 
-def server_strategy(ident):
+def server_strategy(ident: str) -> Any:
     return st.builds(
         lambda include, markers, languages: {
             "id": ident,
@@ -184,7 +190,9 @@ class ValidateTests(unittest.TestCase):
         ids=st.lists(SERVER_IDS, min_size=1, max_size=3, unique=True),
         data=st.data(),
     )
-    def test_round_trip_fills_defaults_without_sharing_state(self, ids, data):
+    def test_round_trip_fills_defaults_without_sharing_state(
+        self, ids: list[str], data: st.DataObject
+    ) -> None:
         servers = [data.draw(server_strategy(ident)) for ident in ids]
         config = {"version": 1, "servers": servers}
         original = json.dumps(config, sort_keys=True)
@@ -232,17 +240,21 @@ class ValidateTests(unittest.TestCase):
             st.dictionaries(st.text(), st.text()),
         ),
     )
-    def test_each_field_rejects_a_wrongly_typed_value(self, key, value):
+    def test_each_field_rejects_a_wrongly_typed_value(
+        self, key: str, value: Any
+    ) -> None:
         base = {"id": "srv", "bin": "/bin/sh"}
         if key in base:
             return
         server = {**base, key: value}
-        def strings(item):
+
+        def strings(item: Any) -> bool:
             return isinstance(item, list) and all(
-                isinstance(v, str) and 0 < len(v) <= 4096 and "\0" not in v for v in item
+                isinstance(v, str) and 0 < len(v) <= 4096 and "\0" not in v
+                for v in item
             )
 
-        def markers(item):
+        def markers(item: Any) -> bool:
             # rootMarkers must be relative and stay inside the root.
             return strings(item) and all(
                 not Path(v).is_absolute() and ".." not in Path(v).parts for v in item
@@ -253,7 +265,9 @@ class ValidateTests(unittest.TestCase):
             "include": strings(value),
             "rootMarkers": markers(value),
             "enabled": isinstance(value, bool),
-            "cwd": isinstance(value, str) and 0 < len(value) <= 4096 and "\0" not in value,
+            "cwd": isinstance(value, str)
+            and 0 < len(value) <= 4096
+            and "\0" not in value,
             "startupTimeoutMs": type(value) is int and 1 <= value <= 120000,
             "diagnosticsWaitMs": type(value) is int and 1 <= value <= 30000,
             "settings": isinstance(value, dict),
@@ -270,7 +284,7 @@ class ValidateTests(unittest.TestCase):
         else:
             self.assertTrue(expected, f"accepted invalid {key}={value!r}")
 
-    def test_structural_rejections(self):
+    def test_structural_rejections(self) -> None:
         for config in (
             [],
             {"version": 2},
@@ -280,13 +294,17 @@ class ValidateTests(unittest.TestCase):
             {"servers": [{"id": "a", "bin": "/bin/sh", "rootMarkers": ["../x"]}]},
             {"servers": [{"id": "a", "bin": "/bin/sh", "rootMarkers": ["/abs"]}]},
             {"servers": [{"id": "a\0", "bin": "/bin/sh"}]},
-            {"servers": [{"id": "a", "bin": "/bin/sh", "languageIdByExtension": {"py": "x"}}]},
+            {
+                "servers": [
+                    {"id": "a", "bin": "/bin/sh", "languageIdByExtension": {"py": "x"}}
+                ]
+            },
         ):
             with self.assertRaises(ValueError):
                 albedo_lsp.validate(config)
         self.assertEqual(albedo_lsp.validate({"version": 1}), [])
 
-    def test_oversized_configuration_is_rejected(self):
+    def test_oversized_configuration_is_rejected(self) -> None:
         server = {
             "id": "big",
             "bin": "/bin/sh",
@@ -299,13 +317,13 @@ class ValidateTests(unittest.TestCase):
 class SyncModel:
     """Replays the document-sync bookkeeping without the transport."""
 
-    def __init__(self, capacity=32):
+    def __init__(self, capacity: int = 32) -> None:
         self.capacity = capacity
         self.docs = OrderedDict()
         self.counter = 0
         self.events = []
 
-    def sync(self, uri, text):
+    def sync(self, uri: str, text: str) -> int:
         digest = hashlib.sha256(text.encode("utf-8")).digest()
         previous = self.docs.get(uri)
         if previous is not None and previous[1] == digest:
@@ -325,7 +343,7 @@ class SyncModel:
 class SyncTests(unittest.TestCase):
     """_Client.sync versions follow one counter and one 32-document window."""
 
-    def drive(self, operations):
+    def drive(self, operations: list[tuple[int, str]]) -> tuple[list[Any], SyncModel]:
         """Replay sync operations against the real client and the model."""
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -338,13 +356,13 @@ class SyncTests(unittest.TestCase):
             "initializationOptions": {},
             "settings": {},
         }
-        client = getattr(albedo_lsp, "_Client")(config, root, root)
+        client = albedo_lsp._Client(config, root, root)
         sent = []
 
-        async def send(value):
+        async def send(value: dict[str, dict[str, Any] | str]) -> None:
             sent.append(value)
 
-        setattr(client, "send", send)  # instance transport double
+        client.send = send  # instance transport double
         client.capabilities = {"textDocumentSync": {"change": 2}}
         model = SyncModel()
         loop = asyncio.new_event_loop()
@@ -359,10 +377,13 @@ class SyncTests(unittest.TestCase):
         finally:
             loop.close()
         self.assertEqual(
-            [(value["method"], value["params"]["textDocument"]["uri"]) for value in sent],
+            [
+                (value["method"], value["params"]["textDocument"]["uri"])
+                for value in sent
+            ],
             [("textDocument/" + method, uri) for method, uri, _ in model.events],
         )
-        for value, (method, _, version) in zip(sent, model.events):
+        for value, (method, _, version) in zip(sent, model.events, strict=False):
             if method != "didClose":
                 self.assertEqual(value["params"]["textDocument"]["version"], version)
             if method == "didOpen":
@@ -371,7 +392,7 @@ class SyncTests(unittest.TestCase):
                 self.assertNotIn("text", value["params"]["textDocument"])
         return sent, model
 
-    def test_document_window_evicts_the_oldest_open_document(self):
+    def test_document_window_evicts_the_oldest_open_document(self) -> None:
         operations = [(index, f"text {index}\n") for index in range(40)]
         sent, model = self.drive(operations)
         closed = [value for value in sent if value["method"] == "textDocument/didClose"]
@@ -384,14 +405,19 @@ class SyncTests(unittest.TestCase):
     @FAST
     @given(
         operations=st.lists(
-            st.tuples(st.integers(min_value=0, max_value=39), st.sampled_from(["a", "b", "", "c\n"])),
+            st.tuples(
+                st.integers(min_value=0, max_value=39),
+                st.sampled_from(["a", "b", "", "c\n"]),
+            ),
             max_size=60,
         )
     )
-    def test_versions_and_events_follow_the_model(self, operations):
+    def test_versions_and_events_follow_the_model(
+        self, operations: list[tuple[int, str]]
+    ) -> None:
         self.drive(operations)
 
-    def test_incremental_change_without_capability_is_rejected(self):
+    def test_incremental_change_without_capability_is_rejected(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -403,13 +429,13 @@ class SyncTests(unittest.TestCase):
             "initializationOptions": {},
             "settings": {},
         }
-        client = getattr(albedo_lsp, "_Client")(config, root, root)
+        client = albedo_lsp._Client(config, root, root)
         sent = []
 
-        async def send(value):
+        async def send(value: dict[str, dict[str, Any] | str]) -> None:
             sent.append(value)
 
-        setattr(client, "send", send)  # instance transport double
+        client.send = send  # instance transport double
         client.capabilities = {"textDocumentSync": 0}
         loop = asyncio.new_event_loop()
         try:
@@ -432,54 +458,61 @@ class RecordScopeTests(unittest.TestCase):
     """
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp.name).resolve()
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         cls.temp.cleanup()
 
-    def manager(self, workspace):
+    def manager(self, workspace: Path) -> albedo_lsp.Lsp:
         return albedo_lsp.Lsp(
-            {"version": 1, "servers": [{"id": "s", "bin": "/bin/true", "include": ["**/*"]}]},
+            {
+                "version": 1,
+                "servers": [{"id": "s", "bin": "/bin/true", "include": ["**/*"]}],
+            },
             workspace,
         )
 
     @FAST
     @given(
-        spelling=st.sampled_from(["care.py", "./care.py", "sub/care.py", "sub/../care.py"]),
+        spelling=st.sampled_from(
+            ["care.py", "./care.py", "sub/care.py", "sub/../care.py"]
+        ),
         cwd=st.sampled_from(["workspace", "nested"]),
     )
-    def test_record_queues_the_file_a_relative_write_creates(self, spelling, cwd):
+    def test_record_queues_the_file_a_relative_write_creates(
+        self, spelling: str, cwd: str
+    ) -> None:
         work = Path(tempfile.mkdtemp(dir=self.root))
         workspace = work / "workspace"
         (workspace / "sub").mkdir(parents=True)
         outside = work / "outside"
         outside.mkdir()
         manager = self.manager(workspace)
-        previous = os.getcwd()
+        previous = Path.cwd()
         os.chdir({"workspace": workspace, "nested": workspace / "sub"}[cwd])
         try:
             # What files.write() does for the same spelling and cwd.
             written = Path(spelling).expanduser()
             written.parent.mkdir(parents=True, exist_ok=True)
             written.write_text("written\n")
-            absolute = Path(os.path.abspath(written))
+            absolute = Path(written).resolve()
             manager.record(spelling)
         finally:
             os.chdir(previous)
         self.assertEqual(list(manager.pending), [absolute])
         self.assertEqual(absolute.read_text(), "written\n")
 
-    def test_record_drops_a_write_outside_the_workspace(self):
+    def test_record_drops_a_write_outside_the_workspace(self) -> None:
         work = Path(tempfile.mkdtemp(dir=self.root))
         workspace = work / "workspace"
         workspace.mkdir()
         outside = work / "outside"
         outside.mkdir()
         manager = self.manager(workspace)
-        previous = os.getcwd()
+        previous = Path.cwd()
         os.chdir(outside)
         try:
             Path("elsewhere.py").write_text("x\n")
@@ -488,13 +521,13 @@ class RecordScopeTests(unittest.TestCase):
             os.chdir(previous)
         self.assertEqual(manager.pending, {})
 
-    def test_diagnostics_resolve_relative_paths_against_the_workspace(self):
+    def test_diagnostics_resolve_relative_paths_against_the_workspace(self) -> None:
         work = Path(tempfile.mkdtemp(dir=self.root))
         (work / "nested").mkdir()
         (work / "file.nix").write_text("clean\n")
         (work / "nested" / "file.nix").write_text("nested\n")
         manager = self.manager(work)
-        previous = os.getcwd()
+        previous = Path.cwd()
         os.chdir(work / "nested")
         try:
             # Diagnostics name workspace paths while record() names written
@@ -510,7 +543,9 @@ class RecordScopeTests(unittest.TestCase):
 class FinishBookkeepingTests(unittest.IsolatedAsyncioTestCase):
     """finish() classifies, versions and releases exactly the selected edits."""
 
-    def manager(self, *, servers, pending):
+    def manager(
+        self, *, servers: list[tuple[str, Any]], pending: list[str]
+    ) -> albedo_lsp.Lsp:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
@@ -563,25 +598,38 @@ class FinishBookkeepingTests(unittest.IsolatedAsyncioTestCase):
         ),
     )
     def test_checked_unmatched_versions_and_pending_follow_the_model(
-        self, names, services, selected
-    ):
-        servers = [(f"{name}{index}", include) for index, (name, include) in enumerate(services)]
+        self,
+        names: list[str],
+        services: list[tuple[str, Any]],
+        selected: list[str] | None,
+    ) -> None:
+        servers = [
+            (f"{name}{index}", include)
+            for index, (name, include) in enumerate(services)
+        ]
         manager = self.manager(servers=servers, pending=names)
 
-        def matches(include, relative):
+        def matches(include: list[str], relative: str) -> bool:
             return any(
                 fnmatch.fnmatchcase(relative, pattern)
-                or pattern.startswith("**/")
-                and fnmatch.fnmatchcase(relative, pattern[3:])
+                or (
+                    pattern.startswith("**/")
+                    and fnmatch.fnmatchcase(relative, pattern[3:])
+                )
                 for pattern in include
             )
 
         subset = None if selected is None else {manager.cwd / name for name in selected}
-        report = {"server": "stub", "path": "", "version": 1, "diagnostics": [{"message": "x"}]}
+        report = {
+            "server": "stub",
+            "path": "",
+            "version": 1,
+            "diagnostics": [{"message": "x"}],
+        }
         counts = {}
 
-        async def diagnostics(path, server=None):
-            counts[(str(path), server)] = counts.get((str(path), server), 0) + 1
+        async def diagnostics(path: Path, server: str | None = None) -> dict[str, Any]:
+            counts[str(path), server] = counts.get((str(path), server), 0) + 1
             return {**report, "path": str(path)}
 
         before = dict(manager.pending)
@@ -616,15 +664,17 @@ class FinishBookkeepingTests(unittest.IsolatedAsyncioTestCase):
 class FormatterAdoptTests(unittest.IsolatedAsyncioTestCase):
     """finish(adopt=True) re-records selected postimages before publishing."""
 
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.temp.name).resolve()  # noqa: ASYNC240  # setup before the code under test runs
         self.state = self.root / "state.json"
         self.state.write_text(json.dumps({"mode": "uppercase"}))
         self.config = {
             "formatters": {
-                "upper": {"command": [sys.executable, str(FORMATTER_FIXTURE), str(self.state)]}
+                "upper": {
+                    "command": [sys.executable, str(FORMATTER_FIXTURE), str(self.state)]
+                }
             },
             "chains": {".py": ["upper"]},
             "timeoutMs": 20000,
@@ -637,7 +687,9 @@ class FormatterAdoptTests(unittest.IsolatedAsyncioTestCase):
         second=st.sampled_from(["lower\n", "MiXeD\n"]),
         adopted=st.booleans(),
     )
-    def test_adopt_reconciles_an_already_changed_postimage(self, first, second, adopted):
+    def test_adopt_reconciles_an_already_changed_postimage(
+        self, first: str, second: str, adopted: bool
+    ) -> None:
         self.case = getattr(self, "case", 0) + 1
         workdir = self.root / f"case{self.case}"
         workdir.mkdir()
@@ -647,7 +699,9 @@ class FormatterAdoptTests(unittest.IsolatedAsyncioTestCase):
         albedo_formatter.record(path)
         # The user edits the file between record() and finish().
         path.write_text(second)
-        result = asyncio.run(albedo_formatter.finish({path}, adopt=adopted, details=True))
+        result = asyncio.run(
+            albedo_formatter.finish({path}, adopt=adopted, details=True)
+        )
         if adopted:
             self.assertTrue(result["ok"], result["error"])
             self.assertIn(str(path), result["reconciled"])
@@ -664,31 +718,37 @@ class FormatterRecordScopeTests(unittest.TestCase):
     """albedo_formatter.record() also queues the file a relative write created."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp.name).resolve()
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         cls.temp.cleanup()
 
     @FAST
     @given(
-        spelling=st.sampled_from(["care.py", "./care.py", "sub/care.py", "sub/../care.py"]),
+        spelling=st.sampled_from(
+            ["care.py", "./care.py", "sub/care.py", "sub/../care.py"]
+        ),
         cwd=st.sampled_from(["workspace", "nested"]),
     )
-    def test_record_queues_the_file_a_relative_write_creates(self, spelling, cwd):
+    def test_record_queues_the_file_a_relative_write_creates(
+        self, spelling: str, cwd: str
+    ) -> None:
         work = Path(tempfile.mkdtemp(dir=self.root))
         workspace = work / "workspace"
         (workspace / "sub").mkdir(parents=True)
-        albedo_formatter.configure({"timeoutMs": 1000, "chains": {".py": []}}, str(workspace))
-        previous = os.getcwd()
+        albedo_formatter.configure(
+            {"timeoutMs": 1000, "chains": {".py": []}}, str(workspace)
+        )
+        previous = Path.cwd()
         os.chdir({"workspace": workspace, "nested": workspace / "sub"}[cwd])
         try:
             written = Path(spelling).expanduser()
             written.parent.mkdir(parents=True, exist_ok=True)
             written.write_text("written\n")
-            absolute = Path(os.path.abspath(written))
+            absolute = Path(written).resolve()
             albedo_formatter.record(spelling)
         finally:
             os.chdir(previous)
@@ -699,27 +759,35 @@ class FormatterRecordScopeTests(unittest.TestCase):
 class FormatterReadRaceTests(unittest.IsolatedAsyncioTestCase):
     """_read rejects a file whose identity changed between read and stat."""
 
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.temp.name).resolve()  # noqa: ASYNC240  # setup before the code under test runs
         self.state = self.root / "state.json"
         self.state.write_text(json.dumps({"mode": "uppercase"}))
         albedo_formatter.configure(
             {
-                "formatters": {"upper": {"command": [sys.executable, str(FORMATTER_FIXTURE), str(self.state)]}},
+                "formatters": {
+                    "upper": {
+                        "command": [
+                            sys.executable,
+                            str(FORMATTER_FIXTURE),
+                            str(self.state),
+                        ]
+                    }
+                },
                 "chains": {".py": ["upper"]},
                 "timeoutMs": 2000,
             },
             str(self.root),
         )
 
-    def race(self, action):
+    def race(self, action: Callable[..., Any]) -> Any:
         """Run `action` between the read and the post-read identity checks."""
         original = os.fstat
         calls = []
 
-        def racing_fstat(fd):
+        def racing_fstat(fd: int) -> os.stat_result:
             info = original(fd)
             calls.append(info)
             if len(calls) == 2:
@@ -728,11 +796,11 @@ class FormatterReadRaceTests(unittest.IsolatedAsyncioTestCase):
 
         return unittest.mock.patch.object(os, "fstat", racing_fstat)
 
-    def test_record_reports_a_file_rewritten_during_the_read(self):
+    def test_record_reports_a_file_rewritten_during_the_read(self) -> None:
         path = self.root / "file.py"
         path.write_text("original\n")
 
-        def rewrite():
+        def rewrite() -> None:
             with path.open("w") as handle:
                 handle.write("rewritten and longer\n")
 
@@ -745,19 +813,21 @@ class FormatterReadRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(path.read_text(), "rewritten and longer\n")
 
-    def test_record_reports_a_file_replaced_during_the_read(self):
+    def test_record_reports_a_file_replaced_during_the_read(self) -> None:
         path = self.root / "file.py"
         path.write_text("original\n")
         replacement = self.root / "replacement.py"
         replacement.write_text("original\n")
 
-        def replace():
-            os.replace(replacement, path)
+        def replace() -> None:
+            Path(replacement).replace(path)
 
         with self.race(replace):
             albedo_formatter.record(path)
         stored = albedo_formatter._STATE.pending[path]
-        self.assertIs(type(stored), str, f"record accepted a replaced inode: {stored!r}")
+        self.assertIs(
+            type(stored), str, f"record accepted a replaced inode: {stored!r}"
+        )
         self.assertIn("changed while reading", str(stored))
 
 
@@ -766,17 +836,46 @@ class RtkRoutingTests(unittest.TestCase):
 
     @FAST
     @given(
-        program=st.sampled_from(["cargo", "go", "git", "ls", "pytest", "rg", "wc", "rtk", "/usr/bin/cargo", "./git"]),
+        program=st.sampled_from(
+            [
+                "cargo",
+                "go",
+                "git",
+                "ls",
+                "pytest",
+                "rg",
+                "wc",
+                "rtk",
+                "/usr/bin/cargo",
+                "./git",
+            ]
+        ),
         args=st.lists(
             st.sampled_from(
-                ["test", "--", "a b", "-l", "-lah", "--json", "status", "diff", "--help", "-", "--porcelain", "--", "$(x)"]
+                [
+                    "test",
+                    "--",
+                    "a b",
+                    "-l",
+                    "-lah",
+                    "--json",
+                    "status",
+                    "diff",
+                    "--help",
+                    "-",
+                    "--porcelain",
+                    "--",
+                    "$(x)",
+                ]
             ),
             max_size=4,
         ),
         stdin=st.booleans(),
         has_rtk=st.booleans(),
     )
-    def test_route_projection(self, program, args, stdin, has_rtk):
+    def test_route_projection(
+        self, program: str, args: list[str], stdin: bool, has_rtk: bool
+    ) -> None:
         argv = [program, *args]
         explicit = os.sep in program or program == "rtk"
         supported = albedo_rtk.supported(argv, stdin=stdin)
@@ -786,7 +885,7 @@ class RtkRoutingTests(unittest.TestCase):
             self.assertEqual(albedo_rtk.route(argv, None, stdin=stdin), argv)
         probes = []
 
-        def which(name, path=None):
+        def which(name: str, path: str | None = None) -> str | None:
             probes.append((name, path))
             return "/tools/rtk" if has_rtk else None
 
@@ -810,7 +909,9 @@ class RtkRoutingTests(unittest.TestCase):
         program=st.sampled_from(["cargo", "go", "git", "ls", "pytest", "rg", "wc"]),
         args=st.lists(st.sampled_from(["test", "-l", "a"]), max_size=3),
     )
-    def test_only_stdin_preserving_filters_accept_stdin(self, program, args):
+    def test_only_stdin_preserving_filters_accept_stdin(
+        self, program: str, args: list[str]
+    ) -> None:
         supported = albedo_rtk.supported([program, *args], stdin=True)
         if program == "rg":
             self.assertEqual(supported, bool(args), "rg needs a pattern to keep stdin")
@@ -819,7 +920,7 @@ class RtkRoutingTests(unittest.TestCase):
         else:
             self.assertFalse(supported, f"{program} would lose its stdin")
 
-    def test_documented_grammar_boundaries(self):
+    def test_documented_grammar_boundaries(self) -> None:
         for argv, expected in (
             (["cargo", "test"], True),
             (["cargo", "build", "--", "--release"], True),
@@ -843,13 +944,24 @@ class RtkRoutingTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertIs(albedo_rtk.supported(argv), expected)
 
-    def test_forbidden_flags_never_route(self):
-        for flag in ("--json", "--null", "-0", "-z", "--message-format=json", "--porcelain", "--help", "-h", "--version", "-V", "--ultra-compact"):
+    def test_forbidden_flags_never_route(self) -> None:
+        for flag in (
+            "--json",
+            "--null",
+            "-0",
+            "-z",
+            "--message-format=json",
+            "--porcelain",
+            "--help",
+            "-h",
+            "--version",
+            "-V",
+            "--ultra-compact",
+        ):
             for program in ("cargo", "git", "go", "rg", "ls", "wc", "pytest"):
                 with self.subTest(flag=flag, program=program):
                     self.assertFalse(albedo_rtk.supported([program, "status", flag]))
                     self.assertFalse(albedo_rtk.supported([program, flag, "status"]))
-
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -860,7 +972,7 @@ FORMATTER_FIXTURE = FIXTURES / "formatter-unit.py"
 class IdleBookkeepingTests(unittest.IsolatedAsyncioTestCase):
     """A loaded, healthy client always keeps an armed idle-shutdown timer."""
 
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -877,10 +989,10 @@ class IdleBookkeepingTests(unittest.IsolatedAsyncioTestCase):
         }
         self.manager = albedo_lsp.Lsp({"version": 1, "servers": [server]}, self.root)
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         await self.manager.close()
 
-    def assert_idle_invariant(self):
+    def assert_idle_invariant(self) -> None:
         timer = self.manager.idle_timer
         live = [
             client
@@ -890,9 +1002,11 @@ class IdleBookkeepingTests(unittest.IsolatedAsyncioTestCase):
         if live and not self.manager.active_operations:
             if timer is None:
                 self.fail("healthy client lost its idle-shutdown timer")
-            self.assertFalse(timer.cancelled(), "healthy client's idle timer was cancelled")
+            self.assertFalse(
+                timer.cancelled(), "healthy client's idle timer was cancelled"
+            )
 
-    async def test_sequence_steps_keep_idle_bookkeeping(self):
+    async def test_sequence_steps_keep_idle_bookkeeping(self) -> None:
         steps = [
             ("diagnostics", lambda: self.manager.diagnostics("test.nix")),
             ("reject", lambda: self.manager.close("typo")),
@@ -908,7 +1022,7 @@ class IdleBookkeepingTests(unittest.IsolatedAsyncioTestCase):
                     pass
                 self.assert_idle_invariant()
 
-    async def test_unknown_server_close_keeps_timer_and_client(self):
+    async def test_unknown_server_close_keeps_timer_and_client(self) -> None:
         await self.manager.diagnostics("test.nix")
         self.assertIsNotNone(self.manager.idle_timer)
         with self.assertRaisesRegex(albedo_lsp.LspError, "unknown LSP server"):
@@ -921,24 +1035,39 @@ class FormatterSnapshotTests(unittest.TestCase):
     """_snapshot stages tracked targets byte-identically and links the rest."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp.name)
         albedo_formatter = importlib.import_module("albedo_formatter")
         cls.formatter = albedo_formatter
 
     @classmethod
-    def tearDownClass(cls):
+    def tearDownClass(cls) -> None:
         cls.temp.cleanup()
 
     @FAST
     @given(
-        targets=st.lists(st.sampled_from(["a.py", "sub/b.py", "sub/deep/c.txt", "d.py"]), min_size=1, max_size=3, unique=True),
-        siblings=st.lists(st.sampled_from(["loose.txt", "sub/note.md", "sub/deep/other.txt"]), max_size=3, unique=True),
+        targets=st.lists(
+            st.sampled_from(["a.py", "sub/b.py", "sub/deep/c.txt", "d.py"]),
+            min_size=1,
+            max_size=3,
+            unique=True,
+        ),
+        siblings=st.lists(
+            st.sampled_from(["loose.txt", "sub/note.md", "sub/deep/other.txt"]),
+            max_size=3,
+            unique=True,
+        ),
         contents=st.lists(st.binary(max_size=12), min_size=1, max_size=3),
         modes=st.lists(st.sampled_from([0o600, 0o644, 0o751]), min_size=1, max_size=3),
     )
-    def test_staged_targets_are_copies_and_other_entries_are_links(self, targets, siblings, contents, modes):
+    def test_staged_targets_are_copies_and_other_entries_are_links(
+        self,
+        targets: list[str],
+        siblings: list[str],
+        contents: list[bytes],
+        modes: list[int],
+    ) -> None:
         work = Path(tempfile.mkdtemp(dir=self.root))
         workspace = work / "workspace"
         staged = work / "staged"
@@ -971,8 +1100,8 @@ class FormatterSnapshotTests(unittest.TestCase):
             link = staged / name
             self.assertTrue(link.exists(), f"context entry {name} must stay visible")
             self.assertEqual(
-                os.stat(link).st_ino,
-                os.stat(workspace / name).st_ino,
+                Path(link).stat().st_ino,
+                Path(workspace / name).stat().st_ino,
                 f"context entry {name} must be a read-through link, not a copy",
             )
 
@@ -981,7 +1110,7 @@ class FormatterCommandTests(unittest.TestCase):
     """_commands targets the nearest project marker and otherwise the suffix chain."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.formatter = importlib.import_module("albedo_formatter")
 
     @FAST
@@ -993,7 +1122,7 @@ class FormatterCommandTests(unittest.TestCase):
             max_size=3,
         ),
     )
-    def test_nearest_marker_wins(self, relative, markers):
+    def test_nearest_marker_wins(self, relative: str, markers: dict[str, str]) -> None:
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         (work / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -1033,7 +1162,9 @@ class FormatterCommandTests(unittest.TestCase):
             self.assertEqual(argv, ["nix", "fmt", "--", str(staged)])
         else:
             self.assertEqual(argv[:2], ["treefmt", "--no-cache"])
-            self.assertEqual(argv[argv.index("--config-file") + 1], str(directory / name))
+            self.assertEqual(
+                argv[argv.index("--config-file") + 1], str(directory / name)
+            )
             self.assertEqual(argv[argv.index("--tree-root") + 1], str(work))
             self.assertEqual(argv[-2:], ["--", str(staged)])
 
@@ -1041,14 +1172,18 @@ class FormatterCommandTests(unittest.TestCase):
 class FormatterFinishTests(unittest.IsolatedAsyncioTestCase):
     """finish() publishes formatted content exactly for clean tracked postimages."""
 
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.temp.name).resolve()  # noqa: ASYNC240  # setup before the code under test runs
         self.state = self.root / "state.json"
         self.state.write_text(json.dumps({"mode": "uppercase"}))
         self.config: dict = {
-            "formatters": {"upper": {"command": [sys.executable, str(FORMATTER_FIXTURE), str(self.state)]}},
+            "formatters": {
+                "upper": {
+                    "command": [sys.executable, str(FORMATTER_FIXTURE), str(self.state)]
+                }
+            },
             "chains": {".py": ["upper"]},
             "timeoutMs": 20000,
         }
@@ -1066,7 +1201,9 @@ class FormatterFinishTests(unittest.IsolatedAsyncioTestCase):
             max_size=8,
         )
     )
-    def test_content_and_pending_follow_the_model(self, operations):
+    def test_content_and_pending_follow_the_model(
+        self, operations: list[tuple[str, int, str]]
+    ) -> None:
         self.case = getattr(self, "case", 0) + 1
         workdir = self.root / f"case{self.case}"
         workdir.mkdir()
@@ -1107,11 +1244,19 @@ class FormatterFinishTests(unittest.IsolatedAsyncioTestCase):
             elif kind == "finish":
                 self.publish(pending, content, paths)
             else:
-                subset = {item for item in pending if paths.index(item) % 2 == index % 2}
+                subset = {
+                    item for item in pending if paths.index(item) % 2 == index % 2
+                }
                 self.publish(pending, content, paths, subset)
         self.assertEqual({path: path.read_text() for path in paths}, content)
 
-    def publish(self, pending, content, paths, selected=None):
+    def publish(
+        self,
+        pending: dict[Path, str | None],
+        content: dict[Path, str],
+        paths: list[Path],
+        selected: set[Path] | None = None,
+    ) -> None:
         """Predict one finish(): publish clean postimages, stop at a stale one."""
         wanted = set(pending) if selected is None else selected
         predicted = dict(content)
@@ -1133,7 +1278,9 @@ class FormatterFinishTests(unittest.IsolatedAsyncioTestCase):
             del remaining[path]
         result = asyncio.run(self.formatter.finish(selected))
         if stale is not None:
-            self.assertFalse(result["ok"], f"stale postimage for {stale} must fail the batch")
+            self.assertFalse(
+                result["ok"], f"stale postimage for {stale} must fail the batch"
+            )
             self.assertIn("concurrent change", result["error"])
         else:
             self.assertTrue(result["ok"], result["error"])
@@ -1141,9 +1288,7 @@ class FormatterFinishTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({path: path.read_text() for path in paths}, predicted)
         self.assertEqual(set(remaining), set(self.formatter._STATE.pending))
         self.expected_runs += runs
-        actual_runs = (
-            len(self.log.read_text().splitlines()) if self.log.exists() else 0
-        )
+        actual_runs = len(self.log.read_text().splitlines()) if self.log.exists() else 0
         self.assertEqual(
             actual_runs,
             self.expected_runs,
@@ -1159,10 +1304,10 @@ class MissingFormatterTests(unittest.TestCase):
     """_missing_formatter matches only Nix's absent-formatter diagnostic."""
 
     @classmethod
-    def setUpClass(cls):
+    def setUpClass(cls) -> None:
         cls.formatter = importlib.import_module("albedo_formatter")
 
-    def test_matches_the_observed_nix_diagnostic(self):
+    def test_matches_the_observed_nix_diagnostic(self) -> None:
         observed = (
             "error: flake 'path:/tmp/nixfmt2-m_3ee9tn' does not provide attribute "
             "'formatter.x86_64-linux'\n"
@@ -1171,19 +1316,24 @@ class MissingFormatterTests(unittest.TestCase):
         self.assertTrue(
             self.formatter._missing_formatter(
                 "error: flake 'github:o/r' does not provide attribute "
-                "'packages.x86_64-linux.formatter', 'legacyPackages.x86_64-linux.formatter' "
+                "'packages.x86_64-linux.formatter', "
+                "'legacyPackages.x86_64-linux.formatter' "
                 "or 'formatter.x86_64-linux'\n"
             )
         )
 
     @FAST
     @given(
-        flake=st.sampled_from(["path:/tmp/x", "github:o/r", "git+file:///x", "./local"]),
+        flake=st.sampled_from(
+            ["path:/tmp/x", "github:o/r", "git+file:///x", "./local"]
+        ),
         system=st.sampled_from(["x86_64-linux", "aarch64-darwin", "riscv64-linux"]),
         candidates=st.booleans(),
         suffix=st.sampled_from(["\n", "\nsecond line\n", ""]),
     )
-    def test_accepts_generated_absent_formatter_messages(self, flake, system, candidates, suffix):
+    def test_accepts_generated_absent_formatter_messages(
+        self, flake: str, system: str, candidates: bool, suffix: str
+    ) -> None:
         if candidates:
             attribute = (
                 f"'packages.{system}.formatter', 'legacyPackages.{system}.formatter' "
@@ -1191,7 +1341,9 @@ class MissingFormatterTests(unittest.TestCase):
             )
         else:
             attribute = f"'formatter.{system}'"
-        message = f"error: flake '{flake}' does not provide attribute {attribute}{suffix}"
+        message = (
+            f"error: flake '{flake}' does not provide attribute {attribute}{suffix}"
+        )
         self.assertTrue(self.formatter._missing_formatter(message))
 
     @FAST
@@ -1199,15 +1351,27 @@ class MissingFormatterTests(unittest.TestCase):
         text=st.sampled_from(
             [
                 "error: builder for '/nix/store/x.drv' failed with exit code 1;\n",
-                "error: flake 'path:/tmp/x' does not provide attribute 'packages.x86_64-linux.hello'\n",
-                "error: flake 'path:/tmp/x' provides attribute 'formatter.x86_64-linux'\n",
+                (
+                    "error: flake 'path:/tmp/x' does not provide attribute "
+                    "'packages.x86_64-linux.hello'\n"
+                ),
+                (
+                    "error: flake 'path:/tmp/x' provides attribute "
+                    "'formatter.x86_64-linux'\n"
+                ),
                 "error: syntax error, unexpected end of file\n",
-                "error: flake 'path:/tmp/x' does not provide attribute formatter.x86_64-linux\n",
-                "warning: error: flake 'path:/tmp/x' does not provide attribute 'formatter.x86_64-linux' extra\n",
+                (
+                    "error: flake 'path:/tmp/x' does not provide attribute "
+                    "formatter.x86_64-linux\n"
+                ),
+                (
+                    "warning: error: flake 'path:/tmp/x' does not provide attribute "
+                    "'formatter.x86_64-linux' extra\n"
+                ),
             ]
         )
     )
-    def test_rejects_unrelated_diagnostics(self, text):
+    def test_rejects_unrelated_diagnostics(self, text: str) -> None:
         self.assertFalse(self.formatter._missing_formatter(text))
 
 

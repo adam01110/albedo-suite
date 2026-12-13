@@ -12,7 +12,7 @@ PACKAGES = {
 }
 
 
-def sealed_files(output):
+def sealed_files(output: Path) -> list[str]:
     """The files upstream's build seal hashes (build_identity's
     applications_digest): each application's ebin and priv trees, symlinks
     followed, named from `output` and sorted, without the kernel venv."""
@@ -35,13 +35,13 @@ def sealed_files(output):
 
 
 class PackageLicenseTests(unittest.TestCase):
-    def assert_agpl_with_classpath_exception(self, doc):
+    def assert_agpl_with_classpath_exception(self, doc: Path) -> None:
         license_text = (doc / "LICENSE").read_text()
         self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", license_text)
         self.assertIn('"CLASSPATH" EXCEPTION', license_text)
         self.assertIn("If you modify albedo, you may extend this", license_text)
 
-    def test_suite_packages_include_agpl_exception_and_attribution(self):
+    def test_suite_packages_include_agpl_exception_and_attribution(self) -> None:
         for name in (
             "defaults",
             "patched",
@@ -64,7 +64,7 @@ class PackageLicenseTests(unittest.TestCase):
                     (doc / "LICENSES/albedo-THIRD_PARTY_NOTICES.md").is_file()
                 )
 
-    def test_component_dependency_notices_are_retained(self):
+    def test_component_dependency_notices_are_retained(self) -> None:
         for name in ("server", "client", "client-patched", "render"):
             with self.subTest(package=name):
                 doc = PACKAGES[name] / "share/doc/albedo-suite"
@@ -76,7 +76,7 @@ class PackageLicenseTests(unittest.TestCase):
                     )
                 )
 
-    def test_sources_are_included_and_match_pristine_checksums(self):
+    def test_sources_are_included_and_match_pristine_checksums(self) -> None:
         doc = PACKAGES["defaults"] / "share/doc/albedo-suite"
         suite, upstream = doc / "source/suite", doc / "source/upstream"
         self.assertTrue(str(suite.resolve()).startswith("/nix/store/"))
@@ -92,7 +92,7 @@ class PackageLicenseTests(unittest.TestCase):
         self.assertIn("nix build path:.#albedo-patched", source)
         self.assertIn("cd -P source/suite", source)
 
-    def test_server_build_seal_matches_installed_files(self):
+    def test_server_build_seal_matches_installed_files(self) -> None:
         output = PACKAGES["server"] / "lib/albedo"
         seal = (output / "albedo/.build-digest-v2").read_text()
         paths = sealed_files(output)
@@ -105,7 +105,7 @@ class PackageLicenseTests(unittest.TestCase):
                     digest.update(chunk)
         self.assertEqual(seal, digest.hexdigest() + "\n")
 
-    def test_fff_retains_agpl_adapter_and_mit_dependency_licenses(self):
+    def test_fff_retains_agpl_adapter_and_mit_dependency_licenses(self) -> None:
         package = PACKAGES["fff"]
         doc = package / "share/licenses/albedo-fff"
         self.assert_agpl_with_classpath_exception(doc)

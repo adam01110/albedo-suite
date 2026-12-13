@@ -3,13 +3,14 @@
 import json
 import unittest
 import urllib.error
+from typing import Any
 
 from harness import Albedo, Provider, latest_user, python, text
 
 
 class ProviderAvailabilityTests(unittest.TestCase):
-    def setUp(self):
-        def script(request):
+    def setUp(self) -> None:
+        def script(request: dict[str, Any]) -> Any:
             last = request["messages"][-1]
             if last.get("role") == "tool":
                 return text("checked")
@@ -19,7 +20,8 @@ class ProviderAvailabilityTests(unittest.TestCase):
             if prompt == "reject disabled":
                 return python(
                     "try:\n"
-                    "    await agents.self.spawn('no', name='disabled', model='openrouter/router-model')\n"
+                    "    await agents.self.spawn('no', name='disabled', "
+                    "model='openrouter/router-model')\n"
                     "except AgentsError as error:\n"
                     "    print('REFUSED', error)"
                 )
@@ -51,11 +53,10 @@ class ProviderAvailabilityTests(unittest.TestCase):
                 },
             },
         )
-        self.app.__enter__()
-        self.addCleanup(self.app.__exit__, None, None, None)
+        self.enterContext(self.app)
         self.session = self.app.session()
 
-    def results(self):
+    def results(self) -> list[dict[str, float | str]]:
         return [
             json.loads(part["value"])
             for entry in self.app.history(self.session)["items"]
@@ -64,7 +65,7 @@ class ProviderAvailabilityTests(unittest.TestCase):
             if part["kind"] == "json" and part["field"] == "result"
         ]
 
-    def turn(self, prompt):
+    def turn(self, prompt: str) -> str:
         before = len(self.results())
         self.app.prompt(self.session, prompt).close()
         self.app.idle(self.session)
@@ -73,7 +74,7 @@ class ProviderAvailabilityTests(unittest.TestCase):
         self.assertEqual(results[-1]["status"], "ok", results[-1])
         return results[-1]["output"]
 
-    def models(self):
+    def models(self) -> list[str]:
         output = self.turn("inspect models")
         self.assertTrue(output.lstrip().startswith("["), output)
         models = json.loads(output)
@@ -81,7 +82,9 @@ class ProviderAvailabilityTests(unittest.TestCase):
         self.assertIn("fixture/fixture-model", models)
         return models
 
-    def toggle(self, enabled, profile="openrouter"):
+    def toggle(
+        self, enabled: bool | str, profile: str = "openrouter"
+    ) -> dict[str, dict[str, Any] | str]:
         route = "/settings/providers"
         with self.app.api(route) as response:
             json.load(response)
@@ -94,7 +97,9 @@ class ProviderAvailabilityTests(unittest.TestCase):
         ) as response:
             return json.load(response)
 
-    def test_disable_hides_and_blocks_then_enable_restores_without_deletion(self):
+    def test_disable_hides_and_blocks_then_enable_restores_without_deletion(
+        self,
+    ) -> None:
         self.assertIn("openrouter/router-model", self.models())
         path = self.app.home / "config.json"
         before = json.loads(path.read_text())
@@ -115,7 +120,7 @@ class ProviderAvailabilityTests(unittest.TestCase):
         self.toggle(True)
         self.assertIn("openrouter/router-model", self.models())
 
-    def test_toggle_rejects_non_boolean_and_unknown_profile(self):
+    def test_toggle_rejects_non_boolean_and_unknown_profile(self) -> None:
         path = self.app.home / "config.json"
         before = path.read_bytes()
         with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -125,6 +130,7 @@ class ProviderAvailabilityTests(unittest.TestCase):
             self.toggle(False, "missing")
         self.assertEqual(caught.exception.code, 400)
         self.assertIn(
-            "cannot toggle an unknown provider profile", caught.exception.read().decode()
+            "cannot toggle an unknown provider profile",
+            caught.exception.read().decode(),
         )
         self.assertEqual(path.read_bytes(), before)

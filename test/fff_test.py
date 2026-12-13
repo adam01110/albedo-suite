@@ -6,17 +6,17 @@ ALBEDO_FFF_COMMAND to a worker launcher when testing outside a packaged kernel.
 
 import asyncio
 import importlib.util
-import os
 import json
+import os
 import re
 import shlex
 import shutil
-from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 CORE = os.environ.get("ALBEDO_FFF_SOURCE") or os.environ.get("ALBEDO_PYTHON_SOURCE")
 if CORE:
@@ -47,7 +47,7 @@ ERLANG = os.environ.get("ALBEDO_FFF_ERLANG") or str(
 class DaemonRpc:
     """Test host bridge to the unchanged production Erlang registry and worker."""
 
-    async def start(self, directory):
+    async def start(self, directory: Path) -> None:
         self.directory = directory
         # The registry's search timeout for the next calls.
         self.timeout_ms = 30_000
@@ -59,8 +59,7 @@ class DaemonRpc:
         self.configure(self.command)
         stub = directory / "kernel_environment.erl"
         stub.write_text(
-            "-module('albedo@kernel@environment'). -export([clean/0]). "
-            "clean() -> []."
+            "-module('albedo@kernel@environment'). -export([clean/0]). clean() -> []."
         )
         bridge = directory / "bridge.escript"
         bridge.write_text("""#!/usr/bin/env escript
@@ -114,13 +113,14 @@ loop() ->
         self.stderr = self.process.stderr
         self.lock = asyncio.Lock()
 
-    def configure(self, command):
+    def configure(self, command: list[str]) -> None:
         self.launcher.write_text(
-            f"#!{sys.executable}\nimport os\nos.execv({command[0]!r}, {command!r} + __import__('sys').argv[1:])\n"
+            f"#!{sys.executable}\nimport os\nos.execv({command[0]!r}, {command!r} + "
+            "__import__('sys').argv[1:])\n"
         )
         self.launcher.chmod(0o700)
 
-    async def __call__(self, method, payload):
+    async def __call__(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
         assert method == "files.fff"
         async with self.lock:
             self.stdin.write((json.dumps([self.timeout_ms, payload]) + "\n").encode())
@@ -133,13 +133,13 @@ loop() ->
                 raise ValueError(result["error"])
             return result["value"]
 
-    async def close(self):
+    async def close(self) -> None:
         self.stdin.close()
         await asyncio.wait_for(self.process.wait(), 5)
 
 
 class FffTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
+    async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "src").mkdir()
@@ -159,12 +159,12 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         search.worker = search.Worker(self.rpc)
         self.files = module.Files()
 
-    async def asyncTearDown(self):
+    async def asyncTearDown(self) -> None:
         await self.rpc.close()
         self.rpc_temp.cleanup()
         self.temp.cleanup()
 
-    async def test_content_context_counts_ignore_case_and_truncation(self):
+    async def test_content_context_counts_ignore_case_and_truncation(self) -> None:
         rows = await self.files.find("needle", str(self.root), literal=True, context=1)
         self.assertEqual(sum(not r.context for r in rows), 3)
         self.assertEqual(
@@ -181,7 +181,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("files searched", sensitive.note)
         self.assertIn("hidden files", sensitive.note)
 
-    async def test_globs_root_relative_paths_and_fuzzy(self):
+    async def test_globs_root_relative_paths_and_fuzzy(self) -> None:
         self.assertFalse(hasattr(self.files, "fuzzy"))
         rows = await self.files.paths("src/*.txt", str(self.root))
         self.assertEqual(rows, [str(self.root / "src/main.txt")])
@@ -211,7 +211,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             set(ordered), {str(self.root / "root.txt"), str(self.root / "src/main.txt")}
         )
 
-    async def test_escaped_characters_survive_the_query_rewrite(self):
+    async def test_escaped_characters_survive_the_query_rewrite(self) -> None:
         target = self.root / "escaped.txt"
         target.write_text('* lead\na/b\nit\'s\nsay "hi"\n7 items\n')
         (self.root / "hex.txt").write_text("a\\x2fb\n")
@@ -221,7 +221,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row.line for row in rows], [1])
         # An escaped separator means the character. The old rewrite turned
         # `\/` into a literal backslash followed by `\x2f`.
-        for pattern, line in ((r"a\/b", 2), (r"it\'s", 3), (r'\"hi\"', 4)):
+        for pattern, line in ((r"a\/b", 2), (r"it\'s", 3), (r"\"hi\"", 4)):
             with self.subTest(pattern=pattern):
                 rows = await self.files.find(pattern, str(target))
                 self.assertEqual([row.line for row in rows], [line])
@@ -241,7 +241,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             [1, 2],
         )
 
-    async def test_wildcard_paths_match_case_sensitively(self):
+    async def test_wildcard_paths_match_case_sensitively(self) -> None:
         # `files.paths` wildcards are exact globs: case-sensitive, like `glob=`
         # and `files.ls(pattern=)`.
         self.assertEqual(await self.files.paths("*.TXT", str(self.root)), [])
@@ -255,7 +255,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_non_ascii_whitespace_is_searched_as_itself(self):
+    async def test_non_ascii_whitespace_is_searched_as_itself(self) -> None:
         target = self.root / "spaces.txt"
         target.write_text("x\u00a0y\nx y\nx\u2009y\nx\u2028y\n")
         # FFF collapses non-ASCII whitespace into a space, so a no-break space
@@ -273,7 +273,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
                 rows = await self.files.find(pattern, str(target))
                 self.assertEqual([row.line for row in rows], lines)
 
-    async def test_question_mark_matches_one_character_not_one_code_unit(self):
+    async def test_question_mark_matches_one_character_not_one_code_unit(self) -> None:
         unicode_dir = self.root / "unicode"
         unicode_dir.mkdir()
         (unicode_dir / "😀.txt").write_text("needle\n")
@@ -290,7 +290,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         rows = await self.files.paths("unicode/??.txt", str(self.root))
         self.assertNotIn(str(unicode_dir / "😀.txt"), rows)
 
-    async def test_external_changes_edits_deletion_and_index_reuse(self):
+    async def test_external_changes_edits_deletion_and_index_reuse(self) -> None:
         await self.files.paths(path=str(self.root))
         worker_pid = search.worker.worker_pid
         self.files.write(str(self.root / "new.txt"), "brand new\n")
@@ -310,7 +310,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(search.worker.worker_pid, worker_pid)
 
-    async def test_unsupported_flags_regex_and_missing_root(self):
+    async def test_unsupported_flags_regex_and_missing_root(self) -> None:
         for flag in ("hidden", "ignored"):
             with self.assertRaisesRegex(ValueError, "unsupported"):
                 await self.files.find("needle", str(self.root), **{flag: True})
@@ -324,7 +324,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "excluded from the FFF index"):
                 await self.files.find("needle", str(self.root / name))
 
-    async def test_missing_runtime_and_startup_timeout(self):
+    async def test_missing_runtime_and_startup_timeout(self) -> None:
         # A new registry has no live port that could mask a missing executable.
         await self.rpc.close()
         await self.rpc.start(Path(self.rpc_temp.name))
@@ -344,7 +344,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.rpc.configure(self.rpc.command)
         self.assertTrue(await self.files.paths(path=str(self.root)))
 
-    async def test_bounded_root_eviction(self):
+    async def test_bounded_root_eviction(self) -> None:
         roots = []
         for n in range(6):
             root = self.root / f"project{n}"
@@ -357,7 +357,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([len(rows) for rows in results], [1] * 6)
         self.assertEqual(len(await self.files.find("token0", str(roots[0]))), 1)
 
-    async def test_large_corpus_native_offset_pagination(self):
+    async def test_large_corpus_native_offset_pagination(self) -> None:
         corpus = self.root / "large"
         corpus.mkdir()
         for n in range(1500):
@@ -406,7 +406,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(named), 1)
         self.assertEqual(named[0].path, late)
 
-    async def test_regex_and_query_parser_metacharacters(self):
+    async def test_regex_and_query_parser_metacharacters(self) -> None:
         target = self.root / "patterns.txt"
         target.write_text('aZZb\na/b\nfile*.txt\n#tag\n[abc]\nx\tY\n"quoted"\n')
         for pattern in ("a/b", "file*.txt", "#tag", "[abc]", "x\tY", '"quoted"'):
@@ -416,13 +416,15 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(len(await self.files.find("a.*b|#tag", str(target))), 4)
 
-    async def test_line_numbers_follow_read_numbering(self):
-        """FFF splits on "\n" alone, so the plugin reports read's line numbers."""
+    async def test_line_numbers_follow_read_numbering(self) -> None:
+        r"""FFF splits on "\n" alone, so the plugin reports read's line numbers."""
 
-        def assert_read_rows(path, rows):
+        def assert_read_rows(path: Path, rows: module.Rows) -> None:
             listed = path.read_bytes().decode("utf-8").splitlines()
             for row in rows:
-                self.assertEqual(row.text, listed[row.line - 1][:640], f"{path.name}:{row.line}")
+                self.assertEqual(
+                    row.text, listed[row.line - 1][:640], f"{path.name}:{row.line}"
+                )
                 window = str(
                     self.files.read(str(path), start_line=row.line, end_line=row.line)
                 )
@@ -440,7 +442,9 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             # Old Mac files are one FFF line; hits past FFF's 640-character
             # line preview still name their read lines.
             "mac.txt": (
-                "\r".join("needle" if n in (5, 150, 299) else "x" * 40 for n in range(1, 301)),
+                "\r".join(
+                    "needle" if n in (5, 150, 299) else "x" * 40 for n in range(1, 301)
+                ),
                 (5, 150, 299),
             ),
         }
@@ -474,7 +478,9 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             f"row {n}\r" if n % 997 == 0 else f"row {n}\r\n" for n in range(1, 60000)
         )
         path = self.root / "large.txt"
-        path.write_text(lead + body + "needle here\r\nlast\r\n", encoding="utf-8", newline="")
+        path.write_text(
+            lead + body + "needle here\r\nlast\r\n", encoding="utf-8", newline=""
+        )
         rows = await self.files.find("needle here", str(path), literal=True, context=2)
         listed = path.read_bytes().decode("utf-8").splitlines()
         hit = listed.index("needle here") + 1
@@ -484,7 +490,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         )
         assert_read_rows(path, rows)
 
-    async def test_multiple_roots_paging_literal_spaces_and_single_file(self):
+    async def test_multiple_roots_paging_literal_spaces_and_single_file(self) -> None:
         (self.root / "src/main.txt").write_text("phrase with spaces\n" * 300)
         rows = await self.files.find(
             "phrase with spaces",
@@ -503,7 +509,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 10)
         self.assertTrue(rows.truncated)
 
-    async def test_requires_daemon_rpc_without_starting_a_kernel_worker(self):
+    async def test_requires_daemon_rpc_without_starting_a_kernel_worker(self) -> None:
         with (
             patch(
                 "albedo_plugins.run.start",
@@ -513,10 +519,12 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         ):
             await search.Worker().request({"op": "paths"})
 
-    async def test_remote_target_is_forwarded_without_mutating_payload(self):
+    async def test_remote_target_is_forwarded_without_mutating_payload(self) -> None:
         seen = []
 
-        async def host(method, payload):
+        async def host(
+            method: str, payload: dict[str, str]
+        ) -> dict[str, int | list[Any]]:
             seen.append((method, payload))
             return {"workerPid": 42, "items": []}
 
@@ -532,10 +540,10 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
 class GlobCharacterClassTests(unittest.TestCase):
     """Glob classes follow shell member rules and never reach the worker invalid."""
 
-    def matches(self, pattern, name):
+    def matches(self, pattern: str, name: str) -> bool:
         return re.fullmatch(search.path_regex(pattern), name) is not None
 
-    def test_class_members_follow_shell_rules(self):
+    def test_class_members_follow_shell_rules(self) -> None:
         self.assertTrue(self.matches("[]]", "]"))
         self.assertFalse(self.matches("[]]", "a"))
         self.assertTrue(self.matches("[]a]", "]"))
@@ -544,27 +552,30 @@ class GlobCharacterClassTests(unittest.TestCase):
         self.assertTrue(self.matches("[!]]", "a"))
         self.assertFalse(self.matches("[!]]", "]"))
 
-    def test_negated_class_stays_inside_one_segment(self):
+    def test_negated_class_stays_inside_one_segment(self) -> None:
         self.assertFalse(self.matches("0[!0]0", "0/0"))
         self.assertTrue(self.matches("0[!0]0", "040"))
 
-    def test_escapes_inside_a_class_are_refused(self):
+    def test_escapes_inside_a_class_are_refused(self) -> None:
         for pattern in ("[\\d]", "[a\\-z]", "[{]"):
-            with self.subTest(pattern=pattern):
-                with self.assertRaisesRegex(
+            with (
+                self.subTest(pattern=pattern),
+                self.assertRaisesRegex(
                     ValueError, "braces and escapes are unsupported"
-                ):
-                    search.path_regex(pattern)
+                ),
+            ):
+                search.path_regex(pattern)
 
-    def test_class_patterns_stay_compilable(self):
+    def test_class_patterns_stay_compilable(self) -> None:
         for pattern in ("[]]", "[]a]", "[!]]", "[[]", "[a-z]", "[!a-z]", "[a-]"):
             with self.subTest(pattern=pattern):
                 re.compile(search.path_regex(pattern))
         for pattern in ("[9-0]", "[z-a]"):
-            with self.subTest(pattern=pattern):
-                with self.assertRaisesRegex(ValueError, "invalid glob character class"):
-                    search.path_regex(pattern)
-
+            with (
+                self.subTest(pattern=pattern),
+                self.assertRaisesRegex(ValueError, "invalid glob character class"),
+            ):
+                search.path_regex(pattern)
 
 
 if __name__ == "__main__":
