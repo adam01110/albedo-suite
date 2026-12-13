@@ -22,7 +22,8 @@
       settings = {
         global.excludes = [
           # keep-sorted start
-          "flake.lock"
+          ".tack/default.nix"
+          ".tack/pins.lock.json"
           "src/**"
           # keep-sorted end
         ];

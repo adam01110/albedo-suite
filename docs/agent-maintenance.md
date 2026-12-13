@@ -58,7 +58,7 @@ checksum-guarded adapters in `test/fixtures/*-fixtures.json`.
 
 `src/server/` and `src/client/` are sparse replacements and additions using
 upstream-relative paths. They are not complete, independently buildable checkouts.
-`nix/modules/packages.nix` takes upstream from the locked `albedo` flake input,
+`nix/modules/packages.nix` takes upstream from the locked `albedo` tack pin,
 verifies its revision, source hash and original-file checksums, copies suite
 sources onto it, and builds with upstream's own flake evaluated from that tree.
 Preserve upstream's packaging, dependencies and build hooks; adapt the suite's
@@ -85,9 +85,9 @@ history onto an unrelated upstream repository.
    source before changing inputs. Select a specific new upstream revision and
    review its changelog, source changes, dependencies and Nix packaging.
    Avoid resolving "latest" independently at different steps.
-3. Update only the `albedo` input (with upstream's own lock beneath it) to the
-   selected revision, and inspect the resolved revision and hash. Do not weaken
-   the pin assertion. Avoid unrelated input upgrades.
+3. Update only the `albedo` pin in `.tack` to the selected revision, and inspect
+   the resolved revision and hash. Albedo's own lock still supplies inputs outside
+   `[all_follow]`; do not weaken the pin assertion or upgrade unrelated pins.
 4. For **every** replaced file, perform a three-way comparison: old pristine
    upstream, current suite source, and new pristine upstream. Carry forward the
    suite's intentional delta while retaining upstream fixes and refactors.
@@ -100,9 +100,10 @@ history onto an unrelated upstream repository.
    [the temporary Codex decoder](development.md#temporary-codex-error-decoding).
    Shared replacement files can contain other suite features; do not delete
    those changes with the retired layer.
-6. After merging, update the pin revision/NAR hash and both
-   checksum manifests from the selected pristine source. Remove obsolete entries
-   and add baselines for newly replaced upstream files. Never regenerate hashes
+6. After merging, update the frozen Albedo revision in `.tack/pins.toml`,
+   `.tack/pins.lock.json`, `upstream/pin.json` and both checksum manifests from the
+   selected pristine source. Remove obsolete entries and add baselines for newly
+   replaced upstream files. Never regenerate hashes
    from suite files, bless drift merely to unblock a build, or disable the guards.
 7. Reconcile upstream Nix packaging changes with `nix/modules/packages.nix`;
    keep applicable upstream checks as well as suite checks. Update tests, feature docs and source

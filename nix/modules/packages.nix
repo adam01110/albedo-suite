@@ -53,7 +53,7 @@
       # keep-sorted end
       ;
 
-    # Upstream's inputs stay on upstream's lock, so its fixed-output hashes hold.
+    # Albedo's matching nested inputs follow the suite pins; its other pins stay upstream-locked.
     upstream = inputs.albedo;
     pin = fromJSON (readFile ../../upstream/pin.json);
 

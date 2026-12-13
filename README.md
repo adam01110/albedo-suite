@@ -60,14 +60,16 @@ what to remove.
 
 ## Usage
 
-Add the flake input using a local checkout:
+Add the flake input using the Tangled remote and the repository's DID:
 
 ```nix
-inputs.albedo-suite = {
-  url = "git+file:///absolute/path/to/albedo-suite?ref=main";
-  inputs.nixpkgs.follows = "nixpkgs";
-};
+inputs.albedo-suite.url =
+  "git+https://tangled.org/did:plc:4yew6fq5qsishjxq7mizijnz";
 ```
+
+The suite resolves Nixpkgs from its Tack pins and does not expose a
+`nixpkgs` flake input for downstream `follows`. A parent Tack project can
+override suite pins through `tackOverrides`.
 
 Import the module into Home Manager:
 

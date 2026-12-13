@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -306,8 +307,8 @@ def write_review(
 
 
 def source_expr(root: Path) -> str:
-    # The locked upstream flake input, without evaluating the suite packages.
-    return f"(builtins.getFlake {json.dumps(str(root))}).inputs.albedo"
+    # The tack-locked upstream flake, without evaluating the suite packages.
+    return f"(import {json.dumps(str(root / '.tack'))} {{ }}).albedo"
 
 
 def source(root: Path) -> tuple[dict[str, str], Path]:
@@ -323,35 +324,24 @@ def source(root: Path) -> tuple[dict[str, str], Path]:
         )
     )
     if not re.fullmatch(r"[0-9a-f]{40}", identity["rev"]):
-        raise ValueError("the albedo input must lock an exact 40-character revision")
+        raise ValueError("the Albedo tack pin must lock an exact 40-character revision")
     path = Path(run("nix", "eval", "--impure", "--raw", "--expr", f"({expr}).outPath"))
     actual = run("nix", "hash", "path", str(path))
     if actual != identity["narHash"]:
         raise ValueError(
-            "realized source NAR hash differs from the locked albedo input"
+            "realized source NAR hash differs from the locked Albedo tack pin"
         )
     return identity, path
 
 
-def albedo_nodes(lock: dict[str, dict[str, Any]]) -> set[str]:
-    """The albedo node and every node its inputs reach: upstream's own lock."""
-    seen, stack = set(), ["albedo"]
-    while stack:
-        name = stack.pop()
-        if name not in seen:
-            seen.add(name)
-            inputs = lock["nodes"][name].get("inputs", {}).values()
-            stack += [node for node in inputs if isinstance(node, str)]
-    return seen
+def check_lock(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """Reject changes to every tack pin except the explicitly updated Albedo pin."""
 
+    def other_pins(lock: dict[str, Any]) -> dict[str, Any]:
+        return {name: node for name, node in lock.items() if name != "albedo"}
 
-def check_lock(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> None:
-    def rest(lock: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        skip = albedo_nodes(lock)
-        return {k: v for k, v in lock["nodes"].items() if k not in skip}
-
-    if rest(old) != rest(new):
-        raise ValueError("Albedo update changed unrelated lock nodes")
+    if other_pins(old) != other_pins(new):
+        raise ValueError("Albedo update changed unrelated tack pins")
 
 
 def apply(writes: dict[Path, bytes | None]) -> None:
@@ -381,7 +371,7 @@ def sync_manifests(root: Path) -> int:
     pin = json.loads((root / "upstream/pin.json").read_text())
     identity, pristine = source(root)
     if any(pin[k] != identity[k] for k in ("rev", "narHash")):
-        raise ValueError("current pin does not match the locked albedo input")
+        raise ValueError("current pin does not match the locked Albedo tack pin")
     writes = {}
     for component in ("server", "client"):
         writes[root / "upstream" / f"{component}.sha256"] = "".join(
@@ -404,10 +394,34 @@ def require_clean(root: Path) -> None:
         raise ValueError("working copy must be clean; preserve existing changes first")
 
 
+def set_albedo_pin(
+    config: str, *, url: str | None = None, frozen: str | None = None
+) -> str:
+    """Change only the URL or frozen revision in the top-level Albedo pin."""
+    section = re.compile(r"(?ms)(^\[inputs\.albedo\]\s*\n)(.*?)(?=^\[|\Z)")
+    match = section.search(config)
+    if match is None or section.search(config, match.end()) is not None:
+        raise ValueError("pins.toml must contain exactly one [inputs.albedo] section")
+    body = match.group(2)
+    if url is not None:
+        body, count = re.subn(r'(?m)^url = "[^"\n]+"$', f'url = "{url}"', body, count=1)
+        if count != 1:
+            raise ValueError("Albedo pin must contain exactly one url")
+    if frozen is not None:
+        body, count = re.subn(
+            r'(?m)^frozen = "[0-9a-f]{40}"$', f'frozen = "{frozen}"', body, count=1
+        )
+        if count != 1:
+            raise ValueError(
+                "Albedo pin must contain exactly one 40-character frozen revision"
+            )
+    return config[: match.start(2)] + body + config[match.end(2) :]
+
+
 def stage_lock(
     root: Path, stage: Path, rev: str | None, old_lock: dict[str, Any]
-) -> dict[str, Any]:
-    """Copy the checkout to stage and lock its albedo input at the candidate."""
+) -> tuple[dict[str, Any], bytes]:
+    """Copy the checkout and update only its tack-locked Albedo source."""
     shutil.copytree(
         root,
         stage,
@@ -422,27 +436,34 @@ def stage_lock(
             "__pycache__",
         ),
     )
+    pins_path = stage / ".tack/pins.toml"
+    original_pins = pins_path.read_text()
     if rev:
         if not re.fullmatch(r"[0-9a-f]{40}", rev):
             raise ValueError("--rev must be an exact Albedo commit SHA")
-        url = old_lock["nodes"]["albedo"]["original"]["url"]
-        run(
-            "nix",
-            "flake",
-            "lock",
-            "--override-input",
-            "albedo",
-            f"git+{url}?rev={rev}",
-            cwd=stage,
+        declared = tomllib.loads(original_pins)["inputs"]["albedo"]["url"]
+        separator = "&" if "?" in declared else "?"
+        pins_path.write_text(
+            set_albedo_pin(original_pins, url=f"{declared}{separator}rev={rev}")
         )
-    else:
-        run("nix", "flake", "update", "albedo", cwd=stage)
-    new_lock = json.loads((stage / "flake.lock").read_text())
+
+    run("tack", "update", "albedo", cwd=stage)
+    lock_path = stage / ".tack/pins.lock.json"
+    new_lock = json.loads(lock_path.read_text())
+    try:
+        locked_rev = new_lock["albedo"]["rev"]
+    except (KeyError, TypeError) as error:
+        raise ValueError("tack did not lock an exact Albedo revision") from error
+    if not re.fullmatch(r"[0-9a-f]{40}", locked_rev):
+        raise ValueError("tack did not lock an exact 40-character Albedo revision")
+
+    # Keep tack update's declared URL aligned with pins.toml after exact-rev staging.
+    new_lock["$declared"] = old_lock.get("$declared", {})
+    new_pins = set_albedo_pin(original_pins, frozen=locked_rev)
+    pins_path.write_text(new_pins)
+    lock_path.write_text(json.dumps(new_lock, indent=2) + "\n")
     check_lock(old_lock, new_lock)
-    # Keep the original input URL for subsequent updates.
-    new_lock["nodes"]["albedo"]["original"] = old_lock["nodes"]["albedo"]["original"]
-    (stage / "flake.lock").write_text(json.dumps(new_lock, indent=2) + "\n")
-    return new_lock
+    return new_lock, new_pins.encode()
 
 
 def merge_update(
@@ -477,13 +498,17 @@ def update(
         raise ValueError("report must be outside the checkout")
     require_clean(root)
     pin = json.loads((root / "upstream/pin.json").read_text())
-    old_lock = json.loads((root / "flake.lock").read_text())
     old_identity, old_source = source(root)
     if any(pin[k] != old_identity[k] for k in ("rev", "narHash")):
-        raise ValueError("current pin does not match the locked albedo input")
+        raise ValueError("current pin does not match the locked Albedo tack pin")
     with tempfile.TemporaryDirectory(prefix="albedo-update-") as temporary:
         stage = Path(temporary) / "suite"
-        new_lock = stage_lock(root, stage, rev, old_lock)
+        new_lock, new_pins = stage_lock(
+            root,
+            stage,
+            rev,
+            json.loads((root / ".tack/pins.lock.json").read_text()),
+        )
         identity, candidate = source(stage)
         summary = {
             "oldAlbedo": old_identity,
@@ -509,7 +534,8 @@ def update(
                 writes[root / "upstream/pin.json"] = (
                     json.dumps(pin | identity, indent=2) + "\n"
                 ).encode()
-                writes[root / "flake.lock"] = (
+                writes[root / ".tack/pins.toml"] = new_pins
+                writes[root / ".tack/pins.lock.json"] = (
                     json.dumps(new_lock, indent=2) + "\n"
                 ).encode()
                 apply(writes | conflicts)
@@ -524,7 +550,7 @@ def update(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--rev", help="exact Albedo commit; default resolves the albedo input once"
+        "--rev", help="exact Albedo commit; default resolves the Albedo tack pin once"
     )
     parser.add_argument(
         "--report", type=Path, default=Path("/tmp/albedo-upstream-update.json")

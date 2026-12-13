@@ -330,9 +330,10 @@ Chat Completions tool-result images keep call and attachment order through
 upstream's encoder; `test/proptest/openai_request_prop.gleam` guards it.
 See [provider configuration](configuration.md#opencode-go).
 
-`upstream/pin.json` records the current Albedo revision, which must equal the
-`albedo` input in `flake.lock`. Do not maintain a second pin history here. Lazy MCP uses upstream's native
-client, and Zed uses native transport method selection.
+`upstream/pin.json` records the current Albedo revision, which must match the
+`albedo` pin's revision and NAR hash in `.tack/pins.lock.json`. Its frozen revision
+in `.tack/pins.toml` keeps ordinary pin updates from advancing Albedo. Lazy MCP
+uses upstream's native client, and Zed uses native transport method selection.
 
 The suite packages ship the CLI and daemon without building or bundling the
 web UI or the Photon iMessage bridge: the suite composes upstream's client and
@@ -352,14 +353,14 @@ launcher with the E2E package.
 ## Automated sparse upstream updates
 
 `python3 scripts/update-upstream.py` resolves upstream's `main` once, in an
-isolated temporary checkout, by updating the `albedo` input. To select a specific
+isolated temporary checkout, by updating the `albedo` tack pin. To select a specific
 commit, use `python3 scripts/update-upstream.py --rev <40-character-Albedo-commit>`.
-The updater reads the locked `albedo` input of each checkout, realizes both
-pristine sources, verifies their NAR hashes, and records both identities in its
-JSON report. Only the `albedo` node and the nodes of upstream's own lock beneath
-it may change; any other lock change fails closed.
-Requires Nix with flakes enabled, Git and Python 3.11 or newer, and a clean
-working copy. Jujutsu checkouts use `jj diff --summary` for the cleanliness
+The updater reads the locked `albedo` pin, realizes both pristine sources, verifies
+their NAR hashes, and records both identities in its JSON report. Only the `albedo`
+entry in `.tack/pins.lock.json` and its frozen revision in `.tack/pins.toml` may
+change; any other pin change fails closed.
+Requires Nix with flakes enabled, tack 2.x, Git and Python 3.11 or newer, and a
+clean working copy. Jujutsu checkouts use `jj diff --summary` for the cleanliness
 check; Git checkouts use `git status`. Neither path creates commits or pushes.
 
 For each baseline replacement, `git merge-file` uses old pristine upstream as

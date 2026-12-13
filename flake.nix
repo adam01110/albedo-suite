@@ -1,38 +1,15 @@
 {
   description = "Albedo extensions, source integrations, and Home Manager configuration";
 
-  inputs = {
-    # keep-sorted start block=yes newline_separated=yes
-    albedo.url = "git+https://tangled.org/okami.mom/albedo";
-
-    flake-parts = {
-      url = "github:hercules-ci/flake-parts";
-      inputs.nixpkgs-lib.follows = "nixpkgs";
-    };
-
-    home-manager = {
-      url = "github:nix-community/home-manager";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    import-tree.url = "github:vic/import-tree";
-
-    nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
-
-    treefmt-nix = {
-      url = "github:numtide/treefmt-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    # keep-sorted end
-  };
-
-  outputs = inputs @ {
-    # keep-sorted start
-    flake-parts,
-    import-tree,
-    # keep-sorted end
-    ...
-  }:
+  outputs = {self, ...} @ args: let
+    overrides = args.tackOverrides or {};
+    inputs =
+      (import ./.tack {inherit overrides;})
+      // {
+        self = self // {inherit inputs;};
+      };
+    inherit (inputs) flake-parts import-tree;
+  in
     flake-parts.lib.mkFlake {inherit inputs;} {
       systems = [
         # keep-sorted start

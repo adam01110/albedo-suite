@@ -475,7 +475,8 @@ class UpdateModelTests(unittest.TestCase):
             "upstream/server.sha256",
             "upstream/client.sha256",
             "upstream/pin.json",
-            "flake.lock",
+            ".tack/pins.lock.json",
+            ".tack/pins.toml",
         }
         for label, content in fixture.writes.items():
             component, name = label.split("/", 1)
@@ -501,7 +502,7 @@ class UpdateModelTests(unittest.TestCase):
         pin = json.loads(after["upstream/pin.json"])
         self.assertEqual(pin["rev"], fixture.identities[1]["rev"])
         self.assertEqual(
-            json.loads(after["flake.lock"])["nodes"]["albedo"]["locked"]["rev"],
+            json.loads(after[".tack/pins.lock.json"])["albedo"]["rev"],
             "d" * 40,
         )
         # A second plan against the same pristine tree has nothing left to write.
@@ -1253,11 +1254,12 @@ class UpdateTransactionTests(unittest.TestCase):
                 return
             pin = json.loads((tree.suite / "upstream/pin.json").read_text())
             self.assertEqual(pin["rev"], candidate["rev"])
-            lock = json.loads((tree.suite / "flake.lock").read_text())
-            self.assertEqual(lock["nodes"]["albedo"]["locked"]["rev"], "d" * 40)
+            lock = json.loads((tree.suite / ".tack/pins.lock.json").read_text())
+            self.assertEqual(lock["albedo"]["rev"], "d" * 40)
+            self.assertIn(b'frozen = "' + b"d" * 40 + b'"', after[".tack/pins.toml"][1])
             self.assertEqual(
-                lock["nodes"]["albedo"]["original"],
-                {"url": "https://example.invalid/albedo"},
+                lock["$declared"]["albedo"],
+                "git+https://example.invalid/albedo",
             )
             for path, content in details["conflicts"].items():
                 self.assertEqual(

@@ -1,0 +1,40 @@
+[shorturls]
+tangled = "git+https://tangled.org/{path}"
+
+[all_follow]
+flake-parts = "flake-parts"
+home-manager = "home-manager"
+import-tree = "import-tree"
+nixpkgs = "nixpkgs"
+treefmt-nix = "treefmt-nix"
+
+[tack]
+recomposable = true
+
+[inputs.albedo]
+url = "tangled:did:plc:l7hhzcbqqvpcquau5waryzdu"
+group = "upstream"
+frozen = "72d5b160113c5465859b5f5dafef554e67bf8fe2"
+
+[inputs.flake-parts]
+url = "github:hercules-ci/flake-parts"
+group = "core"
+
+[inputs.flake-parts.follows]
+nixpkgs-lib = "nixpkgs"
+
+[inputs.home-manager]
+url = "github:nix-community/home-manager"
+group = "system"
+
+[inputs.import-tree]
+url = "github:denful/import-tree"
+group = "core"
+
+[inputs.nixpkgs]
+url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst"
+group = "core"
+
+[inputs.treefmt-nix]
+url = "github:numtide/treefmt-nix"
+group = "dev"

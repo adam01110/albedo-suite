@@ -14,10 +14,10 @@ in `dependency-notices/`, with their package-relative paths.
 
 The adjacent `source/` directory contains links to immutable Nix store snapshots:
 
-- `suite`: the exact suite source, overlays, build recipes and `flake.lock` used
-  for this build.
-- `upstream`: the pristine Albedo source selected by that lock and recorded in
-  `suite/upstream/pin.json`.
+- `suite`: exact suite source, `.tack/pins.toml`, `.tack/pins.lock.json`,
+  overlays and build recipes used for this build.
+- `upstream`: the pristine Albedo source selected by the tack lock and
+  recorded in `suite/upstream/pin.json`.
 
 These are source inputs, not links to a moving branch or the distributor's
 working directory. Keep the source links and their Nix store references when

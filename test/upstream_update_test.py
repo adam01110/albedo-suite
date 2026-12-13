@@ -154,7 +154,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_lock_rejects_unrelated_updates(self) -> None:
         other = json.loads(json.dumps(self.lock))
-        other["nodes"]["nixpkgs"]["locked"]["rev"] = "changed"
+        other["nixpkgs"]["rev"] = "changed"
         with self.assertRaises(ValueError):
             u.check_lock(self.lock, other)
 
@@ -267,6 +267,7 @@ class UpdateTests(unittest.TestCase):
         self,
         candidate_identity: dict[str, str] | None = None,
         apply_conflicts: bool = False,
+        rev: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         return execute(
             self.suite,
@@ -276,6 +277,7 @@ class UpdateTests(unittest.TestCase):
             self.identities[0],
             candidate_identity or self.identities[1],
             apply_conflicts,
+            rev,
         )
 
     def test_transaction_conflict_preserves_pin_lock_and_other_clean_files(
@@ -296,11 +298,24 @@ class UpdateTests(unittest.TestCase):
         pin = json.loads((self.suite / "upstream/pin.json").read_text())
         self.assertEqual(pin, self.identities[1])
         self.identities[0] = self.identities[1]
-        before = (self.suite / "flake.lock").read_bytes()
+        before = (self.suite / ".tack/pins.lock.json").read_bytes()
         result, report = self.execute()
         self.assertEqual(result, 0)
         self.assertEqual(report["status"], "no-change")
-        self.assertEqual((self.suite / "flake.lock").read_bytes(), before)
+        self.assertEqual((self.suite / ".tack/pins.lock.json").read_bytes(), before)
+
+    def test_exact_revision_moves_the_frozen_tack_pin(self) -> None:
+        self.replacement(ours=b"base\n")
+        rev = "f" * 40
+        identity = {"rev": rev, "narHash": "sha256-f"}
+        result, report = self.execute(candidate_identity=identity, rev=rev)
+        self.assertEqual((result, report["status"]), (0, "updated"))
+        lock = json.loads((self.suite / ".tack/pins.lock.json").read_text())
+        self.assertEqual(lock["albedo"]["rev"], rev)
+        self.assertEqual(
+            lock["$declared"]["albedo"], "git+https://example.invalid/albedo"
+        )
+        self.assertIn(f'frozen = "{rev}"', (self.suite / ".tack/pins.toml").read_text())
 
     def test_clean_jj_checkout_updates_without_copying_metadata(self) -> None:
         (self.suite / ".jj").mkdir()
@@ -310,7 +325,7 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue((self.suite / ".jj" / "metadata").exists())
 
     def test_report_cannot_overwrite_checkout(self) -> None:
-        report = self.suite / "flake.lock"
+        report = self.suite / ".tack/pins.lock.json"
         before = report.read_bytes()
         with (
             patch.object(u, "source") as source,
@@ -322,7 +337,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_report_symlink_cannot_overwrite_checkout(self) -> None:
         report = self.root / "linked-report"
-        report.symlink_to(self.suite / "flake.lock")
+        report.symlink_to(self.suite / ".tack/pins.lock.json")
         with self.assertRaisesRegex(ValueError, "outside"):
             u.update(self.suite, None, report)
 
