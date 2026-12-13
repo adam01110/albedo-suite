@@ -847,37 +847,37 @@ pub fn main() -> Nil {
   proptest.putenv("ALBEDO_HOME", home)
   proptest.check(
     "model families keep their documented route",
-    40,
+    8,
     model_id(),
     family_routes,
   )
   proptest.check(
     "the catalog owns only the documented endpoints",
-    40,
+    8,
     endpoint_url(),
     fn(url) { endpoint_ownership(home, url) },
   )
   proptest.check(
     "the Messages route sends the documented fields",
-    60,
+    12,
     shaped(),
     messages_shape,
   )
   proptest.check(
     "the Gemini route keeps the model in its path",
-    40,
+    8,
     shaped(),
     gemini_shape,
   )
   proptest.check(
     "the OpenAI routes drop the service tier",
-    40,
+    8,
     shaped(),
     openai_shapes,
   )
   proptest.check(
     "each endpoint keeps its own model list",
-    200,
+    40,
     qcheck.tuple2(
       pick(["opencode-go", "opencode-go ", "OpenCode-Go", "opencode", "opencode-zen", "anthropic", ""]),
       qcheck.nil(),
@@ -892,7 +892,7 @@ pub fn main() -> Nil {
   )
   proptest.check(
     "a recorded reasoning item replays before its message",
-    200,
+    40,
     recorded_gen(),
     reasoning_replay,
   )

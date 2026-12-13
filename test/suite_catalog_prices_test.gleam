@@ -2,28 +2,22 @@
 //// reload, completion of an index saved without prices, and trimming that
 //// keeps `cost` and drops SDK routing fields.
 
+import albedo_file
 import albedo_file/revision as file_revision
 import albedo_models_dev/catalog_cache
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
-import gleam/erlang/atom
-import gleam/int
 import gleam/io
 import gleam/json
 import gleam/string
+import proptest
 
 const source =
   "{\"p\":{\"api\":\"https://p.example/v1\",\"npm\":\"@ai-sdk/openai\",\"models\":{\"m\":{\"id\":\"m\",\"provider\":{\"npm\":\"@ai-sdk/anthropic\"},\"cost\":{\"input\":1.5,\"output\":6,\"cache_read\":0.15},\"limit\":{\"context\":8000,\"output\":1000}},\"free\":{\"id\":\"free\",\"cost\":\"none\"},\"plain\":{\"id\":\"plain\"}}}}"
 
 pub fn main() -> Nil {
-  let directory =
-    "/tmp/albedo-suite-prices-"
-    <> int.to_string(list_to_integer(getpid()))
-    <> "-"
-    <> int.to_string(unique())
-  // The OS reuses process ids, so a crashed run's directory can carry this name.
-  let _ = del_dir_r(directory)
+  let directory = proptest.scratch_home("albedo-suite-prices")
   let assert Ok(cost) =
     json.parse(
       "{\"input\":1.5,\"output\":6,\"cache_read\":0.15}",
@@ -35,7 +29,7 @@ pub fn main() -> Nil {
   let parsed = directory <> "/parsed.json"
   write(parsed, <<source:utf8>>)
   assert catalog_cache.prices(parsed) == expected
-  let assert Ok(index) = read(parsed <> ".index")
+  let assert Ok(index) = albedo_file.read(parsed <> ".index")
   let assert Ok(saved) = decode.run(binary_to_term(index), saved_decoder())
   assert saved.0 == 4
   assert saved.1 == expected
@@ -64,7 +58,7 @@ pub fn main() -> Nil {
   )
   let assert Ok(_) = catalog_cache.catalog(unpriced)
   assert catalog_cache.prices(unpriced) == expected
-  let assert Ok(completed) = read(unpriced <> ".index")
+  let assert Ok(completed) = albedo_file.read(unpriced <> ".index")
   let assert Ok(saved) = decode.run(binary_to_term(completed), saved_decoder())
   assert saved.1 == expected
 
@@ -74,10 +68,10 @@ pub fn main() -> Nil {
     string.replace(source, "{\"api\"", "{\"name\":\"P\",\"api\""):utf8,
   >>)
   assert catalog_cache.prices(legacy) == expected
-  let assert Ok(trimmed) = read(legacy)
+  let assert Ok(trimmed) = albedo_file.read(legacy)
   assert_trimmed(trimmed)
 
-  let _ = del_dir_r(directory)
+  proptest.remove_tree(directory)
   io.println(
     "Catalog prices: parse, index reload, unpriced index completion and trimming passed",
   )
@@ -133,9 +127,8 @@ fn unparsable_twin(from: String, to: String) -> Nil {
 }
 
 fn write(path: String, bytes: BitArray) -> Nil {
-  let _ = ensure_dir(path)
-  let assert True =
-    write_file(path, bytes) == atom.to_dynamic(atom.create("ok"))
+  albedo_file.ensure_parent(path)
+  let assert Ok(Nil) = albedo_file.write(path, bytes)
   Nil
 }
 
@@ -144,24 +137,3 @@ fn term_to_binary(value: a) -> BitArray
 
 @external(erlang, "erlang", "binary_to_term")
 fn binary_to_term(bytes: BitArray) -> Dynamic
-
-@external(erlang, "file", "read_file")
-fn read(path: String) -> Result(BitArray, Dynamic)
-
-@external(erlang, "file", "write_file")
-fn write_file(path: String, bytes: BitArray) -> Dynamic
-
-@external(erlang, "filelib", "ensure_dir")
-fn ensure_dir(path: String) -> Dynamic
-
-@external(erlang, "file", "del_dir_r")
-fn del_dir_r(path: String) -> Dynamic
-
-@external(erlang, "os", "getpid")
-fn getpid() -> List(Int)
-
-@external(erlang, "erlang", "list_to_integer")
-fn list_to_integer(chars: List(Int)) -> Int
-
-@external(erlang, "erlang", "unique_integer")
-fn unique() -> Int

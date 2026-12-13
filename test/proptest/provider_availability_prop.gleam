@@ -481,7 +481,7 @@ fn check_unreadable(home: String) -> Nil {
 pub fn main() -> Nil {
   proptest.check(
     "saved profiles split into usable, disabled and unusable",
-    100,
+    20,
     case_generator(),
     fn(document) {
       let home = "/tmp/albedo-proptest-avail-" <> int.to_string(proptest.unique())

@@ -218,7 +218,7 @@ fn check_step(index: Int, mode: Mode, reply: Result(String, String)) -> Nil {
 
 pub fn main() -> Nil {
   lifecycle()
-  proptest.check("every request is answered by its own request", 20, history(), fn(modes) {
+  proptest.check("every request is answered by its own request", 4, history(), fn(modes) {
     let probes =
       list.index_map(modes, fn(mode, index) {
         proptest.bump(case index {
@@ -236,7 +236,7 @@ pub fn main() -> Nil {
   // A worker that died is replaced, so the request after any history answers.
   proptest.check(
     "a worker answers after any history",
-    10,
+    2,
     history(),
     fn(modes) {
       proptest.bump("recovery")

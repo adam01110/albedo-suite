@@ -226,7 +226,7 @@ fn error_property(sample: #(Shape, String)) -> Nil {
 pub fn main() -> Nil {
   proptest.check(
     "error envelope detail",
-    100,
+    20,
     qcheck.map2(shape(), token(), fn(shape, token) { #(shape, token) }),
     error_property,
   )

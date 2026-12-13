@@ -565,41 +565,41 @@ pub fn main() -> Nil {
   let assert Ok(host) = runtime.start_with_extensions(home <> "/fixture.db", [])
   let base = base_state(home, host)
 
-  proptest.check("status matches the model", 200, history(), fn(events) {
+  proptest.check("status matches the model", 40, history(), fn(events) {
     status_matches_model(base, events)
   })
 
   proptest.check(
     "status invariants hold for every history",
-    200,
+    40,
     history(),
     fn(events) { status_invariants(base, events) },
   )
 
   proptest.check(
     "unblocking restores the status the session had before",
-    200,
+    40,
     history(),
     fn(events) { unblock_restores(base, events) },
   )
 
   proptest.check(
     "a context read in flight leaves the status unchanged",
-    100,
+    20,
     history(),
     fn(events) { context_read_unchanged(base, events) },
   )
 
   proptest.check(
     "fields the status does not read never change it",
-    100,
+    20,
     history(),
     fn(events) { unread_fields_ignored(base, events) },
   )
 
   proptest.check(
     "the status document carries the documented fields",
-    200,
+    40,
     history(),
     fn(events) { document_fields(base, events) },
   )

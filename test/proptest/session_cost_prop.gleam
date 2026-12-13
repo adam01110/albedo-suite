@@ -6,6 +6,7 @@ import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/float
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -410,7 +411,7 @@ fn sessions(rows: List(Row)) -> List(String) {
 }
 
 pub fn main() -> Nil {
-  proptest.check("grouped estimate matches the pricing model", 100, case_generator(), fn(c) {
+  proptest.check("grouped estimate matches the pricing model", 20, case_generator(), fn(c) {
     let found =
       price_grouped(prices(c.catalog), list.map(c.rows, row_terms(_, True)))
       |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
@@ -428,7 +429,7 @@ pub fn main() -> Nil {
     })
   })
 
-  proptest.check("estimate ignores row order", 100, qcheck.tuple2(case_generator(), qcheck.uniform_int()), fn(input) {
+  proptest.check("estimate ignores row order", 20, qcheck.tuple2(case_generator(), qcheck.uniform_int()), fn(input) {
     let #(c, salt) = input
     let shuffled =
       list.index_map(c.rows, fn(row, i) { #(int.bitwise_exclusive_or(i * 7919, salt) % 1009, row) })
@@ -441,7 +442,7 @@ pub fn main() -> Nil {
     )
   })
 
-  proptest.check("a row counted k times prices as k single rows", 100, case_generator(), fn(c) {
+  proptest.check("a row counted k times prices as k single rows", 20, case_generator(), fn(c) {
     let expanded =
       list.flat_map(c.rows, fn(row) { list.repeat(Row(..row, count: 1), row.count) })
     let p = prices(c.catalog)
@@ -451,7 +452,7 @@ pub fn main() -> Nil {
     )
   })
 
-  proptest.check("estimates add across a split of the rows", 100, qcheck.tuple2(case_generator(), qcheck.bounded_int(0, 8)), fn(input) {
+  proptest.check("estimates add across a split of the rows", 20, qcheck.tuple2(case_generator(), qcheck.bounded_int(0, 8)), fn(input) {
     let #(c, at) = input
     let #(left, right) = list.split(c.rows, at)
     let p = prices(c.catalog)
@@ -462,4 +463,78 @@ pub fn main() -> Nil {
     }
     assert close(price(c.rows), summed)
   })
+}
+
+// Catalog JSON for the generated costs, as models.dev writes it.
+
+pub fn rate_json(rate: Rate) -> json.Json {
+  case rate {
+    Num(value) -> json.float(value)
+    Whole(value) -> json.int(value)
+    Bad -> json.string("free")
+  }
+}
+
+pub fn rates_json(
+  rates: List(#(String, Rate)),
+  extra: List(#(String, json.Json)),
+) -> json.Json {
+  list.map(rates, fn(entry) { #(entry.0, rate_json(entry.1)) })
+  |> list.append(extra)
+  |> json.object
+}
+
+pub fn cost_json(cost: Cost) -> json.Json {
+  let tiers =
+    list.map(cost.tiers, fn(tier) {
+      rates_json(tier.1, [
+        #(
+          "tier",
+          json.object([
+            #("type", json.string("context")),
+            #("size", json.int(tier.0)),
+          ]),
+        ),
+      ])
+    })
+  let extra = case tiers {
+    [] -> []
+    _ -> [#("tiers", json.preprocessed_array(tiers))]
+  }
+  let extra = case cost.over_200k {
+    None -> extra
+    Some(rates) -> [#("context_over_200k", rates_json(rates, [])), ..extra]
+  }
+  rates_json(cost.rates, extra)
+}
+
+pub fn catalog_json(catalog: List(#(#(String, String), Cost))) -> String {
+  ["p1", "p2"]
+  |> list.map(fn(provider) {
+    let models =
+      list.filter_map(catalog, fn(entry) {
+        let #(#(owner, model), cost) = entry
+        case owner == provider {
+          True ->
+            Ok(#(
+              model,
+              json.object([
+                #("id", json.string(model)),
+                #("cost", cost_json(cost)),
+              ]),
+            ))
+          False -> Error(Nil)
+        }
+      })
+    #(
+      provider,
+      json.object([
+        #("api", json.string("https://p.example/v1")),
+        #("npm", json.string("@ai-sdk/openai-compatible")),
+        #("models", json.object(models)),
+      ]),
+    )
+  })
+  |> json.object
+  |> json.to_string
 }

@@ -233,28 +233,28 @@ pub fn main() -> Nil {
 
   proptest.check(
     "availability follows the documented collision and compaction rules",
-    200,
+    40,
     cases,
     fn(items) { availability_follows_rules(items) },
   )
 
   proptest.check(
     "the inline block keeps summaries for compacted names and text for the rest",
-    200,
+    40,
     cases,
     fn(items) { inline_block_matches(items) },
   )
 
   proptest.check(
     "every catalog topic reads back the complete documented reference",
-    200,
+    40,
     cases,
     fn(items) { catalog_reads_back(items) },
   )
 
   proptest.check(
     "appending a duplicate contribution leaves the block unchanged",
-    200,
+    40,
     cases,
     fn(items) { duplicate_leaves_block(items) },
   )

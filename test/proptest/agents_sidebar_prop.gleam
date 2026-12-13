@@ -3,12 +3,9 @@
 //// the persisted stage is mid-turn, with closed children and other parents'
 //// children left out.
 
-import albedo/history/conversation
 import albedo/session/family as core_family
-import albedo/storage/core_store
 import albedo/workspace/worktree
 import albedo_ext_agents
-import albedo_model as types
 import albedo_sdk/extension
 import albedo_sdk/page
 import albedo_sdk/session_info
@@ -16,7 +13,6 @@ import albedo_sdk/store
 import albedo_sqlite
 import gleam/int
 import gleam/list
-import gleam/option.{None}
 import gleam/result
 import proptest
 import qcheck
@@ -80,34 +76,6 @@ fn model_rows(children: List(Child)) -> List(page.Row) {
   })
 }
 
-fn session(ledger: store.Store, id: String, stage: session_info.Stage) -> Nil {
-  let assert Ok(_) =
-    conversation.create(
-      ledger,
-      session_info.Info(
-        id,
-        id,
-        "/work",
-        "provider",
-        "model",
-        types.Responses,
-        stage,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
-      ),
-    )
-  let assert Ok(_) =
-    store.writing(ledger, fn(db) { albedo_sqlite.run("UPDATE sessions SET stage=? WHERE id=?", on: db, with: [
-      sqlight.text(session_info.stage_name(stage)),
-      sqlight.text(id),
-    ]) })
-  Nil
-}
-
 fn child(
   ledger: store.Store,
   id: String,
@@ -130,14 +98,13 @@ fn child(
 }
 
 fn glance(children: List(Child)) -> Nil {
-  let assert Ok(ledger) = store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
-  let assert Ok(_) = conversation.initialise(ledger)
+  let ledger = proptest.daemon_ledger(":memory:")
   let assert Ok(_) = core_family.initialise(ledger)
-  session(ledger, "lead", session_info.Idle)
-  session(ledger, "other", session_info.Model)
+  proptest.create_session(ledger, "lead", "provider", "model", session_info.Idle)
+  proptest.create_session(ledger, "other", "provider", "model", session_info.Model)
   let _ = child(ledger, "stray", "other", 1, False)
   list.each(children, fn(value) {
-    session(ledger, value.name, stage(value.stage))
+    proptest.create_session(ledger, value.name, "provider", "model", stage(value.stage))
     child(ledger, value.name, "lead", value.created_at, value.closed)
   })
   let agents = albedo_ext_agents.extension()
@@ -172,7 +139,7 @@ fn glance(children: List(Child)) -> Nil {
 pub fn main() -> Nil {
   proptest.check(
     "agent sidebar rows follow creation order and stage",
-    30,
+    6,
     children(),
     glance,
   )

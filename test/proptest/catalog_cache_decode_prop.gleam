@@ -242,7 +242,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "the saved index decodes to the parse it was written from",
-    30,
+    6,
     catalog_gen(),
     fn(providers) { check_catalog(root, modified, providers) },
   )

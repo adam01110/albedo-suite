@@ -525,49 +525,49 @@ pub fn main() -> Nil {
 
   proptest.check(
     "resolve never picks a disabled or unknown profile",
-    50,
+    10,
     case_generator(),
     fn(c) { resolve_skips_disabled(b, c) },
   )
 
   proptest.check(
     "a disabled provider's explicit model is refused",
-    50,
+    10,
     case_generator(),
     fn(c) { disabled_model_refused(b, c) },
   )
 
   proptest.check(
     "an enabled provider keeps an explicit model it lists",
-    50,
+    10,
     case_generator(),
     fn(c) { enabled_model_kept(b, c) },
   )
 
   proptest.check(
     "bare models follow the documented move rules",
-    50,
+    10,
     case_generator(),
     fn(c) { bare_model_moves(b, c) },
   )
 
   proptest.check(
     "available lists what the session may hand a child",
-    50,
+    10,
     case_generator(),
     fn(c) { available_entries(b, c) },
   )
 
   proptest.check(
     "switching agrees with spawning on offered models",
-    50,
+    10,
     case_generator(),
     fn(c) { switch_agrees(b, c) },
   )
 
   proptest.check(
     "fits reports whether a session can move here",
-    50,
+    10,
     case_generator(),
     fn(c) { fits_reported(b, c) },
   )

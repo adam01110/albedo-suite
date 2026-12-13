@@ -28,28 +28,18 @@ meaning of ``*``, ``?`` and ``**``; pathlib's character-class handling differs
 from shells (it has no leading-']' rule), so classes are only checked against
 the reference matcher.
 
-Known ambiguities deliberately excluded from the equivalence property and
-reported separately instead of being invented into a spec:
+Known ambiguities, excluded from the equivalence property:
 
 - a leading ``^`` inside a class: shells negate, pathlib/fnmatch treat it as a
-  literal.  Production currently negates.  ``test_leading_caret_is_ambiguous``
-  records the current behavior.
+  literal. Production negates, and ``test_leading_caret_negates`` pins that.
 - ``**`` inside a segment (``a**b``): pathlib crosses separators there, which
   contradicts its own documentation; production treats it as ``*``.
 
 Run (needs the upstream python/ tree with src/server/python overlaid first):
 
-    ALBEDO_PYTHON_SOURCE=/tmp/overlay-py \
-    ALBEDO_FFF_SOURCE=/tmp/overlay-py \
-    python test/glob_translation_property_test.py
-
-Findings against main before the fix in change "Fix FFF glob character class
-translation": five properties fail.  Class bodies were copied verbatim into the
-regex, so ``[]]``/``[]a]``/``[!]]`` produced an unterminated set (and could
-swallow the rest of the pattern), ``[9-0]``/``[0-.]`` produced a bad range,
-``[\d]``/``[0-\]`` were reinterpreted as regex escapes instead of being
-refused, a negated class could consume the ``/`` that ends a segment, and a
-brace inside a class was accepted.  All eight properties hold after the fix.
+    ALBEDO_PYTHON_SOURCE=/tmp/overlay-py ALBEDO_FFF_SOURCE=/tmp/overlay-py \
+    ALBEDO_UPSTREAM_SOURCE=<pristine upstream> \
+    python test/glob_translation_property_test.py -v
 """
 
 import fnmatch
@@ -60,7 +50,13 @@ import re
 import sys
 import warnings
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+import unittest
+
+from suite_paths import hypothesis_profiles
+
+cases = hypothesis_profiles().cases
+
+from hypothesis import HealthCheck, given, settings, strategies as st  # noqa: E402
 
 SOURCE = (
     Path(os.environ["ALBEDO_FFF_SOURCE"]) / "albedo_plugins/files.py"
@@ -249,8 +245,7 @@ def counted(name):
 
 
 SETTINGS = dict(
-    deadline=None,
-    max_examples=int(os.environ.get("GLOB_PROPERTY_EXAMPLES", "800")),
+    max_examples=cases(800),
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much],
 )
 
@@ -400,47 +395,42 @@ def check_reference_against_pathlib(path, pattern):
     ), f"path={path!r} pattern={pattern!r}"
 
 
-def test_leading_caret_is_ambiguous():
-    """A leading '^' in a class: shells negate, fnmatch treats it literally."""
-    return {
-        "production": search.path_regex("[^a]"),
-        "fnmatch": fnmatch.translate("[^a]"),
-        "reference": ref_match("^", "[^a]"),
-    }
+class GlobTranslationTests(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        print(f"\nexamples: {SEEN}")
 
+    def test_accepted_patterns_compile(self):
+        prop_accepted_patterns_compile()
 
-PROPERTIES = [
-    prop_accepted_patterns_compile,
-    prop_escapes_and_braces_are_refused,
-    prop_matches_reference,
-    prop_leading_bracket_is_a_member,
-    prop_negated_classes_stay_inside_one_segment,
-    prop_ranges_match_their_bounds,
-    prop_translation_is_deterministic,
-    check_reference_against_pathlib,
-]
+    def test_escapes_and_braces_are_refused(self):
+        prop_escapes_and_braces_are_refused()
 
+    def test_matches_reference(self):
+        prop_matches_reference()
 
-def main():
-    failures = 0
-    for property_test in PROPERTIES:
-        try:
-            property_test()
-        except AssertionError as error:
-            failures += 1
-            print(f"FAIL {property_test.__name__}: {error}")
-        except Exception as error:  # noqa: BLE001 - report any translator error
-            failures += 1
-            print(f"ERROR {property_test.__name__}: {type(error).__name__}: {error}")
-            details = getattr(error, "exceptions", None) or [error]
-            for detail in details:
-                print(f"  - {type(detail).__name__}: {detail}")
-        else:
-            print(f"ok   {property_test.__name__}")
-    print(f"\nexamples: {SEEN}")
-    print(f"{len(PROPERTIES) - failures}/{len(PROPERTIES)} properties hold")
-    return 1 if failures else 0
+    def test_leading_bracket_is_a_member(self):
+        prop_leading_bracket_is_a_member()
+
+    def test_negated_classes_stay_inside_one_segment(self):
+        prop_negated_classes_stay_inside_one_segment()
+
+    def test_ranges_match_their_bounds(self):
+        prop_ranges_match_their_bounds()
+
+    def test_translation_is_deterministic(self):
+        prop_translation_is_deterministic()
+
+    def test_reference_agrees_with_pathlib(self):
+        check_reference_against_pathlib()
+
+    def test_leading_caret_negates(self):
+        """A leading '^' in a class negates it, as shells do, unlike fnmatch."""
+        translated = search.path_regex("[^a]")
+        self.assertIsNone(re.fullmatch(translated, "a"))
+        self.assertIsNotNone(re.fullmatch(translated, "b"))
+        self.assertIsNotNone(re.fullmatch(fnmatch.translate("[^a]"), "a"))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main()

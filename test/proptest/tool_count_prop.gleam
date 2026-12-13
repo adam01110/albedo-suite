@@ -3,13 +3,12 @@
 
 import albedo/history/conversation
 import albedo/history/tool_count
-import albedo/storage/core_store
 import albedo_model as types
 import albedo_sdk/session_info
 import albedo_sdk/store
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 import proptest
 import qcheck
 
@@ -34,13 +33,6 @@ const tags = [
   "<|tool_output|>",
   "",
 ]
-
-fn range(from: Int, to: Int) -> List(Int) {
-  case from > to {
-    True -> []
-    False -> [from, ..range(from + 1, to)]
-  }
-}
 
 fn pick(values: List(a)) -> qcheck.Generator(a) {
   let assert [first, ..rest] = values
@@ -86,35 +78,10 @@ fn input(row: Row) -> types.Input {
   }
 }
 
-fn open(ledger: store.Store, id: String) -> Nil {
-  let assert Ok(_) =
-    conversation.create(
-      ledger,
-      session_info.Info(
-        id,
-        id,
-        "/work",
-        "provider",
-        "model",
-        types.Responses,
-        session_info.Idle,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
-      ),
-    )
-  Nil
-}
-
 pub fn main() -> Nil {
-  proptest.check("total counts committed tool results", 100, scenario(), fn(c) {
-    let assert Ok(ledger) =
-      store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
-    let assert Ok(_) = conversation.initialise(ledger)
-    open(ledger, "s")
+  proptest.check("total counts committed tool results", 20, scenario(), fn(c) {
+    let ledger = proptest.daemon_ledger(":memory:")
+    proptest.create_session(ledger, "s", "provider", "model", session_info.Idle)
     let #(before, after) = list.split(c.rows, c.split)
     let commit = fn(rows) {
       case rows {
@@ -152,14 +119,24 @@ pub fn main() -> Nil {
 
   proptest.check(
     "a message mentioning the tag does not count",
-    60,
+    12,
     qcheck.generic_list(text(), qcheck.bounded_int(0, 6)),
     fn(texts) {
-      let assert Ok(ledger) =
-        store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
-      let assert Ok(_) = conversation.initialise(ledger)
-      open(ledger, "talk")
-      open(ledger, "quiet")
+      let ledger = proptest.daemon_ledger(":memory:")
+      proptest.create_session(
+        ledger,
+        "talk",
+        "provider",
+        "model",
+        session_info.Idle,
+      )
+      proptest.create_session(
+        ledger,
+        "quiet",
+        "provider",
+        "model",
+        session_info.Idle,
+      )
       case texts {
         [] -> Nil
         texts -> {
@@ -182,14 +159,24 @@ pub fn main() -> Nil {
 
   proptest.check(
     "a session counts only its own rows",
-    60,
+    12,
     qcheck.generic_list(qcheck.bounded_int(0, 4), qcheck.bounded_int(1, 5)),
     fn(batches) {
-      let assert Ok(ledger) =
-        store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
-      let assert Ok(_) = conversation.initialise(ledger)
-      open(ledger, "one")
-      open(ledger, "two")
+      let ledger = proptest.daemon_ledger(":memory:")
+      proptest.create_session(
+        ledger,
+        "one",
+        "provider",
+        "model",
+        session_info.Idle,
+      )
+      proptest.create_session(
+        ledger,
+        "two",
+        "provider",
+        "model",
+        session_info.Idle,
+      )
       list.each(batches, fn(count) {
         case count {
           0 -> Nil
@@ -198,7 +185,7 @@ pub fn main() -> Nil {
               conversation.commit(
                 ledger,
                 "one",
-                list.map(range(1, count), fn(i) {
+                list.map(proptest.range(1, count), fn(i) {
                   types.ToolOutput("call-" <> int.to_string(i), "out", [])
                 }),
                 session_info.Tool,

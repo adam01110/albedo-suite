@@ -176,19 +176,19 @@ fn cost_is_only_addition(
 pub fn main() -> Nil {
   proptest.check(
     "tool event with no images equals the plain tool event",
-    100,
+    20,
     entry(),
     same_as_tool,
   )
   proptest.check(
     "tool event echoes the ledger counter and entry id",
-    100,
+    20,
     qcheck.tuple2(entry(), tool_count()),
     tool_calls_field,
   )
   proptest.check(
     "costed usage adds one estimate to the usage event",
-    100,
+    20,
     qcheck.map3(metadata(), cost(), estimate(), fn(metadata, cost, estimate) {
       #(metadata, cost, estimate)
     }),

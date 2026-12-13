@@ -1,34 +1,21 @@
 //// The usage profile: days counted on the client's clock, streak runs, the
 //// current streak surviving a day with no use yet, and only completed turns.
 
-import albedo/generated/sql/usage/usage_hours_sql
-import albedo/storage/core_store
 import albedo/usage/usage_profile
 import albedo_sdk/store
 import albedo_sqlite
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
-import gleam/result
 import sqlight
+import usage_support
 
 const day = 86_400_000
 
 const hour = 3_600_000
 
 pub fn main() -> Nil {
-  let assert Ok(ledger) =
-    store.start(
-      ":memory:",
-      fn(db) {
-        use _ <- result.try(usage_hours_sql.create_usage_hours(db:))
-        albedo_sqlite.exec(
-          "CREATE TABLE input_turns(id TEXT PRIMARY KEY,session TEXT NOT NULL,state TEXT NOT NULL,started_at INTEGER NOT NULL,ended_at INTEGER);",
-          on: db,
-        )
-      },
-      core_store.tables(),
-    )
+  let ledger = usage_support.ledger()
   let assert Ok(empty) = usage_profile.read(ledger, 100 * day, 0)
   assert empty == usage_profile.Profile(0, 0, 0, None, None, 0, 0, 0, None)
   // Two hours of day 96 sum into one day, the peak.
@@ -69,20 +56,7 @@ pub fn main() -> Nil {
     ],
     fn(turn) {
       let #(id, state, started, ended) = turn
-      let assert Ok(_) =
-        store.writing(ledger, fn(db) {
-          albedo_sqlite.run(
-            "INSERT INTO input_turns VALUES(?,'s',?,?,?)",
-            on: db,
-            with: [
-              sqlight.text(id),
-              sqlight.text(state),
-              sqlight.int(started),
-              sqlight.nullable(sqlight.int, ended),
-            ],
-          )
-        })
-      Nil
+      usage_support.insert_turn(ledger, id, state, started, ended)
     },
   )
   let now = 100 * day + 13 * hour

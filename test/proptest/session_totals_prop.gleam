@@ -10,10 +10,10 @@ import albedo/session/family
 import albedo/session/registry
 import albedo/session/session_configuration
 import albedo/session/session_workspace
-import albedo/storage/core_store
 import albedo/transfer/moves
 import albedo/usage/session_cost
 import albedo_model as types
+import albedo_sdk/generated/sql/extension_sql
 import albedo_sdk/oauth_flows
 import albedo_sdk/session_info
 import albedo_sdk/store
@@ -94,8 +94,6 @@ fn case_generator() -> qcheck.Generator(Case) {
 
 // Ledger and catalog setup.
 
-const schema = ""
-
 fn insert(ledger: store.Store, row: Row) -> Nil {
   let count = fn(value) { sqlight.nullable(sqlight.int, value) }
   list.repeat(Nil, row.count)
@@ -127,78 +125,6 @@ fn insert(ledger: store.Store, row: Row) -> Nil {
   })
 }
 
-fn rate_json(rate: session_cost_prop.Rate) -> json.Json {
-  case rate {
-    session_cost_prop.Num(value) -> json.float(value)
-    session_cost_prop.Whole(value) -> json.int(value)
-    session_cost_prop.Bad -> json.string("free")
-  }
-}
-
-fn rates_json(
-  rates: List(#(String, session_cost_prop.Rate)),
-  extra: List(#(String, json.Json)),
-) -> json.Json {
-  list.map(rates, fn(entry) { #(entry.0, rate_json(entry.1)) })
-  |> list.append(extra)
-  |> json.object
-}
-
-fn cost_json(cost: Cost) -> json.Json {
-  let tiers =
-    list.map(cost.tiers, fn(tier) {
-      rates_json(tier.1, [
-        #(
-          "tier",
-          json.object([
-            #("type", json.string("context")),
-            #("size", json.int(tier.0)),
-          ]),
-        ),
-      ])
-    })
-  let extra = case tiers {
-    [] -> []
-    _ -> [#("tiers", json.preprocessed_array(tiers))]
-  }
-  let extra = case cost.over_200k {
-    None -> extra
-    Some(rates) -> [#("context_over_200k", rates_json(rates, [])), ..extra]
-  }
-  rates_json(cost.rates, extra)
-}
-
-fn catalog_json(catalog: List(#(#(String, String), Cost))) -> String {
-  ["p1", "p2"]
-  |> list.map(fn(provider) {
-    let models =
-      list.filter_map(catalog, fn(entry) {
-        let #(#(owner, model), cost) = entry
-        case owner == provider {
-          True ->
-            Ok(#(
-              model,
-              json.object([
-                #("id", json.string(model)),
-                #("cost", cost_json(cost)),
-              ]),
-            ))
-          False -> Error(Nil)
-        }
-      })
-    #(
-      provider,
-      json.object([
-        #("api", json.string("https://p.example/v1")),
-        #("npm", json.string("@ai-sdk/openai-compatible")),
-        #("models", json.object(models)),
-      ]),
-    )
-  })
-  |> json.object
-  |> json.to_string
-}
-
 /// The tables a session's configuration, workspace and selection reads need;
 /// the daemon's own startup makes them through its extension install.
 fn prepare(ledger: store.Store) -> Nil {
@@ -208,35 +134,7 @@ fn prepare(ledger: store.Store) -> Nil {
   let assert Ok(_) =
     store.query(ledger, fn(db) { session_workspace.initialise_in(db) })
   let assert Ok(_) =
-    store.query(ledger, fn(db) {
-      albedo_sqlite.exec(
-        "CREATE TABLE IF NOT EXISTS session_extensions(session TEXT NOT NULL,name TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),PRIMARY KEY(session,name));",
-        on: db,
-      )
-    })
-  Nil
-}
-
-fn create(ledger: store.Store, id: String) -> Nil {
-  let assert Ok(_) =
-    conversation.create(
-      ledger,
-      session_info.Info(
-        id,
-        id,
-        "/work",
-        "p1",
-        "m1",
-        types.Responses,
-        session_info.Idle,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
-      ),
-    )
+    store.query(ledger, fn(db) { extension_sql.create_session_extensions(db:) })
   Nil
 }
 
@@ -478,7 +376,7 @@ fn walk(
 pub fn main() -> Nil {
   proptest.check(
     "listing money fields match the ledger model",
-    100,
+    20,
     case_generator(),
     fn(c) {
       let home =
@@ -487,19 +385,19 @@ pub fn main() -> Nil {
       proptest.putenv("ALBEDO_HOME", home)
       proptest.write_file(
         home <> "/models.json",
-        <<catalog_json(c.catalog):utf8>>,
+        <<session_cost_prop.catalog_json(c.catalog):utf8>>,
         1_700_000_000,
       )
-      let assert Ok(ledger) =
-        store.start(
-          home <> "/ledger.db",
-          albedo_sqlite.exec(schema, on: _),
-          core_store.tables(),
-        )
-      let assert Ok(_) = conversation.initialise(ledger)
+      let ledger = proptest.daemon_ledger(home <> "/ledger.db")
       let assert Ok(_) = family.initialise(ledger)
       prepare(ledger)
-      list.each(ids, create(ledger, _))
+      list.each(ids, proptest.create_session(
+        ledger,
+        _,
+        "p1",
+        "m1",
+        session_info.Idle,
+      ))
       // One activity stamp, so the listing's order is its id order.
       let assert Ok(_) =
         store.query(ledger, fn(db) {
@@ -696,10 +594,14 @@ fn counts_generator() -> qcheck.Generator(Counts) {
 }
 
 fn tool_counts_ledger() -> store.Store {
-  let assert Ok(ledger) =
-    store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
-  let assert Ok(_) = conversation.initialise(ledger)
-  list.each(ids, create(ledger, _))
+  let ledger = proptest.daemon_ledger(":memory:")
+  list.each(ids, proptest.create_session(
+    ledger,
+    _,
+    "p1",
+    "m1",
+    session_info.Idle,
+  ))
   ledger
 }
 
@@ -715,7 +617,7 @@ fn show_int(value: Option(Int)) -> String {
 pub fn tool_counts() -> Nil {
   proptest.check(
     "session tool counts match the committed results",
-    100,
+    20,
     counts_generator(),
     fn(c) {
       let ledger = tool_counts_ledger()
@@ -798,9 +700,7 @@ pub fn catalog_revision_observation() -> Nil {
     string.code_unit_size(probe_catalog_a)
     == string.code_unit_size(probe_catalog_b)
   proptest.write_file(path, <<probe_catalog_a:utf8>>, 1_700_000_000)
-  let assert Ok(ledger) =
-    store.start(home <> "/ledger.db", fn(_) { Ok(Nil) }, core_store.tables())
-  let assert Ok(_) = conversation.initialise(ledger)
+  let ledger = proptest.daemon_ledger(home <> "/ledger.db")
   probe_row(ledger, "a")
   let before = session_cost.total(ledger, "a")
   let _ = store.query(ledger, fn(_) { Nil })

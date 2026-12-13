@@ -36,13 +36,6 @@ fn scenario() -> qcheck.Generator(Case) {
   qcheck.return(Case(config, failures, busy))
 }
 
-fn range(from: Int, to: Int) -> List(Int) {
-  case from > to {
-    True -> []
-    False -> [from, ..range(from + 1, to)]
-  }
-}
-
 fn minimum(values: List(Int)) -> Option(Int) {
   list.fold(values, None, fn(best, value) {
     case best {
@@ -96,20 +89,20 @@ fn tick(
 }
 
 pub fn main() -> Nil {
-  proptest.check("wait_seconds backs off for failures", 100, scenario(), fn(c) {
+  proptest.check("wait_seconds backs off for failures", 20, scenario(), fn(c) {
     backs_off(c)
   })
 
   proptest.check(
     "next_delay waits for the earliest deadline",
-    100,
+    20,
     qcheck.map2(scenario(), accounts(), fn(c, generated) { #(c, generated) }),
     fn(pair) { earliest_deadline(pair) },
   )
 
   proptest.check(
     "no idle account starves",
-    100,
+    20,
     qcheck.map2(
       scenario(),
       qcheck.map2(
@@ -140,13 +133,13 @@ fn backs_off(c: Case) -> Nil {
   // The first failure backs off from the ordinary cadence, then each
   // further one doubles, and six doublings are the most promised.
   assert wait(c, 1) == int.min(c.settings.poll_seconds * 2, 3600)
-  list.each(range(1, 5), fn(failures) {
+  list.each(proptest.range(1, 5), fn(failures) {
     proptest.bump("doubling")
     assert wait(c, failures + 1) == int.min(wait(c, failures) * 2, 3600)
     Nil
   })
   let capped = wait(c, 6)
-  list.each(range(6, 40), fn(failures) {
+  list.each(proptest.range(6, 40), fn(failures) {
     assert wait(c, failures) == capped
     Nil
   })
@@ -157,7 +150,7 @@ fn backs_off(c: Case) -> Nil {
     True -> "poll_past_hour"
     False -> "poll_within_hour"
   })
-  list.each(range(1, 40), fn(failures) {
+  list.each(proptest.range(1, 40), fn(failures) {
     proptest.bump("backoff")
     assert wait(c, failures) <= 3600
     assert wait(c, failures) > 0

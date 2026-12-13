@@ -143,7 +143,7 @@ fn expected_owned(
 }
 
 fn check(name: String, generator: qcheck.Generator(a), property: fn(a) -> Nil) -> Nil {
-  proptest.check(name, 100, generator, property)
+  proptest.check(name, 20, generator, property)
 }
 
 pub fn main() -> Nil {

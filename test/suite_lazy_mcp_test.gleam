@@ -6,6 +6,7 @@
 import albedo/composition/mcp_owner_support
 import albedo/lifecycle/host_install
 import albedo/storage/core_store
+import albedo_env
 import albedo_ext_mcp/lazy
 import albedo_ext_mcp/loads
 import albedo_sdk/capabilities
@@ -16,15 +17,15 @@ import albedo_sdk/store
 import albedo_sdk/worktree
 import albedo_sqlite
 import gleam/dict
-import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/json
 import gleam/list
-import gleam/result
 import gleam/string
+import mcp_fixture
+import proptest
 
 pub fn main() -> Nil {
   host_install.install()
@@ -32,7 +33,7 @@ pub fn main() -> Nil {
   assert_run_is_private(home)
   prepare_home(home)
   assert_reused_home_starts_clean(home)
-  set_env("ALBEDO_HOME", home)
+  proptest.putenv("ALBEDO_HOME", home)
   let assert Ok(ledger) =
     store.start(
       home <> "/preferences.db",
@@ -55,7 +56,7 @@ pub fn main() -> Nil {
   dead_idle_transport_refuses_calls(home, scope)
   owner_death_ends_the_manager(scope)
   assert store.close(ledger) == Ok(Nil)
-  let _ = del_dir_r(home)
+  proptest.remove_tree(home)
   io.println(
     "Lazy MCP: load order, validation, startup, adoption, single load, no replay, sidebar, per-server idle, drift, dropped transport and owner death passed",
   )
@@ -65,21 +66,20 @@ pub fn main() -> Nil {
 /// erlang's counter only distinguishes calls inside one runtime.
 fn home_name() -> String {
   "/tmp/albedo-suite-lazy-mcp-"
-  <> int.to_string(list_to_integer(getpid()))
+  <> albedo_env.os_pid()
   <> "-"
-  <> int.to_string(unique())
+  <> int.to_string(proptest.unique())
 }
 
 /// A run that died leaves its home and database behind at the name a later run
 /// reuses.
 fn prepare_home(home: String) -> Nil {
-  let _ = del_dir_r(home)
-  let _ = make_dir(home)
-  Nil
+  proptest.remove_tree(home)
+  mcp_fixture.make_dir(home)
 }
 
 fn assert_run_is_private(home: String) -> Nil {
-  assert string.contains(home, int.to_string(list_to_integer(getpid())))
+  assert string.contains(home, albedo_env.os_pid())
 }
 
 fn assert_reused_home_starts_clean(home: String) -> Nil {
@@ -172,7 +172,7 @@ fn startup_contacts_nothing_and_loads_once(
   scope: storage.Storage,
 ) -> Nil {
   let control = home <> "/a"
-  let _ = make_dir(control)
+  mcp_fixture.make_dir(control)
   let servers = [
     #(
       "a",
@@ -198,7 +198,7 @@ fn startup_contacts_nothing_and_loads_once(
   let source = lazy.Managed(manager)
 
   // Preparation reads no credentials and starts nothing.
-  assert read(control <> "/pid") == Error(Nil)
+  assert mcp_fixture.read(control <> "/pid") == Error(Nil)
   let assert [_, catalog] = string.split(context, "\n")
   let assert Ok(listed) =
     json.parse(
@@ -221,10 +221,11 @@ fn startup_contacts_nothing_and_loads_once(
   let assert Ok(Nil) =
     mcp_owner_support.on_runtime(runtime, fn() { lazy.adopt(manager) })
   assert lazy.definitions(source) == "[]"
-  assert state(source) == [#("a", False, False), #("b", False, False)]
+  assert mcp_fixture.listing(source)
+    == [#("a", False, False), #("b", False, False)]
   let assert Error(_) = lazy.load(source, "disabled")
   let assert Error(_) = lazy.load(source, "blocked")
-  assert read(control <> "/pid") == Error(Nil)
+  assert mcp_fixture.read(control <> "/pid") == Error(Nil)
 
   // Concurrent first loads start one client.
   let answers = process.new_subject()
@@ -240,45 +241,47 @@ fn startup_contacts_nothing_and_loads_once(
     })
     |> list.unique
   let assert [Ok(definitions)] = loaded
-  assert seen(control, "initialize") == 1
+  assert mcp_fixture.seen(control, "initialize") == 1
   assert sidebar(scope) == [#("a", "loaded", page.Active)]
   let assert Ok([tool]) =
     json.parse(definitions, decode.list(decode.at(["name"], decode.string)))
-  assert state(source) == [#("a", True, True), #("b", False, False)]
+  assert mcp_fixture.listing(source)
+    == [#("a", True, True), #("b", False, False)]
 
   // A failed call is reported, never replayed.
   let assert Ok(echoed) = lazy.call(source, tool, "{\"message\":\"hi\"}")
   assert string.contains(echoed, "hi")
   let assert Error(unknown) = lazy.call(source, tool, "{\"message\":\"fail\"}")
   assert string.contains(unknown, "outcome unknown")
-  assert seen(control, "tools/call") == 2
-  assert seen(control, "initialize") == 1
+  assert mcp_fixture.seen(control, "tools/call") == 2
+  assert mcp_fixture.seen(control, "initialize") == 1
 
   // A loaded server's repeated load reuses its client.
   let assert Ok(_) = lazy.load(source, "a")
-  assert seen(control, "initialize") == 1
+  assert mcp_fixture.seen(control, "initialize") == 1
 
   // A dropped transport refuses calls unrun; an explicit load redials.
-  let pid = server_pid(control)
-  kill(pid)
-  await_dead(pid, 50)
+  let pid = mcp_fixture.server_pid(control)
+  mcp_fixture.kill(pid)
+  mcp_fixture.await_dead(pid, 50, "the fake MCP server outlived its client")
   // The manager learns of the exit from its port, after the process is gone.
   await_state(source, [#("a", True, False), #("b", False, False)], 50)
   let assert Error(dropped) = lazy.call(source, tool, "{\"message\":\"hi\"}")
   assert string.contains(dropped, "mcp.load")
-  assert seen(control, "tools/call") == 2
-  assert seen(control, "initialize") == 1
+  assert mcp_fixture.seen(control, "tools/call") == 2
+  assert mcp_fixture.seen(control, "initialize") == 1
   let assert Ok(_) = lazy.load(source, "a")
-  assert seen(control, "initialize") == 2
-  assert state(source) == [#("a", True, True), #("b", False, False)]
+  assert mcp_fixture.seen(control, "initialize") == 2
+  assert mcp_fixture.listing(source)
+    == [#("a", True, True), #("b", False, False)]
   assert sidebar(scope) == [#("a", "loaded", page.Active)]
 
   // Close ends the manager and its client.
-  let pid = server_pid(control)
+  let pid = mcp_fixture.server_pid(control)
   let watched = process.monitor(lazy.manager(manager))
   lazy.close(manager)
   let _ = mcp_owner_support.down(watched)
-  await_dead(pid, 100)
+  mcp_fixture.await_dead(pid, 100, "the fake MCP server outlived its client")
   lazy.close(manager)
   mcp_owner_support.kill_wait(runtime.pid)
 }
@@ -288,9 +291,9 @@ fn idle_cleanup_reconnects_and_refuses_drift(
   scope: storage.Storage,
 ) -> Nil {
   let control = home <> "/idle"
-  let _ = make_dir(control)
+  mcp_fixture.make_dir(control)
   let kept = home <> "/kept"
-  let _ = make_dir(kept)
+  mcp_fixture.make_dir(kept)
   let runtime = mcp_owner_support.start_runtime()
   // A new manager starts empty, so earlier loads are history.
   assert sidebar(scope) == [#("a", "loaded", page.Active)]
@@ -316,25 +319,30 @@ fn idle_cleanup_reconnects_and_refuses_drift(
   let assert Ok(definitions) = lazy.load(source, "a")
   let assert Ok([tool]) =
     json.parse(definitions, decode.list(decode.at(["name"], decode.string)))
-  let pid = server_pid(control)
-  await_dead(pid, 100)
+  let pid = mcp_fixture.server_pid(control)
+  mcp_fixture.await_dead(pid, 100, "the fake MCP server outlived its client")
   // Idle cleanup keeps the schemas; an explicit call reconnects. A server
   // whose own timeout is zero stays connected past the section's timeout.
-  assert state(source) == [#("a", True, False), #("kept", True, True)]
-  assert alive(server_pid(kept))
+  assert mcp_fixture.listing(source)
+    == [#("a", True, False), #("kept", True, True)]
+  assert mcp_fixture.alive(mcp_fixture.server_pid(kept))
   let assert Ok(_) = lazy.call(source, tool, "{\"message\":\"again\"}")
-  assert seen(control, "initialize") == 2
+  assert mcp_fixture.seen(control, "initialize") == 2
   // A catalogue that changed while idle refuses the first call unrun.
-  await_dead(server_pid(control), 100)
-  write(
+  mcp_fixture.await_dead(
+    mcp_fixture.server_pid(control),
+    100,
+    "the fake MCP server outlived its client",
+  )
+  mcp_fixture.write(
     control <> "/tools",
     "[{\"name\":\"other\",\"inputSchema\":{\"type\":\"object\"}}]",
   )
   let assert Error(changed) = lazy.call(source, tool, "{\"message\":\"x\"}")
   assert string.contains(changed, "catalogue changed")
-  assert seen(control, "tools/call") == 1
+  assert mcp_fixture.seen(control, "tools/call") == 1
   let assert Error(_) = lazy.call(source, tool, "{\"message\":\"x\"}")
-  assert seen(control, "tools/call") == 1
+  assert mcp_fixture.seen(control, "tools/call") == 1
   lazy.close(manager)
   mcp_owner_support.kill_wait(runtime.pid)
 }
@@ -347,7 +355,7 @@ fn dead_idle_transport_refuses_calls(
   scope: storage.Storage,
 ) -> Nil {
   let control = home <> "/dead-idle"
-  let _ = make_dir(control)
+  mcp_fixture.make_dir(control)
   let runtime = mcp_owner_support.start_runtime()
   let assert Ok(#(manager, _)) =
     lazy.prepare(
@@ -363,23 +371,23 @@ fn dead_idle_transport_refuses_calls(
   let assert Ok(definitions) = lazy.load(source, "a")
   let assert Ok([tool]) =
     json.parse(definitions, decode.list(decode.at(["name"], decode.string)))
-  let pid = server_pid(control)
-  kill(pid)
-  await_dead(pid, 50)
+  let pid = mcp_fixture.server_pid(control)
+  mcp_fixture.kill(pid)
+  mcp_fixture.await_dead(pid, 50, "the fake MCP server outlived its client")
   await_state(source, [#("a", True, False)], 50)
   // Outlast the idle deadline, so the manager's own cleanup has run.
   process.sleep(400)
-  assert state(source) == [#("a", True, False)]
+  assert mcp_fixture.listing(source) == [#("a", True, False)]
   // The call is refused rather than redialling the dead transport.
   let assert Error(dropped) = lazy.call(source, tool, "{\"message\":\"hi\"}")
   assert string.contains(dropped, "mcp.load")
-  assert seen(control, "initialize") == 1
-  assert seen(control, "tools/call") == 0
+  assert mcp_fixture.seen(control, "initialize") == 1
+  assert mcp_fixture.seen(control, "tools/call") == 0
   // An explicit load still redials, and its call dispatches once.
   let assert Ok(_) = lazy.load(source, "a")
   let assert Ok(_) = lazy.call(source, tool, "{\"message\":\"again\"}")
-  assert seen(control, "initialize") == 2
-  assert seen(control, "tools/call") == 1
+  assert mcp_fixture.seen(control, "initialize") == 2
+  assert mcp_fixture.seen(control, "tools/call") == 1
   lazy.close(manager)
   mcp_owner_support.kill_wait(runtime.pid)
 }
@@ -447,7 +455,7 @@ fn fixture(
   control: Result(String, Nil),
   fields: List(#(String, json.Json)),
 ) -> json.Json {
-  let #(python, script) = fake_server()
+  let #(python, script) = mcp_fixture.fake_server()
   let env = case control {
     Ok(dir) -> [#("FAKE_MCP_CONTROL", json.string(dir))]
     Error(Nil) -> []
@@ -480,53 +488,12 @@ fn sidebar(scope: storage.Storage) -> List(#(String, String, page.Tone)) {
   list.map(glance.rows, fn(row) { #(row.text, row.badge, row.tone) })
 }
 
-/// Each configured server's name, loaded and connected flags.
-fn state(source: lazy.Source) -> List(#(String, Bool, Bool)) {
-  let assert Ok(listed) =
-    json.parse(
-      lazy.servers(source),
-      decode.list({
-        use name <- decode.field("name", decode.string)
-        use loaded <- decode.field("loaded", decode.bool)
-        use connected <- decode.field("connected", decode.bool)
-        decode.success(#(name, loaded, connected))
-      }),
-    )
-  listed
-}
-
-/// How often the fake server under `control` received `method`.
-fn seen(control: String, method: String) -> Int {
-  read(control <> "/seen")
-  |> result.unwrap("")
-  |> string.split("\n")
-  |> list.filter(fn(line) { line == method })
-  |> list.length
-}
-
-fn server_pid(control: String) -> String {
-  let assert Ok(pid) = read(control <> "/pid")
-  string.trim(pid)
-}
-
-/// Waits up to `tries` tenths of a second for OS process `pid` to exit.
-fn await_dead(pid: String, tries: Int) -> Nil {
-  case alive(pid), tries {
-    False, _ -> Nil
-    True, 0 -> panic as "the fake MCP server outlived its client"
-    True, _ -> {
-      process.sleep(100)
-      await_dead(pid, tries - 1)
-    }
-  }
-}
-
 fn await_state(
   source: lazy.Source,
   expected: List(#(String, Bool, Bool)),
   tries: Int,
 ) -> Nil {
-  case state(source) == expected, tries {
+  case mcp_fixture.listing(source) == expected, tries {
     True, _ -> Nil
     False, 0 -> panic as "the lazy MCP manager never reached the expected state"
     False, _ -> {
@@ -535,85 +502,6 @@ fn await_state(
     }
   }
 }
-
-fn alive(pid: String) -> Bool {
-  case read("/proc/" <> pid <> "/stat") {
-    Error(Nil) -> False
-    // A zombie has exited.
-    Ok(stat) -> !string.contains(stat, ") Z ")
-  }
-}
-
-fn kill(pid: String) -> Nil {
-  let _ = os_cmd(charlist("kill -9 " <> pid))
-  Nil
-}
-
-fn read(path: String) -> Result(String, Nil) {
-  read_file(path)
-  |> result.replace_error(Nil)
-  |> result.try(fn(bytes) { bit_to_string(bytes) })
-}
-
-fn bit_to_string(bytes: BitArray) -> Result(String, Nil) {
-  case is_utf8(bytes) {
-    True -> Ok(coerce(bytes))
-    False -> Error(Nil)
-  }
-}
-
-fn write(path: String, contents: String) -> Nil {
-  let _ = write_file(path, contents)
-  Nil
-}
-
-fn set_env(name: String, value: String) -> Nil {
-  let _ = putenv(charlist(name), charlist(value))
-  Nil
-}
-
-@external(erlang, "albedo_suite_test_support", "fake_mcp_server")
-fn fake_server() -> #(String, String)
-
-@external(erlang, "file", "read_file")
-fn read_file(path: String) -> Result(BitArray, Dynamic)
-
-@external(erlang, "file", "write_file")
-fn write_file(path: String, contents: String) -> Dynamic
-
-@external(erlang, "file", "make_dir")
-fn make_dir(path: String) -> Dynamic
-
-@external(erlang, "file", "del_dir_r")
-fn del_dir_r(path: String) -> Dynamic
-
-@external(erlang, "os", "putenv")
-fn putenv(name: List(Int), value: List(Int)) -> Bool
-
-@external(erlang, "os", "cmd")
-fn os_cmd(command: List(Int)) -> List(Int)
-
-@external(erlang, "unicode", "characters_to_list")
-fn charlist(text: String) -> List(Int)
-
-@external(erlang, "unicode", "characters_to_binary")
-fn utf8_check(bytes: BitArray) -> Dynamic
-
-fn is_utf8(bytes: BitArray) -> Bool {
-  decode.run(utf8_check(bytes), decode.bit_array) |> result.is_ok
-}
-
-@external(erlang, "gleam_stdlib", "identity")
-fn coerce(value: a) -> b
-
-@external(erlang, "os", "getpid")
-fn getpid() -> List(Int)
-
-@external(erlang, "erlang", "list_to_integer")
-fn list_to_integer(chars: List(Int)) -> Int
-
-@external(erlang, "erlang", "unique_integer")
-fn unique() -> Int
 
 /// What the host's capabilities.json and session selection would answer:
 /// only the server named "blocked" is turned off.

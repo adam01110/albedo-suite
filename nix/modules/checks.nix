@@ -109,7 +109,6 @@
         ALBEDO_OVERLAY_TREE = ../../scripts/overlay-tree.sh;
         ALBEDO_PYTHON_SOURCE = pythonSources;
         ALBEDO_PY_SOURCE = "${suiteTree}/src/server/python";
-        ALBEDO_REMOTE_SOURCE = pythonSources;
         ALBEDO_RTK_SOURCE = pythonSources;
         ALBEDO_UPDATER = ../../scripts/update-upstream.py;
         ALBEDO_UPSTREAM_SOURCE = runtime.upstream;

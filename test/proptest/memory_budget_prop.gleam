@@ -281,7 +281,7 @@ fn listed_chars(index: String) -> Int {
 /// `count` paragraphs whose first lines are 120 graphemes of multibyte text.
 fn dense_memory(count: Int) -> Memory {
   Memory(
-    list.flat_map(numbers(1, count), fn(_) {
+    list.flat_map(proptest.range(1, count), fn(_) {
       [#(dense_line(), False), #([], True)]
     }),
     "\n",
@@ -290,13 +290,6 @@ fn dense_memory(count: Int) -> Memory {
 
 fn dense_line() -> List(String) {
   ["中", ..list.repeat(".", 119)]
-}
-
-fn numbers(from: Int, to: Int) -> List(Int) {
-  case from > to {
-    True -> []
-    False -> [from, ..numbers(from + 1, to)]
-  }
 }
 
 fn pad(value: Int) -> String {
@@ -311,7 +304,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "the startup index equals the model of the documented rule",
-    100,
+    20,
     group(),
     fn(memories) {
       let parts = place(memories)
@@ -329,7 +322,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "the shared budget bounds the listed topic text",
-    100,
+    20,
     group(),
     fn(memories) {
       let names = list.map(place(memories), fn(part) { part.0 })
@@ -345,7 +338,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "no listed topic line is a fragment of a grapheme",
-    100,
+    20,
     group(),
     fn(memories) {
       let parts = place(memories)
@@ -370,7 +363,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "documents fills exactly its byte budget",
-    4,
+    1,
     qcheck.tuple2(qcheck.bounded_int(1, 2000), qcheck.bounded_int(-1, 1)),
     fn(sample) {
       let #(own_bytes, delta) = sample
@@ -380,7 +373,7 @@ pub fn main() -> Nil {
       let root = string.remove_suffix(memory_file, "/memory.md")
       // Fifteen journals at the 1 MiB file limit, and a last one sized so the
       // total is the 16 MiB budget or one byte either side.
-      list.each(numbers(1, 15), fn(day) {
+      list.each(proptest.range(1, 15), fn(day) {
         proptest.write_file(
           root <> "/journal/2024-01-" <> pad(day) <> ".md",
           <<string.repeat("b", max_file):utf8>>,

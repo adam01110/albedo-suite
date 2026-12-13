@@ -99,13 +99,15 @@ excludes `src/`; `upstream-treefmt` holds those files to upstream's formatting.
 
 The property suites run in the same places at small case counts, so every
 check exercises them: `checks.server-tests` runs each
-`test/proptest/*_prop.gleam` main after the suite tests, at `PROPTEST_COUNT=20`;
-qcheck and its dependencies are dev dependencies the daemon's manifest locks.
-The client's check runs every `TestProp*` test, and the `python-properties`
-check runs the hypothesis files apart from the deadline-sensitive `python`
-tests. Each property prints the seed it used. `test/proptest/README.md` shows
-how to run them longer with `PROPTEST_COUNT`, `PROPTEST_SEED` and the other
-knobs.
+`test/proptest/*_prop.gleam` main after the suite tests, at each property's
+gate budget; qcheck and its dependencies are dev dependencies the daemon's
+manifest locks. The client's check runs every `TestProp*` test, and the
+`python-properties` check runs the hypothesis files apart from the
+deadline-sensitive `python` tests. The Gleam properties and the hypothesis files
+that load upstream's `test/hypothesis_profiles.py` follow upstream's seed and
+budget convention: the gate uses a fixed seed, and `ALBEDO_PROPERTY_SEED`
+(`random` or an integer) and `ALBEDO_PROPERTY_CASES` change it, with the seed
+printed on failure. `test/proptest/README.md` shows how to run them longer.
 
 ## Terminal UX
 

@@ -384,9 +384,8 @@
         gleam compile-package --target erlang --package "$tests" --out "$lib/albedo_suite_tests" --lib "$lib" --otp-app-names ${otpNames}
 
         # Each main runs in its own VM, all at once; logs print in list order.
-        # PROPTEST_COUNT scales each property's cases; longer runs use
-        # scripts/proptest-server.sh.
-        export PROPTEST_COUNT=20
+        # Properties run their gate budgets at the fixed gate seed; longer runs
+        # use scripts/proptest-server.sh.
         source ${../run-parallel.sh}
         # compile-package writes no albedo@@main; this is its run/1.
         run_main() {

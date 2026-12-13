@@ -4,8 +4,6 @@
 //// on the client's clock. Windows run across year boundaries and leap days,
 //// and the clocks include half-hour zones and both offset limits.
 
-import albedo/generated/sql/usage/usage_hours_sql
-import albedo/storage/core_store
 import albedo/usage/usage_hours
 import albedo/usage/usage_profile
 import albedo_sdk/store
@@ -20,6 +18,7 @@ import gleam/string
 import proptest
 import qcheck
 import sqlight
+import usage_support
 
 /// The line cap usage_hours applies to a summary (private upstream).
 const most_usage_lines = 100
@@ -223,14 +222,6 @@ fn case_generator() -> qcheck.Generator(Case) {
   ))
 }
 
-fn floor_div(a: Int, b: Int) -> Int {
-  let q = a / b
-  case a % b < 0 {
-    True -> q - 1
-    False -> q
-  }
-}
-
 fn now_ms(c: Case) -> Int {
   c.base_day * day + c.now_in_day
 }
@@ -240,7 +231,7 @@ fn offset_ms(c: Case) -> Int {
 }
 
 fn today(c: Case) -> Int {
-  floor_div(now_ms(c) + offset_ms(c), day)
+  usage_support.floor_div(now_ms(c) + offset_ms(c), day)
 }
 
 /// The window's first instant, and the one the client's tomorrow begins at.
@@ -375,7 +366,7 @@ fn all_rows(c: Case) -> List(Use) {
 fn without_newest(c: Case, uses: List(Use)) -> List(Use) {
   let today = today(c)
   list.filter(uses, fn(u) {
-    let bucket = floor_div(u.hour_ms + offset_ms(c), day)
+    let bucket = usage_support.floor_div(u.hour_ms + offset_ms(c), day)
     bucket > today || bucket <= today - c.tail
   })
 }
@@ -397,12 +388,16 @@ fn expected_days(c: Case, uses: List(Use)) -> List(usage_hours.Day) {
     uses
     |> list.filter(fn(u) { u.hour_ms >= since && u.hour_ms < until })
     |> list.fold(dict.new(), fn(acc, u) {
-      dict.upsert(acc, floor_div(u.hour_ms + offset, day), fn(found) {
-        case found {
-          Some(sum) -> add(sum, total_of([u]))
-          None -> total_of([u])
-        }
-      })
+      dict.upsert(
+        acc,
+        usage_support.floor_div(u.hour_ms + offset, day),
+        fn(found) {
+          case found {
+            Some(sum) -> add(sum, total_of([u]))
+            None -> total_of([u])
+          }
+        },
+      )
     })
   list.repeat(Nil, c.days)
   |> list.index_map(fn(_, index) {
@@ -474,19 +469,8 @@ fn expected_scopes(c: Case, uses: List(Use)) -> List(usage_hours.Scope) {
   })
 }
 
-const turns_schema =
-  "CREATE TABLE input_turns(id TEXT PRIMARY KEY,session TEXT NOT NULL,state TEXT NOT NULL,started_at INTEGER NOT NULL,ended_at INTEGER);"
-
 fn with_ledger(c: Case, uses: List(Use), body: fn(store.Store) -> a) -> a {
-  let assert Ok(ledger) =
-    store.start(
-      ":memory:",
-      fn(db) {
-        use _ <- result.try(usage_hours_sql.create_usage_hours(db:))
-        albedo_sqlite.exec(turns_schema, on: db)
-      },
-      core_store.tables(),
-    )
+  let ledger = usage_support.ledger()
   list.each(uses, fn(u) {
     let assert Ok(_) =
       store.writing(ledger, fn(db) {
@@ -512,20 +496,13 @@ fn with_ledger(c: Case, uses: List(Use), body: fn(store.Store) -> a) -> a {
     Nil
   })
   list.index_map(c.turns, fn(t, index) {
-    let assert Ok(_) =
-      store.writing(ledger, fn(db) {
-        albedo_sqlite.run(
-          "INSERT INTO input_turns VALUES(?,'s',?,?,?)",
-          on: db,
-          with: [
-            sqlight.text(int.to_string(index)),
-            sqlight.text(t.state),
-            sqlight.int(t.started),
-            sqlight.nullable(sqlight.int, t.ended),
-          ],
-        )
-      })
-    Nil
+    usage_support.insert_turn(
+      ledger,
+      int.to_string(index),
+      t.state,
+      t.started,
+      t.ended,
+    )
   })
   let found = body(ledger)
   assert store.close(ledger) == Ok(Nil)
@@ -536,7 +513,7 @@ fn with_ledger(c: Case, uses: List(Use), body: fn(store.Store) -> a) -> a {
 fn active_days(uses: List(Use), offset: Int) -> List(#(Int, Int, Int)) {
   uses
   |> list.fold(dict.new(), fn(days, u) {
-    let key = floor_div(u.hour_ms + offset, day)
+    let key = usage_support.floor_div(u.hour_ms + offset, day)
     dict.upsert(days, key, fn(found) {
       case found {
         Some(#(tokens, calls)) -> #(
@@ -558,13 +535,6 @@ fn active_days(uses: List(Use), offset: Int) -> List(#(Int, Int, Int)) {
   |> list.sort(fn(a, b) { int.compare(a.0, b.0) })
 }
 
-fn run_ending(active: List(Int), last: Int) -> Int {
-  case list.contains(active, last) {
-    True -> 1 + run_ending(active, last - 1)
-    False -> 0
-  }
-}
-
 fn profile_model(c: Case, uses: List(Use)) -> usage_profile.Profile {
   let offset = offset_ms(c)
   let days = active_days(uses, offset)
@@ -580,8 +550,8 @@ fn profile_model(c: Case, uses: List(Use)) -> usage_profile.Profile {
       }
     })
   let current = case list.contains(active, today) {
-    True -> run_ending(active, today)
-    False -> run_ending(active, today - 1)
+    True -> usage_support.run_ending(active, today)
+    False -> usage_support.run_ending(active, today - 1)
   }
   let runs =
     c.turns
@@ -599,7 +569,7 @@ fn profile_model(c: Case, uses: List(Use)) -> usage_profile.Profile {
     first_day_ms: option.from_result(list.first(active)) |> option.map(start),
     peak_day_ms: option.map(peak, fn(p) { start(p.0) }),
     peak_day_tokens: option.map(peak, fn(p) { p.1 }) |> option.unwrap(0),
-    longest_streak_days: list.map(active, run_ending(active, _))
+    longest_streak_days: list.map(active, usage_support.run_ending(active, _))
       |> list.fold(0, int.max),
     current_streak_days: current,
     longest_turn_ms: longest_turn,
@@ -620,49 +590,49 @@ fn describe(c: Case) -> String {
 pub fn main() -> Nil {
   proptest.check(
     "day buckets and totals follow the client's clock",
-    100,
+    20,
     case_generator(),
     fn(c) { days_follow_clock(c) },
   )
 
   proptest.check(
     "lines and scopes group the window as a dict does",
-    100,
+    20,
     case_generator(),
     fn(c) { lines_and_scopes(c) },
   )
 
   proptest.check(
     "the window is half open on the client's clock",
-    60,
+    12,
     case_generator(),
     fn(c) { half_open_window(c) },
   )
 
   proptest.check(
     "totals do not depend on the order rows arrive in",
-    40,
+    8,
     case_generator(),
     fn(c) { order_independent(c) },
   )
 
   proptest.check(
     "the profile matches the day-bucketing model",
-    100,
+    20,
     case_generator(),
     fn(c) { profile_matches_model(c) },
   )
 
   proptest.check(
     "a provider filter narrows the days and lines, never the scopes",
-    60,
+    12,
     case_generator(),
     fn(c) { provider_filter(c) },
   )
 
   proptest.check(
     "the profile agrees with a window summary of the same days",
-    60,
+    12,
     case_generator(),
     fn(c) { profile_agrees_summary(c) },
   )
@@ -793,7 +763,7 @@ fn profile_matches_model(c: Case) -> Nil {
     "future_"
     <> case
       list.any(uses, fn(u) {
-        floor_div(u.hour_ms + offset_ms(c), day) > today(c)
+        usage_support.floor_div(u.hour_ms + offset_ms(c), day) > today(c)
       })
     {
       True -> "yes"
@@ -807,7 +777,7 @@ fn profile_matches_model(c: Case) -> Nil {
     "tail_"
     <> case
       list.any(uses, fn(u) {
-        floor_div(u.hour_ms + offset_ms(c), day) == today(c)
+        usage_support.floor_div(u.hour_ms + offset_ms(c), day) == today(c)
       })
     {
       True -> "today"
@@ -866,7 +836,7 @@ fn profile_agrees_summary(c: Case) -> Nil {
   let uses =
     all_rows(wide)
     |> list.filter(fn(u) {
-      let d = floor_div(u.hour_ms + offset_ms(wide), day)
+      let d = usage_support.floor_div(u.hour_ms + offset_ms(wide), day)
       d <= today && d > today - 371
     })
   let found =

@@ -914,51 +914,51 @@ fn extreme_reading(db: store.Store, extremes: Extremes) -> Nil {
 pub fn main() -> Nil {
   proptest.check(
     "quota stamps: an RFC3339 stamp parses to the instant its fields name",
-    80,
+    16,
     stamp_generator(),
     rfc3339,
   )
   let db = database()
   proptest.check(
     "quota projection: latest is exactly the newest report per account and provider",
-    100,
+    20,
     case_generator(),
     fn(scenario) { projection(db, scenario) },
   )
   proptest.check(
     "quota history: keyset paging loses, repeats and reorders nothing",
-    100,
+    20,
     case_generator(),
     fn(scenario) { paging(db, scenario) },
   )
   proptest.check(
     "quota history: a limit's trail is its own rows from since on",
-    100,
+    20,
     case_generator(),
     fn(scenario) { trail(db, scenario) },
   )
   assert store.close(db) == Ok(Nil)
   proptest.check(
     "quota schedule: the failure backoff doubles up to an hour",
-    60,
+    12,
     schedule(),
     fn(scenario) { wait_seconds(scenario) },
   )
   proptest.check(
     "quota schedule: the tick lands on the soonest deadline, between 250ms and one poll",
-    60,
+    12,
     deadlines(),
     fn(scenario) { tick(scenario) },
   )
   proptest.check(
     "zed quota: the reading follows the documented payload shape and never crashes",
-    80,
+    16,
     zed_case(),
     fn(zed) { zed_reading(db, zed) },
   )
   proptest.check(
     "zed quota: a count no percentage can be computed from is a report error",
-    40,
+    8,
     extremes(),
     fn(extremes) { extreme_reading(db, extremes) },
   )

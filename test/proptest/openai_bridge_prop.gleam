@@ -496,10 +496,10 @@ fn reducer_property(items: List(OutItem)) -> Nil {
 }
 
 pub fn main() -> Nil {
-  proptest.check("portable history replay", 100, blocks(), portable_history_property)
+  proptest.check("portable history replay", 20, blocks(), portable_history_property)
   proptest.check(
     "reducer round trip",
-    100,
+    20,
     qcheck.generic_list(out_item(), qcheck.bounded_int(0, 5)),
     reducer_property,
   )

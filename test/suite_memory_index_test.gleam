@@ -2,25 +2,19 @@
 //// notes, while reads and search keep every full note.
 
 import albedo_ext_memory/files
-import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+import proptest
 
 pub fn main() -> Nil {
-  let home =
-    "/tmp/albedo-suite-memory-"
-    <> int.to_string(list_to_integer(getpid()))
-    <> "-"
-    <> int.to_string(unique())
-  // The OS reuses process ids, so a crashed run's home can carry this name.
-  let _ = del_dir_r(home)
-  set_env("ALBEDO_HOME", home)
+  let home = proptest.scratch_home("albedo-suite-memory")
+  proptest.putenv("ALBEDO_HOME", home)
   let own = "/workspace/own"
   let linked = "host:/workspace/linked"
   let topics =
-    numbers(19, [])
+    proptest.range(0, 19)
     |> list.map(fn(i) {
       "Topic " <> int.to_string(i) <> "\nBody " <> int.to_string(i)
     })
@@ -42,7 +36,7 @@ pub fn main() -> Nil {
   assert files.linked([linked])
     |> string.contains("- Linked constraint")
   assert files.read(own) == Ok(original)
-  let _ = del_dir_r(home)
+  proptest.remove_tree(home)
   io.println(
     "Memory index: "
     <> int.to_string(string.code_unit_size(index))
@@ -51,33 +45,3 @@ pub fn main() -> Nil {
     <> " note bytes; full reads passed",
   )
 }
-
-fn numbers(n: Int, acc: List(Int)) -> List(Int) {
-  case n < 0 {
-    True -> acc
-    False -> numbers(n - 1, [n, ..acc])
-  }
-}
-
-@external(erlang, "os", "putenv")
-fn putenv(name: List(Int), value: List(Int)) -> Bool
-
-fn set_env(name: String, value: String) -> Nil {
-  let _ = putenv(charlist(name), charlist(value))
-  Nil
-}
-
-@external(erlang, "unicode", "characters_to_list")
-fn charlist(text: String) -> List(Int)
-
-@external(erlang, "file", "del_dir_r")
-fn del_dir_r(path: String) -> Dynamic
-
-@external(erlang, "os", "getpid")
-fn getpid() -> List(Int)
-
-@external(erlang, "erlang", "list_to_integer")
-fn list_to_integer(chars: List(Int)) -> Int
-
-@external(erlang, "erlang", "unique_integer")
-fn unique() -> Int

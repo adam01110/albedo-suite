@@ -2,13 +2,10 @@
 //// active while mid-turn and plain while idle; closed children, other
 //// sessions' children and the parent itself stay out.
 
-import albedo/history/conversation
 import albedo/session/family as core_family
-import albedo/storage/core_store
 import albedo/workspace/worktree
 import albedo_ext_agents
 import albedo_ext_agents/sidebar
-import albedo_model as types
 import albedo_sdk/extension
 import albedo_sdk/page
 import albedo_sdk/session_info
@@ -16,21 +13,61 @@ import albedo_sdk/store
 import albedo_sqlite
 import gleam/io
 import gleam/list
-import gleam/option.{None}
+import proptest
 import sqlight
 
 pub fn main() -> Nil {
-  let assert Ok(ledger) =
-    store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
-  let assert Ok(_) = conversation.initialise(ledger)
+  let ledger = proptest.daemon_ledger(":memory:")
   let assert Ok(_) = core_family.initialise(ledger)
-  session(ledger, "lead", session_info.Model)
-  session(ledger, "other", session_info.Idle)
-  session(ledger, "scout", session_info.Tool)
-  session(ledger, "coder", session_info.Idle)
-  session(ledger, "done", session_info.Idle)
-  session(ledger, "stray", session_info.Model)
-  session(ledger, "stopped", session_info.Interrupted)
+  proptest.create_session(
+    ledger,
+    "lead",
+    "provider",
+    "model",
+    session_info.Model,
+  )
+  proptest.create_session(
+    ledger,
+    "other",
+    "provider",
+    "model",
+    session_info.Idle,
+  )
+  proptest.create_session(
+    ledger,
+    "scout",
+    "provider",
+    "model",
+    session_info.Tool,
+  )
+  proptest.create_session(
+    ledger,
+    "coder",
+    "provider",
+    "model",
+    session_info.Idle,
+  )
+  proptest.create_session(
+    ledger,
+    "done",
+    "provider",
+    "model",
+    session_info.Idle,
+  )
+  proptest.create_session(
+    ledger,
+    "stray",
+    "provider",
+    "model",
+    session_info.Model,
+  )
+  proptest.create_session(
+    ledger,
+    "stopped",
+    "provider",
+    "model",
+    session_info.Interrupted,
+  )
   child(ledger, "scout", "lead", 1, False)
   child(ledger, "coder", "lead", 2, False)
   child(ledger, "done", "lead", 3, True)
@@ -66,37 +103,6 @@ pub fn main() -> Nil {
   io.println(
     "Agents glance: open children in order, working and idle tones, closed and foreign children omitted passed",
   )
-}
-
-fn session(ledger: store.Store, id: String, stage: session_info.Stage) -> Nil {
-  let assert Ok(_) =
-    conversation.create(
-      ledger,
-      session_info.Info(
-        id,
-        id,
-        "/work",
-        "provider",
-        "model",
-        types.Responses,
-        stage,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
-      ),
-    )
-  // create starts every session idle; the stage is what a turn later writes.
-  let assert Ok(_) =
-    store.writing(ledger, fn(db) {
-      albedo_sqlite.run("UPDATE sessions SET stage=? WHERE id=?", on: db, with: [
-        sqlight.text(session_info.stage_name(stage)),
-        sqlight.text(id),
-      ])
-    })
-  Nil
 }
 
 fn child(

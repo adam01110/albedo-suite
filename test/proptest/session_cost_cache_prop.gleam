@@ -3,18 +3,15 @@
 //// where every read must equal pricing the session's current rows with the
 //// current catalog.
 
-import albedo/storage/core_store
 import albedo/usage/session_cost
 import albedo_sdk/store
 import albedo_sqlite
 import gleam/float
-import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import proptest
 import qcheck
-import session_cost_prop.{type Cost, type Rate, type Row, Bad, Num, Whole}
+import session_cost_prop.{type Cost, type Row}
 import sqlight
 
 pub type Op {
@@ -68,81 +65,6 @@ fn case_generator() -> qcheck.Generator(Case) {
   )
 }
 
-fn rate_json(rate: Rate) -> json.Json {
-  case rate {
-    Num(value) -> json.float(value)
-    Whole(value) -> json.int(value)
-    Bad -> json.string("free")
-  }
-}
-
-fn rates_json(
-  rates: List(#(String, Rate)),
-  extra: List(#(String, json.Json)),
-) -> json.Json {
-  list.map(rates, fn(entry) { #(entry.0, rate_json(entry.1)) })
-  |> list.append(extra)
-  |> json.object
-}
-
-fn cost_json(cost: Cost) -> json.Json {
-  let tiers =
-    list.map(cost.tiers, fn(tier) {
-      rates_json(tier.1, [
-        #(
-          "tier",
-          json.object([
-            #("type", json.string("context")),
-            #("size", json.int(tier.0)),
-          ]),
-        ),
-      ])
-    })
-  let extra = case tiers {
-    [] -> []
-    _ -> [#("tiers", json.preprocessed_array(tiers))]
-  }
-  let extra = case cost.over_200k {
-    None -> extra
-    Some(rates) -> [#("context_over_200k", rates_json(rates, [])), ..extra]
-  }
-  rates_json(cost.rates, extra)
-}
-
-fn catalog_json(catalog: List(#(#(String, String), Cost))) -> String {
-  ["p1", "p2"]
-  |> list.map(fn(provider) {
-    let models =
-      list.filter_map(catalog, fn(entry) {
-        let #(#(owner, model), cost) = entry
-        case owner == provider {
-          True ->
-            Ok(#(
-              model,
-              json.object([
-                #("id", json.string(model)),
-                #("cost", cost_json(cost)),
-              ]),
-            ))
-          False -> Error(Nil)
-        }
-      })
-    #(
-      provider,
-      json.object([
-        #("api", json.string("https://p.example/v1")),
-        #("npm", json.string("@ai-sdk/openai-compatible")),
-        #("models", json.object(models)),
-      ]),
-    )
-  })
-  |> json.object
-  |> json.to_string
-}
-
-const schema =
-  "CREATE TABLE provider_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,profile TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,outcome TEXT NOT NULL,input_tokens INTEGER,cached_input_tokens INTEGER,cache_creation_tokens INTEGER,cache_write_5m_tokens INTEGER,cache_write_1h_tokens INTEGER,output_tokens INTEGER,cost TEXT);"
-
 fn insert(ledger: store.Store, row: Row) -> Nil {
   let count = fn(value) { sqlight.nullable(sqlight.int, value) }
   list.repeat(Nil, row.count)
@@ -150,7 +72,7 @@ fn insert(ledger: store.Store, row: Row) -> Nil {
     let assert Ok(_) =
       store.writing(ledger, fn(db) {
         albedo_sqlite.run(
-          "INSERT INTO provider_requests(session,profile,provider,model,outcome,input_tokens,cached_input_tokens,cache_creation_tokens,cache_write_5m_tokens,cache_write_1h_tokens,output_tokens) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO provider_requests(session,kind,profile,provider,model,started_ms,finished_ms,outcome,input_tokens,cached_input_tokens,cache_creation_tokens,cache_write_5m_tokens,cache_write_1h_tokens,output_tokens,head_hash,inputs) VALUES(?,'turn',?,?,?,0,0,?,?,?,?,?,?,?,'',0)",
           on: db,
           with: [
             sqlight.text(row.session),
@@ -206,7 +128,7 @@ fn expect(what: String, found: Option(Float), expected: Option(Float)) -> Nil {
 pub fn main() -> Nil {
   proptest.check(
     "cached session costs equal full recomputation",
-    10,
+    2,
     case_generator(),
     fn(c) { cost_case(c) },
   )
@@ -219,24 +141,17 @@ type Catalog =
 fn write_catalog(path: String, catalog: Catalog, version: Int) -> Nil {
   proptest.write_file(
     path,
-    <<catalog_json(catalog):utf8>>,
+    <<session_cost_prop.catalog_json(catalog):utf8>>,
     1_700_000_000 + version,
   )
 }
 
 fn cost_case(c: Case) -> Nil {
-  let home = "/tmp/albedo-proptest-cost-" <> int.to_string(proptest.unique())
-  // Unique integers restart with the VM, so an earlier run's home may remain.
-  proptest.remove_tree(home)
+  let home = proptest.scratch_home("albedo-proptest-cost")
   proptest.putenv("ALBEDO_HOME", home)
   let catalog_path = home <> "/models.json"
   write_catalog(catalog_path, c.catalog, 0)
-  let assert Ok(ledger) =
-    store.start(
-      home <> "/ledger.db",
-      albedo_sqlite.exec(schema, on: _),
-      core_store.tables(),
-    )
+  let ledger = proptest.daemon_ledger(home <> "/ledger.db")
   let _ =
     list.fold(c.ops, #(Model(c.catalog, []), 1), fn(state, op) {
       apply_op(ledger, catalog_path, state, op)

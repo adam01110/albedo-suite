@@ -227,7 +227,7 @@ fn path() -> String {
 pub fn main() -> Nil {
   proptest.check(
     "prices index every model with an object cost",
-    60,
+    12,
     scenario(),
     fn(c) {
       let path = path()
@@ -278,7 +278,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "prices follow a rewritten catalog",
-    40,
+    8,
     qcheck.tuple2(scenario(), scenario()),
     fn(pair) {
       let #(first, second) = pair
@@ -301,7 +301,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "an unreadable catalog prices nothing",
-    30,
+    6,
     qcheck.string(),
     fn(text) {
       let path = path()

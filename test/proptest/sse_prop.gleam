@@ -325,7 +325,7 @@ pub fn main() -> Nil {
     )
   proptest.check(
     "any chunking gives the whole-stream outcome",
-    300,
+    60,
     chunked,
     fn(input) {
       let #(bytes, cuts, ndjson, limit) = input
@@ -353,7 +353,7 @@ pub fn main() -> Nil {
   // Every byte boundary at once: one byte per chunk.
   proptest.check(
     "byte-at-a-time gives the whole-stream outcome",
-    100,
+    20,
     qcheck.tuple2(stream(False), qcheck.bool()),
     fn(input) {
       let #(bytes, ndjson) = input
@@ -370,7 +370,7 @@ pub fn main() -> Nil {
 
   proptest.check(
     "well-formed streams match the reference parser",
-    300,
+    60,
     qcheck.tuple2(stream(True), qcheck.bool()),
     fn(input) {
       let #(bytes, ndjson) = input

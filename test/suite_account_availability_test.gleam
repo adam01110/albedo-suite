@@ -2,19 +2,21 @@
 //// out of rotation without touching its siblings, its setups or its
 //// credential, survives signing in again, and comes back when enabled.
 
+import albedo_file
 import albedo_sdk/accounts
 import albedo_sdk/auth_accounts
 import albedo_sdk/key_environment
 import albedo_sdk/oauth
+import gleam/bit_array
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
-import gleam/int
 import gleam/io
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import proptest
 
 const first = "0190a000-0000-7000-8000-000000000001"
 
@@ -147,22 +149,19 @@ fn row(home: String, id: String, field: String) -> Result(Dynamic, Nil) {
 // ---- homes ------------------------------------------------------------------
 
 fn scratch(run: fn(String) -> Nil) -> Nil {
-  let home =
-    "/tmp/albedo-account-availability-test-"
-    <> int.to_string(int.absolute_value(unique_integer()))
-  let _ = make_dir(home)
+  let home = proptest.scratch_home("albedo-account-availability-test")
   run(home)
-  let _ = del_dir_r(home)
-  Nil
+  proptest.remove_tree(home)
 }
 
 fn write(home: String, file: String, text: String) -> Nil {
-  let _ = write_file(home <> "/" <> file, text)
+  let assert Ok(Nil) = albedo_file.write(home <> "/" <> file, <<text:utf8>>)
   Nil
 }
 
 fn read(home: String, file: String) -> Dynamic {
-  let assert Ok(text) = read_file(home <> "/" <> file)
+  let assert Ok(bytes) = albedo_file.read(home <> "/" <> file)
+  let assert Ok(text) = bit_array.to_string(bytes)
   json_value(text)
 }
 
@@ -170,18 +169,3 @@ fn json_value(text: String) -> Dynamic {
   let assert Ok(value) = json.parse(text, decode.dynamic)
   value
 }
-
-@external(erlang, "erlang", "unique_integer")
-fn unique_integer() -> Int
-
-@external(erlang, "file", "make_dir")
-fn make_dir(path: String) -> Dynamic
-
-@external(erlang, "file", "write_file")
-fn write_file(path: String, text: String) -> Dynamic
-
-@external(erlang, "file", "read_file")
-fn read_file(path: String) -> Result(String, Dynamic)
-
-@external(erlang, "file", "del_dir_r")
-fn del_dir_r(path: String) -> Dynamic

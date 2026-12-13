@@ -497,7 +497,7 @@ fn detail_kinds(details: List(Detail)) -> List(String) {
 pub fn main() -> Nil {
   proptest.check(
     "stream deltas agree with the published calls",
-    100,
+    20,
     scenario(),
     fn(c) {
       case c.finish {
@@ -509,14 +509,14 @@ pub fn main() -> Nil {
 
   proptest.check(
     "the replay keeps the stream's parts in order",
-    100,
+    20,
     qcheck.map(scenario(), fn(c) { Case(..c, finish: Some("STOP")) }),
     assert_replay,
   )
 
   proptest.check(
     "a stream with no finish reason ends unexpectedly",
-    40,
+    8,
     scenario(),
     fn(c) {
       let chunks = list.map(c.chunks, fn(parts) { chunk_json(parts, None) })

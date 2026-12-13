@@ -3,16 +3,14 @@
 //// crossed it is stored as a REAL. The profile still answers, exact below the
 //// ceiling and saturated at it.
 
-import albedo/generated/sql/usage/usage_hours_sql
-import albedo/storage/core_store
 import albedo/usage/usage_profile
 import albedo_sdk/store
 import albedo_sqlite
 import gleam/io
 import gleam/list
 import gleam/option.{Some}
-import gleam/result
 import sqlight
+import usage_support
 
 const day = 86_400_000
 
@@ -21,18 +19,7 @@ const hour = 3_600_000
 const max = 9_223_372_036_854_775_807
 
 fn ledger(hours: List(#(Int, sqlight.Value, Int))) -> store.Store {
-  let assert Ok(ledger) =
-    store.start(
-      ":memory:",
-      fn(db) {
-        use _ <- result.try(usage_hours_sql.create_usage_hours(db:))
-        albedo_sqlite.exec(
-          "CREATE TABLE input_turns(id TEXT PRIMARY KEY,session TEXT NOT NULL,state TEXT NOT NULL,started_at INTEGER NOT NULL,ended_at INTEGER);",
-          on: db,
-        )
-      },
-      core_store.tables(),
-    )
+  let ledger = usage_support.ledger()
   list.index_map(hours, fn(row, i) {
     let #(at, input, calls) = row
     let assert Ok(_) =
@@ -95,14 +82,7 @@ pub fn main() -> Nil {
 
   // A completed turn whose span leaves int64 saturates too.
   let turns = ledger([])
-  let assert Ok(_) =
-    store.writing(turns, fn(db) {
-      albedo_sqlite.run(
-        "INSERT INTO input_turns VALUES('t','s','completed',?,?)",
-        on: db,
-        with: [sqlight.int(-max), sqlight.int(max)],
-      )
-    })
+  usage_support.insert_turn(turns, "t", "completed", -max, Some(max))
   let assert Ok(profile) = usage_profile.read(turns, now, 0)
   assert profile.longest_turn_ms == Some(max)
   assert store.close(turns) == Ok(Nil)

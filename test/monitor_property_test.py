@@ -1,11 +1,10 @@
 """Property tests for scripts/albedo-monitor.py.
 
-Discovery suite: not wired into the flake checks (it needs hypothesis). The
-oracles come from docs/monitor.md (contract version 1): fixed error codes,
+The oracles come from docs/monitor.md (contract version 1): fixed error codes,
 `remaining_percent` inversion, the staleness thresholds, the newest-report rule
 and the never-crash/json-safe rules for arbitrary daemon payloads.
 
-    python3 test/monitor_property_test.py -v
+    ALBEDO_UPSTREAM_SOURCE=<pristine upstream> python3 test/monitor_property_test.py -v
 """
 
 import importlib.util
@@ -20,22 +19,19 @@ import unittest
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from suite_paths import hypothesis_profiles, load_script
 
-SOURCE = os.environ.get(
-    "ALBEDO_MONITOR_SOURCE",
-    str(Path(__file__).resolve().parents[1] / "scripts/albedo-monitor.py"),
-)
-spec = importlib.util.spec_from_file_location("monitor_props", SOURCE)
-assert spec is not None and spec.loader is not None
-monitor = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(monitor)
+cases = hypothesis_profiles().cases
+
+from hypothesis import HealthCheck, given, settings, strategies as st  # noqa: E402
+
+monitor = load_script("monitor_props", "ALBEDO_MONITOR_SOURCE", "scripts/albedo-monitor.py")
 
 SECRET = "credential-canary-secret"
 SETTINGS = settings(
-    max_examples=150,
-    deadline=None,
+    max_examples=cases(150),
     suppress_health_check=list(HealthCheck),
 )
 
@@ -454,6 +450,12 @@ class AccountRowsPropertyTests(unittest.TestCase):
         else:
             self.assertEqual(reason, "")
         self.assertIs(monitor.stale_window(observed, resets, now), bool(reason))
+        # RFC3339 strings of whole seconds give the same staleness as epochs.
+        if all(value is None or float(value).is_integer() for value in (observed, resets)):
+            self.assertIs(
+                monitor.stale_window(iso_or_none(observed), iso_or_none(resets), now),
+                bool(reason),
+            )
 
     def test_staleness_boundaries_at_the_documented_edges(self):
         now = 1_800_000_000.0
@@ -876,6 +878,279 @@ class PaginationPropertyTests(SnapshotHarness):
         snapshot = monitor.snapshot(self.home)
         self.assertFalse(snapshot["online"])
         self.assertEqual(snapshot["error"], "response_too_large")
+
+
+# ---- quota rows against an independent model of the selection rule ----
+
+NOW = 1_800_000_000.0
+
+TOKENS = st.text(alphabet="abcdef0123456789", min_size=4, max_size=8)
+
+
+def reading():
+    stamp = st.one_of(
+        st.none(),
+        st.just("2026-01-01T00:00:00Z"),
+        st.just("2026-01-01T00:30:00+00:00"),
+        st.just("bad"),
+        st.just("2026-01-01T00:00:00"),
+        st.integers(),
+    )
+    return st.fixed_dictionaries(
+        {
+            "provider": st.sampled_from(["p", "anthropic", "q"]),
+            "account_id": st.sampled_from(["a", "b", "c"]),
+        },
+        optional={
+            "used_percent": st.one_of(
+                st.none(),
+                st.floats(allow_nan=True, allow_infinity=True),
+                st.integers(min_value=-5, max_value=105),
+                st.just(10**400),
+                st.just("50"),
+                st.booleans(),
+            ),
+            "status": st.sampled_from(["ok", "warning", "error", "unsupported", "other"]),
+            "error": st.one_of(st.none(), st.builds(lambda raw: "ERR" + raw, TOKENS)),
+            "observed_at": stamp,
+            "resets_at": stamp,
+            "sequence": st.one_of(st.none(), st.integers(-3, 5), st.just("7")),
+            "limit_id": st.one_of(st.none(), st.sampled_from(["primary", "weekly", ""])),
+            "window_label": st.one_of(st.none(), st.sampled_from(["Daily", ""])),
+            "label": st.one_of(st.none(), st.sampled_from(["Daily", ""])),
+        },
+    )
+
+
+READINGS = st.lists(reading(), max_size=6)
+
+
+def independent_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.timestamp()
+
+
+def rank(item):
+    sequence = item.get("sequence")
+    observed = independent_timestamp(item.get("observed_at"))
+    if type(sequence) is int and sequence >= 0:
+        return (1, sequence)
+    return (0, observed if observed is not None else float("-inf"))
+
+
+def latest_observed(items):
+    newest = {}
+    for item in items:
+        key = (monitor.text(item.get("provider")), monitor.text(item.get("account_id")))
+        current = newest.get(key)
+        if current is None or rank(item) > current[0]:
+            newest[key] = (rank(item), independent_timestamp(item.get("observed_at")))
+    return {key: pair[1] for key, pair in newest.items()}
+
+
+class QuotaRowTests(unittest.TestCase):
+    @SETTINGS
+    @given(readings=READINGS)
+    def test_account_rows_follow_the_documented_selection(self, readings):
+        with patch.object(monitor.time, "time", return_value=NOW):
+            rows = monitor.account_rows(readings)
+        expected = latest_observed(readings)
+        seen = {}
+        for reading_item in readings:
+            key = (
+                monitor.text(reading_item.get("provider")),
+                monitor.text(reading_item.get("account_id")),
+            )
+            if expected.get(key) != independent_timestamp(
+                reading_item.get("observed_at")
+            ):
+                continue
+            seen[key] = seen.get(key, 0) + 1
+        for row in rows:
+            key = (row["provider"], row["account"])
+            self.assertLessEqual(len(row["windows"]), seen.get(key, 0))
+            self.assertGreater(len(row["windows"]), 0)
+            for window in row["windows"]:
+                self.assertEqual(window["stale"], bool(window["stale_reason"]))
+                self.assertEqual(
+                    window["stale_reason"],
+                    model_stale_reason(
+                        window["observed_at_epoch"], window["resets_at_epoch"], NOW
+                    ),
+                )
+                if window["remaining_percent"] is not None:
+                    self.assertGreaterEqual(window["remaining_percent"], 0)
+                    self.assertLessEqual(window["remaining_percent"], 100)
+                self.assertNotIn("1e400", repr(window["remaining_percent"]))
+            if not row["error"]:
+                self.assertTrue(
+                    any(w["remaining_percent"] is not None for w in row["windows"]),
+                    row,
+                )
+            else:
+                self.assertTrue(row["error"].startswith("quota_"), row)
+        json.dumps(rows, allow_nan=False)
+
+    @SETTINGS
+    @given(item=reading())
+    def test_single_reading_maps_to_one_window(self, item):
+        with patch.object(monitor.time, "time", return_value=NOW):
+            rows = monitor.account_rows([item])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows[0]["windows"]), 1)
+        window = rows[0]["windows"][0]
+        self.assertEqual(window["remaining_percent"], expected_remaining(item))
+        self.assertEqual(
+            window["label"],
+            monitor.text(item.get("window_label"))
+            or monitor.text(item.get("label"))
+            or monitor.text(item.get("limit_id")),
+        )
+        self.assertEqual(window["observed_at_epoch"], expected_timestamp(item))
+        self.assertEqual(
+            rows[0]["error"],
+            model_account_error(item, window["remaining_percent"]),
+        )
+
+    @SETTINGS
+    @given(readings=READINGS)
+    def test_emitted_timestamps_are_rfc3339_or_null(self, readings):
+        """docs/monitor.md: "Timestamps are RFC3339 strings or null"."""
+        with patch.object(monitor.time, "time", return_value=NOW):
+            rows = monitor.account_rows(readings)
+        for row in rows:
+            for window in row["windows"]:
+                for field, epoch in (
+                    ("observed_at", "observed_at_epoch"),
+                    ("resets_at", "resets_at_epoch"),
+                ):
+                    value = window[field]
+                    if value is None:
+                        continue
+                    self.assertIsInstance(value, str)
+                    self.assertIsNotNone(window[epoch], (field, value))
+                    self.assertEqual(
+                        monitor.timestamp(value), window[epoch], (field, value)
+                    )
+
+    @SETTINGS
+    @given(readings=READINGS)
+    def test_reading_errors_never_reach_the_snapshot(self, readings):
+        secrets = [
+            item["error"] for item in readings if isinstance(item.get("error"), str)
+        ]
+        rows = monitor.account_rows(readings)
+        rendered = json.dumps(rows, allow_nan=False)
+        for secret in secrets:
+            self.assertNotIn(secret, rendered)
+
+    @SETTINGS
+    @given(
+        readings=READINGS,
+        identities=st.dictionaries(
+            st.tuples(st.sampled_from(["anthropic", "openai-codex", "q"]), TOKENS),
+            TOKENS,
+            max_size=3,
+        ),
+        inventory=st.lists(
+            st.fixed_dictionaries(
+                {
+                    "id": TOKENS,
+                    "provider": st.sampled_from(["claude", "codex", "q", ""]),
+                },
+                optional={
+                    "label": st.one_of(st.none(), TOKENS),
+                    "kind": st.one_of(st.none(), st.sampled_from(["key", "oauth"])),
+                    "selected_by_profiles": st.lists(TOKENS, max_size=2),
+                    "rotated_by_profiles": st.lists(TOKENS, max_size=2),
+                },
+            ),
+            max_size=4,
+        ),
+    )
+    def test_connected_accounts_keep_one_row_per_inventory_entry(
+        self, readings, identities, inventory
+    ):
+        try:
+            rows = monitor.connected_accounts(
+                {"accounts": inventory}, readings, identities
+            )
+        except monitor.MonitorError as error:
+            self.assertEqual(str(error), "invalid_response")
+            self.assertTrue(
+                any(
+                    not item["provider"] or not item["id"]
+                    for item in inventory
+                    if isinstance(item, dict)
+                ),
+                inventory,
+            )
+            return
+        self.assertEqual(len(rows), len(inventory))
+        for row in rows:
+            self.assertTrue(row["error"] or row["windows"], row)
+        rendered = json.dumps(rows, allow_nan=False)
+        self.assertNotIn("ERR", rendered)
+
+    @SETTINGS
+    @given(value=st.one_of(st.none(), st.text(max_size=5000), st.binary(max_size=100)))
+    def test_text_is_bounded_and_total(self, value):
+        result = monitor.text(value, "fallback")
+        self.assertIsInstance(result, str)
+        self.assertLessEqual(len(result), 4096)
+
+
+def iso_or_none(epoch):
+    return None if epoch is None else datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
+def model_stale_reason(observed, resets, now):
+    """Documented priority: a passed reset beats every other staleness cause."""
+    if resets is not None and resets <= now:
+        return "reset_passed"
+    if observed is None:
+        return "observation_missing"
+    if observed > now + 60:
+        return "clock_skew"
+    if now - observed > 1800:
+        return "observation_old"
+    return ""
+
+
+def expected_timestamp(item):
+    return independent_timestamp(item.get("observed_at"))
+
+
+def expected_remaining(item):
+    """`100 - used` for finite in-range percentages, otherwise null."""
+    used = item.get("used_percent")
+    if item.get("error") is not None:
+        return None
+    if type(used) not in (int, float):
+        return None
+    if isinstance(used, float) and not math.isfinite(used):
+        return None
+    if not 0 <= used <= 100:
+        return None
+    return 100 - used
+
+
+def model_account_error(item, remaining):
+    """Fixed error codes only; raw provider text is never echoed."""
+    status = item.get("status", "unknown")
+    status_text = status if isinstance(status, str) else ""
+    if status_text in {"error", "unsupported", "unknown"}:
+        return "quota_" + status_text
+    if item.get("error") is not None:
+        return "quota_unavailable"
+    return "" if remaining is not None else "quota_unavailable"
 
 
 if __name__ == "__main__":

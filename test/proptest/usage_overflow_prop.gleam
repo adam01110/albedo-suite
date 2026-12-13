@@ -8,8 +8,6 @@
 //// The window summary is upstream's: it is exact or refuses only where the
 //// exact answer does not fit in an int64.
 
-import albedo/generated/sql/usage/usage_hours_sql
-import albedo/storage/core_store
 import albedo/usage/usage_hours
 import albedo/usage/usage_profile
 import albedo_sdk/store
@@ -23,6 +21,7 @@ import gleam/string
 import proptest
 import qcheck
 import sqlight
+import usage_support
 
 const day = 86_400_000
 
@@ -98,14 +97,6 @@ fn case_generator() -> qcheck.Generator(Case) {
   ))
 }
 
-fn floor_div(a: Int, b: Int) -> Int {
-  let q = a / b
-  case a % b < 0 {
-    True -> q - 1
-    False -> q
-  }
-}
-
 fn row_ms(row: Row) -> Int {
   base_day * day + row.hour
 }
@@ -117,7 +108,7 @@ fn now_ms(c: Case) -> Int {
 /// The exact totals of each day with use, oldest first, with no range at all.
 fn model_days(c: Case) -> List(#(Int, Int, Int)) {
   list.fold(c.rows, dict.new(), fn(days, row) {
-    let key = floor_div(row_ms(row) + c.offset_ms, day)
+    let key = usage_support.floor_div(row_ms(row) + c.offset_ms, day)
     let #(tokens, calls) =
       dict.get(days, key) |> option.from_result |> option.unwrap(#(0, 0))
     dict.insert(days, key, #(tokens + row.input + row.output, calls + row.calls))
@@ -126,14 +117,6 @@ fn model_days(c: Case) -> List(#(Int, Int, Int)) {
   |> list.filter(fn(entry) { { entry.1 }.1 > 0 })
   |> list.map(fn(entry) { #(entry.0, { entry.1 }.0, { entry.1 }.1) })
   |> list.sort(fn(a, b) { int.compare(a.0, b.0) })
-}
-
-/// The length of the run of active days ending at `last`.
-fn run_ending(active: List(Int), last: Int) -> Int {
-  case list.contains(active, last) {
-    True -> 1 + run_ending(active, last - 1)
-    False -> 0
-  }
 }
 
 /// The exact model with the totals the profile reports saturated at int64.
@@ -152,7 +135,7 @@ fn saturated(c: Case) -> usage_profile.Profile {
 fn model(c: Case) -> usage_profile.Profile {
   let days = model_days(c)
   let active = list.map(days, fn(d) { d.0 })
-  let today = floor_div(now_ms(c) + c.offset_ms, day)
+  let today = usage_support.floor_div(now_ms(c) + c.offset_ms, day)
   let start = fn(d) { d * day - c.offset_ms }
   let peak =
     list.fold(days, None, fn(best, d) {
@@ -163,8 +146,8 @@ fn model(c: Case) -> usage_profile.Profile {
       }
     })
   let current = case list.contains(active, today) {
-    True -> run_ending(active, today)
-    False -> run_ending(active, today - 1)
+    True -> usage_support.run_ending(active, today)
+    False -> usage_support.run_ending(active, today - 1)
   }
   usage_profile.Profile(
     lifetime_tokens: list.fold(days, 0, fn(sum, d) { sum + d.1 }),
@@ -173,7 +156,7 @@ fn model(c: Case) -> usage_profile.Profile {
     first_day_ms: list.first(days) |> result.map(fn(d) { start(d.0) }) |> option.from_result,
     peak_day_ms: option.map(peak, fn(p) { start(p.0) }),
     peak_day_tokens: option.map(peak, fn(p) { p.1 }) |> option.unwrap(0),
-    longest_streak_days: list.map(active, fn(d) { run_ending(active, d) })
+    longest_streak_days: list.map(active, fn(d) { usage_support.run_ending(active, d) })
       |> list.fold(0, int.max),
     current_streak_days: current,
     longest_turn_ms: None,
@@ -195,11 +178,7 @@ fn fits(c: Case) -> Bool {
 }
 
 fn with_ledger(c: Case, body: fn(store.Store) -> a) -> a {
-  let assert Ok(ledger) =
-    store.start(":memory:", fn(db) {
-      use _ <- result.try(usage_hours_sql.create_usage_hours(db:))
-      albedo_sqlite.exec("CREATE TABLE input_turns(id TEXT PRIMARY KEY,session TEXT NOT NULL,state TEXT NOT NULL,started_at INTEGER NOT NULL,ended_at INTEGER);", on: db)
-    }, core_store.tables())
+  let ledger = usage_support.ledger()
   list.index_map(c.rows, fn(row, i) {
     let assert Ok(_) =
       store.writing(ledger, fn(db) { albedo_sqlite.run("INSERT INTO usage_hours(hour_ms,profile,provider,account,model,kind,calls,errors,input_tokens,cached_input_tokens,cache_creation_tokens,output_tokens,reasoning_tokens) VALUES(?,'p','prov','',?,'turn',?,0,?,0,0,?,0)", on: db, with: [
@@ -233,7 +212,7 @@ fn coverage(c: Case, found: Result(a, String)) -> Nil {
 }
 
 pub fn main() -> Nil {
-  proptest.check("profile is exact, saturated past int64, never refused", 40, case_generator(), fn(
+  proptest.check("profile is exact, saturated past int64, never refused", 8, case_generator(), fn(
     c,
   ) {
     let expected = saturated(c)
@@ -262,7 +241,7 @@ pub fn main() -> Nil {
     }
   })
 
-  proptest.check("window summary is exact or refuses only past int64", 40, case_generator(), fn(
+  proptest.check("window summary is exact or refuses only past int64", 8, case_generator(), fn(
     c,
   ) {
     let found =

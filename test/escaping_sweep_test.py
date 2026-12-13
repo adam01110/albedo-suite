@@ -1,10 +1,10 @@
 """Escaping sweep: user text that becomes FFF regex or glob syntax.
 
-Discovery harness, not a wired check. Run it against a writable copy of the
+The ``python-properties`` check runs it. Run it against a writable copy of the
 upstream ``python/`` tree with this suite's ``src/server/python`` overlaid:
 
-    PYTHONPATH=/tmp/albedo-py python3 -m unittest discover -s test \
-        -p escaping_sweep_test.py -v
+    PYTHONPATH=/tmp/albedo-py ALBEDO_UPSTREAM_SOURCE=<upstream> \
+        python3 -m unittest discover -s test -p escaping_sweep_test.py -v
 
 Properties and their oracles:
 
@@ -13,21 +13,19 @@ Properties and their oracles:
 """
 
 import asyncio
-import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import unittest
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from suite_paths import PYTHON_SOURCE, hypothesis_profiles
 
-SOURCE = Path(
-    os.environ.get("ALBEDO_PYTHON_SOURCE")
-    or Path(__file__).resolve().parents[1] / "src/server/python"
-)
+cases = hypothesis_profiles().cases
+
+from hypothesis import HealthCheck, given, settings, strategies as st  # noqa: E402
+
 # Appended, so a PYTHONPATH tree under test wins over this checkout's sources.
-sys.path.append(str(SOURCE))
+sys.path.append(str(PYTHON_SOURCE))
 
 import albedo_fff_search as search  # noqa: E402
 import albedo_plugins.files as files_module  # noqa: E402
@@ -100,7 +98,7 @@ def paths(draw):
 class GlobSegmentTests(unittest.TestCase):
     """`path_regex` is the FFF name filter, so it must match the documented glob."""
 
-    @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+    @settings(max_examples=cases(300), suppress_health_check=[HealthCheck.too_slow])
     @given(pattern=glob_patterns(), name=paths())
     def test_regex_agrees_with_segment_matcher(self, pattern, name):
         regex = search.path_regex(pattern)
@@ -205,7 +203,7 @@ class FindQueryEscapingTests(unittest.TestCase):
         )
         return self.fff.queries[-1]
 
-    @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+    @settings(max_examples=cases(300), suppress_health_check=[HealthCheck.too_slow])
     @given(
         pattern=st.lists(st.sampled_from(QUERY_CHARS), max_size=5).map("".join),
         line=st.lists(st.sampled_from(["a", "b", "/", " ", "x", "\t", "\\"]), max_size=6).map(

@@ -2,17 +2,13 @@
 
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-SOURCE = Path(
-    os.environ.get("ALBEDO_REMOTE_SOURCE")
-    or os.environ.get("ALBEDO_PYTHON_SOURCE")
-    or Path(__file__).resolve().parents[1] / "src/server/python"
-)
-sys.path.insert(0, str(SOURCE))
-from albedo_plugins import remote
+from suite_paths import use_python_source
+
+use_python_source()
+from albedo_plugins import remote  # noqa: E402
 
 
 class RemotePathTests(unittest.TestCase):

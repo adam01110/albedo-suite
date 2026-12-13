@@ -296,13 +296,13 @@ fn tool_run_property(run: List(Item)) -> Nil {
 pub fn main() -> Nil {
   proptest.check(
     "typed Responses items",
-    100,
+    20,
     qcheck.generic_list(item(), qcheck.bounded_int(0, 5)),
     typed_items_property,
   )
   proptest.check(
     "Chat Completions tool-result images",
-    100,
+    20,
     qcheck.generic_list(
       qcheck.map2(words(), images(), fn(id, images) { Itool(id, "out", images) }),
       qcheck.bounded_int(0, 4),

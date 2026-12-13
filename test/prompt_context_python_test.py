@@ -2,33 +2,15 @@
 
 import asyncio
 import importlib
-import os
-from pathlib import Path
-import sys
 import unittest
 from types import SimpleNamespace
 
-sys.path.insert(
-    0,
-    os.environ.get(
-        "ALBEDO_PYTHON_SOURCE",
-        str(Path(__file__).resolve().parents[1] / "src/server/python"),
-    ),
-)
-import albedo_plugins
+from suite_paths import use_python_source
 
-albedo_plugins.__path__.insert(
-    0,
-    str(
-        Path(
-            os.environ.get(
-                "ALBEDO_PYTHON_SOURCE",
-                Path(__file__).resolve().parents[1] / "src/server/python",
-            )
-        )
-        / "albedo_plugins"
-    ),
-)
+SOURCE = use_python_source()
+import albedo_plugins  # noqa: E402
+
+albedo_plugins.__path__.insert(0, str(SOURCE / "albedo_plugins"))
 setup = importlib.import_module("albedo_plugins.api_docs").setup
 from albedo_plugins.skills import SkillPage
 

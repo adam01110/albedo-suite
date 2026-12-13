@@ -1,7 +1,6 @@
 """Offline fixtures for sparse upstream merges and the complete pin transaction."""
 
 import hashlib
-import importlib.util
 import json
 import os
 import tempfile
@@ -9,17 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location(
-    "updater",
-    Path(
-        os.environ.get(
-            "ALBEDO_UPDATER", Path(__file__).parents[1] / "scripts/update-upstream.py"
-        )
-    ),
-)
-assert SPEC is not None and SPEC.loader is not None
-u = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(u)
+from updater_support import IDENTITIES, LOCK, execute, prepare_suite, updater as u
 
 
 def suite_root():
@@ -52,21 +41,9 @@ class UpdateTests(unittest.TestCase):
             self.new,
         ):
             path.mkdir(parents=True)
-        self.identities = [
-            {"rev": char * 40, "narHash": f"sha256-{char}"} for char in ("a", "b")
-        ]
-        (self.suite / "upstream/pin.json").write_text(json.dumps(self.identities[0]))
-        self.lock = {
-            "nodes": {
-                "albedo": {
-                    "inputs": {},
-                    "locked": {"rev": "c" * 40},
-                    "original": {"url": "https://example.invalid/albedo"},
-                },
-                "nixpkgs": {"locked": {"rev": "fixed"}},
-            }
-        }
-        (self.suite / "flake.lock").write_text(json.dumps(self.lock))
+        self.identities = list(IDENTITIES)
+        prepare_suite(self.suite, self.identities[0])
+        self.lock = LOCK
         for component in ("server", "client"):
             (self.suite / f"upstream/{component}.sha256").write_text("")
 
@@ -269,33 +246,15 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def execute(self, candidate_identity=None, apply_conflicts=False):
-        report = self.root / "report.json"
-
-        def fake_run(*args, cwd=None):
-            if args[:2] == ("git", "status") or args[:2] == ("jj", "diff"):
-                return ""
-            if args[:3] == ("nix", "flake", "update"):
-                assert cwd is not None
-                self.assertFalse((cwd / ".jj").exists())
-                lock = json.loads((cwd / "flake.lock").read_text())
-                lock["nodes"]["albedo"]["locked"]["rev"] = "d" * 40
-                (cwd / "flake.lock").write_text(json.dumps(lock))
-                return ""
-            raise AssertionError(args)
-
-        with (
-            patch.object(
-                u,
-                "source",
-                side_effect=[
-                    (self.identities[0], self.old),
-                    (candidate_identity or self.identities[1], self.new),
-                ],
-            ),
-            patch.object(u, "run", side_effect=fake_run),
-        ):
-            result = u.update(self.suite, None, report, apply_conflicts)
-        return result, json.loads(report.read_text())
+        return execute(
+            self.suite,
+            self.old,
+            self.new,
+            self.root / "report.json",
+            self.identities[0],
+            candidate_identity or self.identities[1],
+            apply_conflicts,
+        )
 
     def test_transaction_conflict_preserves_pin_lock_and_other_clean_files(self):
         self.replacement()

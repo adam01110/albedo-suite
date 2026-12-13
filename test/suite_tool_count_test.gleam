@@ -3,19 +3,29 @@
 
 import albedo/history/conversation
 import albedo/history/tool_count
-import albedo/storage/core_store
 import albedo_model as types
 import albedo_sdk/session_info
 import albedo_sdk/store
 import gleam/io
-import gleam/option.{None, Some}
+import gleam/option.{Some}
+import proptest
 
 pub fn main() -> Nil {
-  let assert Ok(ledger) =
-    store.start(":memory:", fn(_) { Ok(Nil) }, core_store.tables())
-  let assert Ok(_) = conversation.initialise(ledger)
-  session(ledger, "busy")
-  session(ledger, "quiet")
+  let ledger = proptest.daemon_ledger(":memory:")
+  proptest.create_session(
+    ledger,
+    "busy",
+    "provider",
+    "model",
+    session_info.Idle,
+  )
+  proptest.create_session(
+    ledger,
+    "quiet",
+    "provider",
+    "model",
+    session_info.Idle,
+  )
   assert tool_count.total(ledger, "busy") == Some(0)
   assert tool_count.running_total(ledger, "busy") == Some(0)
   let assert Ok(_) =
@@ -55,27 +65,4 @@ pub fn main() -> Nil {
   io.println(
     "Tool count: committed results per session, mentions of the tag ignored passed",
   )
-}
-
-fn session(ledger: store.Store, id: String) -> Nil {
-  let assert Ok(_) =
-    conversation.create(
-      ledger,
-      session_info.Info(
-        id,
-        id,
-        "/work",
-        "provider",
-        "model",
-        types.Responses,
-        session_info.Idle,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
-      ),
-    )
-  Nil
 }

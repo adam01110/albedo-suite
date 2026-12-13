@@ -8,8 +8,8 @@
 //// value, error, mismatch, and bound answers.
 
 import albedo/history/conversation
-import albedo/storage/core_store
 import albedo_ext_files
+import albedo_file
 import albedo_model as types
 import albedo_sdk/extension
 import albedo_sdk/host
@@ -298,7 +298,7 @@ fn argument_properties(ledger: store.Store, route: routes.Handle) -> Nil {
   let context = routes.context(ledger, session, "/tmp")
   proptest.check(
     "files.image answers generated arguments with the documented error",
-    40,
+    8,
     qcheck.map3(field(), field(), field(), fn(entry, index, before) {
       #(entry, index, before)
     }),
@@ -345,7 +345,7 @@ fn field_text(field: Field) -> String {
 fn image_properties(ledger: store.Store, route: routes.Handle) -> Nil {
   proptest.check(
     "files.image resolves each committed upload by position and index",
-    20,
+    4,
     qcheck.generic_list(row(), qcheck.bounded_int(1, 4)),
     fn(generated) {
       let session = new_session(ledger)
@@ -504,15 +504,6 @@ fn paging_properties(ledger: store.Store, route: routes.Handle) -> Nil {
 
 // ------------------------------------------------------- the FFF worker
 
-@external(erlang, "file", "make_dir")
-fn make_dir(path: String) -> Dynamic
-
-@external(erlang, "file", "del_dir_r")
-fn del_dir_r(path: String) -> Dynamic
-
-@external(erlang, "file", "change_mode")
-fn change_mode(path: String, mode: Int) -> Dynamic
-
 @external(erlang, "proptest_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)
 
@@ -575,7 +566,7 @@ fn install_worker(
     bit_array.from_string(worker_script(log, reply, exit_file)),
     0,
   )
-  let _ = change_mode(path, 0o755)
+  let _ = albedo_file.change_mode(path, 0o755)
   Nil
 }
 
@@ -642,7 +633,7 @@ fn fff_properties(
   home: String,
 ) -> Nil {
   let dir = home <> "/worker"
-  let _ = make_dir(dir)
+  let _ = albedo_file.make_directory(dir)
   let log = home <> "/requests"
   let reply = home <> "/reply"
   let exit_file = home <> "/exit"
@@ -653,7 +644,7 @@ fn fff_properties(
 
   proptest.check(
     "files.fff answers with the worker's value and forwards the arguments",
-    25,
+    5,
     qcheck.map2(fff_args(), value(), fn(args, value) { #(args, value) }),
     fn(input) {
       let #(args, value) = input
@@ -677,7 +668,7 @@ fn fff_properties(
 
   proptest.check(
     "files.fff reports the worker's error message",
-    20,
+    4,
     text(),
     fn(message) {
       set_reply(
@@ -704,7 +695,7 @@ fn fff_properties(
 
   proptest.check(
     "files.fff refuses a worker answer that is not protocol 1",
-    15,
+    3,
     qcheck.from_generators(
       qcheck.map(qcheck.bounded_int(2, 9), fn(protocol) {
         json.object([
@@ -738,7 +729,7 @@ fn fff_properties(
 
   proptest.check(
     "files.fff refuses a worker answer that is not JSON",
-    5,
+    1,
     text(),
     fn(garbage) {
       set_reply(reply, garbage <> "\n")
@@ -778,7 +769,7 @@ fn fff_properties(
 
   proptest.check(
     "albedo_fff refuses arguments that are not an object",
-    15,
+    3,
     value(),
     fn(value) {
       let assert Ok(dynamic) = json.parse(json.to_string(value), decode.dynamic)
@@ -790,7 +781,7 @@ fn fff_properties(
 
   proptest.check(
     "albedo_fff forwards arguments without the routing target",
-    15,
+    3,
     fff_args(),
     fn(pairs) {
       set_reply(
@@ -870,7 +861,7 @@ fn shape_properties(ledger: store.Store, route: routes.Handle) -> Nil {
   let context = routes.context(ledger, new_session(ledger), "/tmp")
   proptest.check(
     "files routes refuse arguments that are not an object",
-    15,
+    3,
     value(),
     fn(garbage) {
       proptest.bump("not_an_object")
@@ -884,7 +875,7 @@ fn shape_properties(ledger: store.Store, route: routes.Handle) -> Nil {
   )
   proptest.check(
     "files routes refuse an operation they do not serve",
-    10,
+    2,
     text(),
     fn(method) {
       let method = "files.unknown " <> method
@@ -897,11 +888,8 @@ fn shape_properties(ledger: store.Store, route: routes.Handle) -> Nil {
 }
 
 pub fn main() -> Nil {
-  let home = "/tmp/albedo-proptest-files-" <> int.to_string(proptest.unique())
-  let _ = make_dir(home)
-  let assert Ok(ledger) =
-    store.start(home <> "/files.db", fn(_) { Ok(Nil) }, core_store.tables())
-  let assert Ok(Nil) = conversation.initialise(ledger)
+  let home = proptest.scratch_home("albedo-proptest-files")
+  let ledger = proptest.daemon_ledger(home <> "/files.db")
   let route = files_route()
   argument_properties(ledger, route)
   shape_properties(ledger, route)
@@ -910,6 +898,6 @@ pub fn main() -> Nil {
   fff_properties(ledger, route, home)
   remote_properties(ledger, route)
   assert store.close(ledger) == Ok(Nil)
-  let _ = del_dir_r(home)
+  proptest.remove_tree(home)
   Nil
 }

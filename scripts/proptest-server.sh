@@ -7,7 +7,8 @@
 # qcheck and its dependencies are dev dependencies the daemon's manifest locks.
 # The tree's test/ is only compiled for `gleam run`/`gleam test`, never for the
 # package.
-# PROPTEST_COUNT sets cases per property and PROPTEST_SEED fixes the seed.
+# ALBEDO_PROPERTY_CASES sets cases per property and ALBEDO_PROPERTY_SEED the
+# seed (`random` for a fresh one), as upstream's albedo_property reads them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=$(realpath -m "${1:?usage: proptest-server.sh DIR [module...]}")

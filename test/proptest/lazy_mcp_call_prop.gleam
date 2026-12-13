@@ -11,7 +11,6 @@ import albedo/storage/core_store
 import albedo_clock
 import albedo_ext_mcp/lazy
 import albedo_ext_mcp/loads
-import albedo_sdk/capabilities
 import albedo_sdk/extension
 import albedo_sdk/storage
 import albedo_sdk/store
@@ -24,6 +23,7 @@ import gleam/json.{type Json}
 import gleam/list
 import gleam/result
 import gleam/string
+import mcp_fixture
 import proptest
 import qcheck
 
@@ -31,11 +31,8 @@ const server_name = "rec"
 
 pub fn main() -> Nil {
   host_install.install()
-  let home =
-    "/tmp/albedo-proptest-mcp-call-" <> int.to_string(proptest.unique())
+  let home = proptest.scratch_home("albedo-proptest-mcp-call")
   proptest.putenv("ALBEDO_HOME", home)
-  proptest.remove_tree(home)
-  let _ = make_dir(home)
   let assert Ok(ledger) =
     store.start(home <> "/preferences.db", fn(_) { Ok(Nil) }, core_store.tables())
   let scope = storage.host(ledger)
@@ -106,7 +103,7 @@ fn open_servers(
   let assert Ok(#(manager, _)) =
     lazy.prepare(
       config,
-      preferences,
+      mcp_fixture.preferences,
       scope,
       session,
       extension.preparation_owner(runtime.pid),
@@ -128,7 +125,7 @@ fn close_fixture(fixture: Fixture) -> Nil {
 /// The recording server: `test/fake_mcp_record.py`, run by the interpreter
 /// the test support names, with `control` as its FAKE_MCP_CONTROL directory.
 fn server_fixture(control: String, idle_ms: Int) -> Json {
-  let #(python, _) = fake_server()
+  let #(python, _) = mcp_fixture.fake_server()
   json.object([
     #("type", json.string("stdio")),
     #("command", json.string(python)),
@@ -139,10 +136,6 @@ fn server_fixture(control: String, idle_ms: Int) -> Json {
     #("idleTimeoutMs", json.int(idle_ms)),
     #("enabled", json.bool(True)),
   ])
-}
-
-fn preferences() -> Result(capabilities.Preferences, String) {
-  Ok(capabilities.unscoped())
 }
 
 // Generated JSON arguments.
@@ -323,13 +316,13 @@ fn arguments_text(pairs: List(#(String, Value))) -> String {
 
 fn arguments_property(home: String, scope: storage.Storage) -> Nil {
   let control = home <> "/arguments"
-  let _ = make_dir(control)
+  mcp_fixture.make_dir(control)
   let fixture = open_fixture(scope, "arguments", control, 0)
   let assert Ok(_definitions) = lazy.load(fixture.source, server_name)
   let tool = advertised(fixture.source)
   proptest.check(
     "MCP call arguments reach the server unchanged",
-    20,
+    4,
     arguments(),
     fn(pairs) {
       let text = arguments_text(pairs)
@@ -358,7 +351,7 @@ fn arguments_property(home: String, scope: storage.Storage) -> Nil {
   )
   proptest.check(
     "invalid call arguments are refused before dispatch",
-    2,
+    1,
     invalid_arguments(),
     fn(text) {
       let before = call_count(control)
@@ -433,14 +426,14 @@ fn indices_from(value: Int, acc: List(Int)) -> List(Int) {
 
 fn concurrency_property(home: String, scope: storage.Storage) -> Nil {
   let control = home <> "/concurrent"
-  let _ = make_dir(control)
+  mcp_fixture.make_dir(control)
   let fixture = open_fixture(scope, "concurrent", control, 0)
   let assert Ok(_definitions) = lazy.load(fixture.source, server_name)
   let tool = advertised(fixture.source)
-  let initial_connects = seen(control, "initialize")
+  let initial_connects = mcp_fixture.seen(control, "initialize")
   proptest.check(
     "concurrent MCP callers each get their own replies",
-    8,
+    1,
     qcheck.map2(
       qcheck.bounded_int(2, 5),
       qcheck.bounded_int(1, 3),
@@ -503,7 +496,7 @@ fn concurrency_property(home: String, scope: storage.Storage) -> Nil {
       let dispatched = case_tagged_messages(control, tag)
       assert list.sort(dispatched, string.compare)
         == list.sort(expected, string.compare)
-      assert seen(control, "initialize") == initial_connects
+      assert mcp_fixture.seen(control, "initialize") == initial_connects
       proptest.bump("callers_" <> int.to_string(callers))
       Nil
     },
@@ -512,7 +505,7 @@ fn concurrency_property(home: String, scope: storage.Storage) -> Nil {
 }
 
 fn case_tagged_messages(control: String, tag: String) -> List(String) {
-  case read(control <> "/calls") {
+  case mcp_fixture.read(control <> "/calls") {
     Error(Nil) -> []
     Ok(text) ->
       text
@@ -535,7 +528,7 @@ fn case_tagged_messages(control: String, tag: String) -> List(String) {
 fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
   proptest.check(
     "a queued call survives another server's idle expiry",
-    4,
+    1,
     qcheck.map3(
       qcheck.bounded_int(120, 250),
       qcheck.bounded_int(300, 500),
@@ -552,9 +545,9 @@ fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
       }
       let control_a = home <> "/queued-a-" <> int.to_string(proptest.unique())
       let control_b = home <> "/queued-b-" <> int.to_string(proptest.unique())
-      let _ = make_dir(control_a)
-      let _ = make_dir(control_b)
-      write(control_a <> "/slow", seconds(slow_a))
+      mcp_fixture.make_dir(control_a)
+      mcp_fixture.make_dir(control_b)
+      mcp_fixture.write(control_a <> "/slow", seconds(slow_a))
       let fixture =
         open_servers(scope, "queued", [
           #("a", control_a, 0),
@@ -576,10 +569,10 @@ fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
       await_calls(control_a, 1, albedo_clock.monotonic_ms() + 5000)
       case killed {
         True -> {
-          let pid = server_pid(control_b)
-          kill(pid)
-          await_dead(pid, 200, "a killed MCP server outlived its kill")
-          await_disconnected_for(
+          let pid = mcp_fixture.server_pid(control_b)
+          mcp_fixture.kill(pid)
+          mcp_fixture.await_dead(pid, 200, "a killed MCP server outlived its kill")
+          mcp_fixture.await_disconnected(
             fixture.source,
             "b",
             albedo_clock.monotonic_ms() + 5000,
@@ -609,7 +602,7 @@ fn queued_calls_property(home: String, scope: storage.Storage) -> Nil {
       }
       // a's own call dispatched once and was not retried or doubled.
       assert call_count(control_a) == 1
-      assert seen(control_b, "initialize") == 2
+      assert mcp_fixture.seen(control_b, "initialize") == 2
       close_fixture(fixture)
       Nil
     },
@@ -633,14 +626,14 @@ fn await_calls(control: String, target: Int, deadline: Int) -> Nil {
 fn dead_caller_property(home: String, scope: storage.Storage) -> Nil {
   proptest.check(
     "a queued call from a dead caller is never dispatched",
-    3,
+    1,
     qcheck.bounded_int(300, 500),
     fn(slow_a) {
       let control_a = home <> "/dead-a-" <> int.to_string(proptest.unique())
       let control_b = home <> "/dead-b-" <> int.to_string(proptest.unique())
-      let _ = make_dir(control_a)
-      let _ = make_dir(control_b)
-      write(control_a <> "/slow", seconds(slow_a))
+      mcp_fixture.make_dir(control_a)
+      mcp_fixture.make_dir(control_b)
+      mcp_fixture.write(control_a <> "/slow", seconds(slow_a))
       let fixture =
         open_servers(scope, "dead", [
           #("a", control_a, 0),
@@ -672,7 +665,7 @@ fn dead_caller_property(home: String, scope: storage.Storage) -> Nil {
       let _ = lazy.definitions(fixture.source)
       // The dead caller's request never reached its server.
       assert call_count(control_b) == 0
-      assert seen(control_b, "initialize") == 1
+      assert mcp_fixture.seen(control_b, "initialize") == 1
       proptest.bump("dead_caller_discarded")
       // The manager still serves live callers.
       let assert Ok(_) = lazy.call(fixture.source, tool_b, "{\"message\":\"alive\"}")
@@ -688,19 +681,19 @@ fn dead_caller_property(home: String, scope: storage.Storage) -> Nil {
 fn reconnect_ownership_property(home: String, scope: storage.Storage) -> Nil {
   proptest.check(
     "caller death during an idle reconnect prevents the call",
-    2,
+    1,
     qcheck.bounded_int(300, 500),
     fn(delay_ms) {
       let control = home <> "/reconnect-" <> int.to_string(proptest.unique())
-      let _ = make_dir(control)
+      mcp_fixture.make_dir(control)
       let fixture = open_fixture(scope, "reconnect", control, 120)
       let assert Ok(_) = lazy.load(fixture.source, server_name)
       let tool = advertised(fixture.source)
-      let pid = server_pid(control)
-      await_dead(pid, 200, "an idle MCP transport outlived its timeout")
+      let pid = mcp_fixture.server_pid(control)
+      mcp_fixture.await_dead(pid, 200, "an idle MCP transport outlived its timeout")
       await_disconnected(fixture.source, albedo_clock.monotonic_ms() + 5000)
       // The reconnect's handshake takes long enough to kill the caller in it.
-      write(control <> "/delay", seconds(delay_ms))
+      mcp_fixture.write(control <> "/delay", seconds(delay_ms))
       let caller =
         process.spawn_unlinked(fn() {
           let _ = lazy.call(fixture.source, tool, "{\"message\":\"doomed\"}")
@@ -722,7 +715,7 @@ fn reconnect_ownership_property(home: String, scope: storage.Storage) -> Nil {
 }
 
 fn await_initialize(control: String, target: Int, deadline: Int) -> Nil {
-  case seen(control, "initialize") >= target {
+  case mcp_fixture.seen(control, "initialize") >= target {
     True -> Nil
     False -> {
       assert albedo_clock.monotonic_ms() < deadline
@@ -738,16 +731,16 @@ fn await_initialize(control: String, target: Int, deadline: Int) -> Nil {
 fn reads_do_not_keep_alive_property(home: String, scope: storage.Storage) -> Nil {
   proptest.check(
     "reading catalogues does not keep a connection alive",
-    3,
+    1,
     qcheck.bounded_int(150, 250),
     fn(idle_ms) {
       let control = home <> "/reads-" <> int.to_string(proptest.unique())
-      let _ = make_dir(control)
+      mcp_fixture.make_dir(control)
       let fixture = open_fixture(scope, "reads", control, idle_ms)
       let assert Ok(_) = lazy.load(fixture.source, server_name)
       let tool = advertised(fixture.source)
       let before = definitions(fixture.source)
-      let pid = server_pid(control)
+      let pid = mcp_fixture.server_pid(control)
       // Read the catalogue and the listing across the whole timeout.
       let deadline = albedo_clock.monotonic_ms() + idle_ms * 3
       let reads = read_loop(fixture.source, before, 0, deadline)
@@ -755,13 +748,13 @@ fn reads_do_not_keep_alive_property(home: String, scope: storage.Storage) -> Nil
       assert definitions(fixture.source) == before
       // The reads ran well past the timeout, so the transport is already
       // gone: it closed at its own deadline rather than after the last read.
-      assert !alive(pid) as "reads kept an idle MCP transport alive"
-      await_dead(pid, 50, "reads kept an idle MCP transport alive")
+      assert !mcp_fixture.alive(pid) as "reads kept an idle MCP transport alive"
+      mcp_fixture.await_dead(pid, 50, "reads kept an idle MCP transport alive")
       assert !connected(fixture.source)
       // The call still reconnects once and dispatches once.
       let assert Ok(_) = lazy.call(fixture.source, tool, "{\"message\":\"after\"}")
       assert call_count(control) == 1
-      assert seen(control, "initialize") == 2
+      assert mcp_fixture.seen(control, "initialize") == 2
       proptest.bump("reads_" <> int.to_string(reads / 10 * 10))
       close_fixture(fixture)
       Nil
@@ -790,7 +783,7 @@ fn read_loop(
 fn idle_in_flight_property(home: String, scope: storage.Storage) -> Nil {
   proptest.check(
     "idle cleanup never closes a transport with a call in flight",
-    2,
+    1,
     qcheck.map2(
       qcheck.bounded_int(120, 250),
       qcheck.bounded_int(400, 700),
@@ -799,12 +792,12 @@ fn idle_in_flight_property(home: String, scope: storage.Storage) -> Nil {
     fn(shape) {
       let #(idle_ms, slow_ms) = shape
       let control = home <> "/in-flight-" <> int.to_string(proptest.unique())
-      let _ = make_dir(control)
-      write(control <> "/slow", seconds(slow_ms))
+      mcp_fixture.make_dir(control)
+      mcp_fixture.write(control <> "/slow", seconds(slow_ms))
       let fixture = open_fixture(scope, "inflight", control, idle_ms)
       let assert Ok(_definitions) = lazy.load(fixture.source, server_name)
       let tool = advertised(fixture.source)
-      let pid = server_pid(control)
+      let pid = mcp_fixture.server_pid(control)
       // Sample the server process for the whole call: idle cleanup happening
       // mid-call would end it before the reply arrives.
       let samples = process.new_subject()
@@ -827,7 +820,7 @@ fn idle_in_flight_property(home: String, scope: storage.Storage) -> Nil {
       // The call refreshed the last use, so the transport is still up.
       assert connected(fixture.source)
       // Once idle past its own timeout it still closes.
-      await_dead(pid, 200, "an idle MCP transport outlived its timeout")
+      mcp_fixture.await_dead(pid, 200, "an idle MCP transport outlived its timeout")
       assert !connected(fixture.source)
       proptest.bump("in_flight_" <> int.to_string(idle_ms))
       close_fixture(fixture)
@@ -843,7 +836,7 @@ fn sample(
 ) -> List(Bool) {
   case process.receive(stop, 5) {
     Ok(Nil) -> list.reverse(collected)
-    Error(Nil) -> sample(pid, [alive(pid), ..collected], stop)
+    Error(Nil) -> sample(pid, [mcp_fixture.alive(pid), ..collected], stop)
   }
 }
 
@@ -1089,35 +1082,35 @@ fn tools_text(tools: List(Tool)) -> String {
 fn drift_property(home: String, scope: storage.Storage) -> Nil {
   proptest.check(
     "MCP reconnect refuses a drifted catalogue before dispatch",
-    10,
+    2,
     qcheck.map2(drift_case(), qcheck.bool(), fn(scenario, killed) {
       #(scenario, killed)
     }),
     fn(input) {
       let #(#(first, second), killed) = input
       let control = home <> "/drift-" <> int.to_string(proptest.unique())
-      let _ = make_dir(control)
-      write(control <> "/tools", tools_text(first))
+      mcp_fixture.make_dir(control)
+      mcp_fixture.write(control <> "/tools", tools_text(first))
       let fixture = open_fixture(scope, "drift", control, 150)
       let assert Ok(_definitions) = lazy.load(fixture.source, server_name)
       let before = definitions(fixture.source)
       let assert [oldest, ..] = before
-      let pid = server_pid(control)
+      let pid = mcp_fixture.server_pid(control)
       // Reconnect either after idle cleanup, which keeps the schemas, or
       // after an unexpected transport death, which needs an explicit load.
       case killed {
         True -> {
           proptest.bump("drift_after_kill")
-          kill(pid)
-          await_dead(pid, 200, "a killed MCP server outlived its kill")
+          mcp_fixture.kill(pid)
+          mcp_fixture.await_dead(pid, 200, "a killed MCP server outlived its kill")
         }
         False -> {
           proptest.bump("drift_after_idle")
-          await_dead(pid, 200, "an idle MCP transport outlived its timeout")
+          mcp_fixture.await_dead(pid, 200, "an idle MCP transport outlived its timeout")
         }
       }
       await_disconnected(fixture.source, albedo_clock.monotonic_ms() + 5000)
-      write(control <> "/tools", tools_text(second))
+      mcp_fixture.write(control <> "/tools", tools_text(second))
       let dispatched = call_count(control)
       let drifted = parsed(tools_text(first)) != parsed(tools_text(second))
       let answer = case killed {
@@ -1158,7 +1151,7 @@ fn drift_property(home: String, scope: storage.Storage) -> Nil {
           assert call_count(control) == dispatched + 1
         }
       }
-      assert seen(control, "initialize") == 2
+      assert mcp_fixture.seen(control, "initialize") == 2
       close_fixture(fixture)
       Nil
     },
@@ -1213,36 +1206,14 @@ fn connected(source: lazy.Source) -> Bool {
 }
 
 fn connected_for(source: lazy.Source, server: String) -> Bool {
-  let assert Ok(listed) =
-    json.parse(
-      lazy.servers(source),
-      decode.list({
-        use name <- decode.field("name", decode.string)
-        use connected <- decode.field("connected", decode.bool)
-        decode.success(#(name, connected))
-      }),
-    )
-  case list.find(listed, fn(entry) { entry.0 == server }) {
-    Ok(entry) -> entry.1
-    Error(Nil) -> False
-  }
+  list.any(mcp_fixture.listing(source), fn(entry) {
+    entry.0 == server && entry.2
+  })
 }
 
 /// Waits until the manager reports the transport disconnected.
 fn await_disconnected(source: lazy.Source, deadline: Int) -> Nil {
-  await_disconnected_for(source, server_name, deadline)
-}
-
-fn await_disconnected_for(source: lazy.Source, server: String, deadline: Int) -> Nil {
-  case connected_for(source, server) {
-    True -> {
-      assert albedo_clock.monotonic_ms() < deadline
-        as "the manager recorded a dropped MCP transport"
-      process.sleep(10)
-      await_disconnected_for(source, server, deadline)
-    }
-    False -> Nil
-  }
+  mcp_fixture.await_disconnected(source, server_name, deadline)
 }
 
 fn result_text(result: String) -> String {
@@ -1256,14 +1227,6 @@ fn result_text(result: String) -> String {
 
 // The recording server's files.
 
-fn seen(control: String, method: String) -> Int {
-  read(control <> "/seen")
-  |> result.unwrap("")
-  |> string.split("\n")
-  |> list.filter(fn(line) { line == method })
-  |> list.length
-}
-
 fn call_count(control: String) -> Int {
   call_lines(control) |> list.length
 }
@@ -1274,95 +1237,14 @@ fn last_call(control: String) -> String {
 }
 
 fn call_lines(control: String) -> List(String) {
-  read(control <> "/calls")
+  mcp_fixture.read(control <> "/calls")
   |> result.unwrap("")
   |> string.split("\n")
   |> list.filter(fn(line) { line != "" })
-}
-
-fn server_pid(control: String) -> String {
-  let assert Ok(pid) = read(control <> "/pid")
-  string.trim(pid)
-}
-
-
-fn kill(pid: String) -> Nil {
-  let _ = os_cmd(charlist("kill -9 " <> pid))
-  Nil
-}
-
-/// Waits up to `tries` tenths of a second for OS process `pid` to exit.
-fn await_dead(pid: String, tries: Int, reason: String) -> Nil {
-  case alive(pid), tries {
-    False, _ -> Nil
-    True, 0 -> panic as reason
-    True, _ -> {
-      process.sleep(100)
-      await_dead(pid, tries - 1, reason)
-    }
-  }
-}
-
-fn alive(pid: String) -> Bool {
-  case pid == "" {
-    True -> False
-    False ->
-      case read("/proc/" <> pid <> "/stat") {
-        Error(Nil) -> False
-        // A zombie has exited.
-        Ok(stat) -> !string.contains(stat, ") Z ")
-      }
-  }
 }
 
 /// The text as JSON, for structural comparison with another parse.
 fn parsed(text: String) -> Dynamic {
   let assert Ok(value) = json.parse(text, decode.dynamic)
   value
-}
-
-@external(erlang, "gleam_stdlib", "identity")
-fn coerce(value: a) -> b
-
-@external(erlang, "albedo_suite_test_support", "fake_mcp_server")
-fn fake_server() -> #(String, String)
-
-@external(erlang, "file", "read_file")
-fn read_file(path: String) -> Result(BitArray, Dynamic)
-
-@external(erlang, "file", "write_file")
-fn write_file(path: String, contents: String) -> Dynamic
-
-@external(erlang, "file", "make_dir")
-fn make_dir(path: String) -> Dynamic
-
-@external(erlang, "os", "cmd")
-fn os_cmd(command: List(Int)) -> List(Int)
-
-@external(erlang, "unicode", "characters_to_list")
-fn charlist(text: String) -> List(Int)
-
-fn read(path: String) -> Result(String, Nil) {
-  read_file(path)
-  |> result.replace_error(Nil)
-  |> result.try(fn(bytes) { bit_to_string(bytes) })
-}
-
-fn bit_to_string(bytes: BitArray) -> Result(String, Nil) {
-  case is_utf8(bytes) {
-    True -> Ok(coerce(bytes))
-    False -> Error(Nil)
-  }
-}
-
-fn is_utf8(bytes: BitArray) -> Bool {
-  decode.run(utf8_check(bytes), decode.bit_array) |> result.is_ok
-}
-
-@external(erlang, "unicode", "characters_to_binary")
-fn utf8_check(bytes: BitArray) -> Dynamic
-
-fn write(path: String, contents: String) -> Nil {
-  let _ = write_file(path, contents)
-  Nil
 }

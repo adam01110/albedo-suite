@@ -213,18 +213,15 @@ pub fn main() -> Nil {
   let argv = [escript_path, worker_path]
 
   // A reply value reaches the caller unchanged, whatever JSON it is.
-  proptest.check(
-    "a worker value passes through unchanged",
-    100,
-    value(3),
-    fn(v) { value_passes(argv, v) },
-  )
+  proptest.check("a worker value passes through unchanged", 20, value(3), fn(v) {
+    value_passes(argv, v)
+  })
 
   // The payload the worker reads is the caller's, without the routing hint
   // and with the protocol stamped on it.
   proptest.check(
     "the worker reads the caller's payload",
-    100,
+    20,
     request(),
     fn(fields) { payload_read(argv, fields) },
   )
@@ -232,7 +229,7 @@ pub fn main() -> Nil {
   // An error the worker reports is the search's error, verbatim.
   proptest.check(
     "a worker error is the search's error",
-    100,
+    20,
     text(),
     fn(message) { error_verbatim(argv, message) },
   )
@@ -240,30 +237,30 @@ pub fn main() -> Nil {
   // Anything that is not an object is refused before a worker is asked.
   proptest.check(
     "a request that is not an object is refused",
-    50,
+    10,
     value(2),
     fn(v) { non_object_refused(argv, v) },
   )
 
   // A reply that is not JSON is refused with the documented text.
-  proptest.check("a reply that is not JSON is refused", 50, text(), fn(junk) {
+  proptest.check("a reply that is not JSON is refused", 10, text(), fn(junk) {
     non_json_refused(argv, junk)
   })
 
   // A foreign protocol number is a mismatch, whatever else the reply holds.
-  proptest.check("a foreign protocol is a mismatch", 20, value(1), fn(_) {
+  proptest.check("a foreign protocol is a mismatch", 4, value(1), fn(_) {
     foreign_protocol(argv)
   })
 
   // A worker that dies answers rather than hanging.
-  proptest.check("a dying worker is reported", 10, value(1), fn(_) {
+  proptest.check("a dying worker is reported", 2, value(1), fn(_) {
     dying_worker(argv)
   })
 
   // One worker answers search after search, in any order of replies.
   proptest.check(
     "a worker keeps answering across searches",
-    50,
+    10,
     qcheck.generic_list(
       pick(["echo", "error", "value", "proto", "raw"]),
       qcheck.bounded_int(1, 5),

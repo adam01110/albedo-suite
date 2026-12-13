@@ -313,8 +313,8 @@ fn route_items(items: List(Item)) -> Nil {
 }
 
 pub fn main() -> Nil {
-  proptest.check("api_docs projection availability", 100, items(), availability)
-  proptest.check("unprojected instructions keep their order and dedupe", 100, items(), plain_list)
-  proptest.check("projected instructions compact, order and dedupe", 100, items(), compacted_list)
-  proptest.check("api_docs route catalog and reads", 100, items(), route_items)
+  proptest.check("api_docs projection availability", 20, items(), availability)
+  proptest.check("unprojected instructions keep their order and dedupe", 20, items(), plain_list)
+  proptest.check("projected instructions compact, order and dedupe", 20, items(), compacted_list)
+  proptest.check("api_docs route catalog and reads", 20, items(), route_items)
 }

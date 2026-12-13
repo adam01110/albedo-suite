@@ -1,14 +1,26 @@
-//// Shared runner for the discovery property tests: case count and seed come
-//// from PROPTEST_COUNT and PROPTEST_SEED, and each property prints the seed it
-//// used plus behavioural coverage counters, so a run can be reproduced.
+//// Shared support for the suite's Gleam tests. `check` runs a property under
+//// upstream's seed and budget convention (`albedo_property`): the gate's
+//// fixed seed unless `ALBEDO_PROPERTY_SEED` is set, and `ALBEDO_PROPERTY_CASES`
+//// in place of each property's gate budget. It prints each property's name
+//// and budget plus behavioural coverage counters.
 
+import albedo/history/conversation
+import albedo/storage/core_store
+import albedo_env
+import albedo_file
+import albedo_model
+import albedo_property
+import albedo_sdk/session_info
+import albedo_sdk/store
+import albedo_sqlite
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/io
 import gleam/list
-import gleam/result
+import gleam/option.{None}
 import gleam/string
 import qcheck
+import sqlight
 
 @external(erlang, "proptest_ffi", "getenv")
 fn getenv(name: String) -> Result(String, Nil)
@@ -39,45 +51,111 @@ pub fn executable(name: String) -> Result(String, Nil)
 @external(erlang, "proptest_ffi", "unique")
 pub fn unique() -> Int
 
+/// `from`, `from + 1`, ..., `to`; empty when `from > to`.
+pub fn range(from: Int, to: Int) -> List(Int) {
+  case from > to {
+    True -> []
+    False -> [from, ..range(from + 1, to)]
+  }
+}
+
+/// A fresh directory for one run. The OS process id and a VM-unique number
+/// keep concurrent runs apart; a crashed run's leftovers at the same name
+/// are removed first.
+pub fn scratch_home(label: String) -> String {
+  let home =
+    "/tmp/"
+    <> label
+    <> "-"
+    <> albedo_env.os_pid()
+    <> "-"
+    <> int.to_string(unique())
+  remove_tree(home)
+  let assert Ok(Nil) = albedo_file.ensure_directory(home)
+  home
+}
+
+/// A ledger at `path` with the daemon's own schema, as upstream's conversation
+/// store creates it, so tests read the tables the daemon has.
+pub fn daemon_ledger(path: String) -> store.Store {
+  let assert Ok(ledger) =
+    store.start(path, fn(_) { Ok(Nil) }, core_store.tables())
+  let assert Ok(Nil) = conversation.initialise(ledger)
+  ledger
+}
+
+/// Creates session `id` on `provider` and `model` at `stage`. Creation starts
+/// every session idle; the stage is what a turn later writes.
+pub fn create_session(
+  ledger: store.Store,
+  id: String,
+  provider: String,
+  model: String,
+  stage: session_info.Stage,
+) -> Nil {
+  let assert Ok(_) =
+    conversation.create(
+      ledger,
+      session_info.Info(
+        id,
+        id,
+        "/work",
+        provider,
+        model,
+        albedo_model.Responses,
+        stage,
+        None,
+        None,
+        False,
+        None,
+        None,
+        None,
+      ),
+    )
+  let assert Ok(_) =
+    store.writing(ledger, fn(db) {
+      albedo_sqlite.run("UPDATE sessions SET stage=? WHERE id=?", on: db, with: [
+        sqlight.text(session_info.stage_name(stage)),
+        sqlight.text(id),
+      ])
+    })
+  Nil
+}
+
 /// The Erlang atom `undefined`, which sqlight returns for SQL NULL.
 @external(erlang, "proptest_ffi", "undefined")
 pub fn undefined() -> Dynamic
 
-fn env_int(name: String, default: Int) -> Int {
-  getenv(name) |> result.try(int.parse) |> result.unwrap(default)
-}
-
-/// Runs `property` over `generator`, scaling the default count by `weight`
-/// percent so slow properties can run fewer cases.
+/// Runs `property` over `generator` for `gate_cases` cases in the gate.
 pub fn check(
   name: String,
-  weight: Int,
+  gate_cases: Int,
   generator: qcheck.Generator(a),
   property: fn(a) -> Nil,
 ) -> Nil {
-  let count = int.max(1, env_int("PROPTEST_COUNT", 1000) * weight / 100)
-  let seed = env_int("PROPTEST_SEED", int.random(1_000_000_000))
+  let budget = case
+    albedo_property.budget(
+      getenv("ALBEDO_PROPERTY_SEED") |> option.from_result,
+      getenv("ALBEDO_PROPERTY_CASES") |> option.from_result,
+      gate_cases,
+    )
+  {
+    Ok(albedo_property.Budget(cases:, ..)) -> int.to_string(cases) <> " cases"
+    // albedo_property.run reports the invalid variables.
+    Error(Nil) -> "invalid budget"
+  }
   reset()
-  io.println(
-    name
-    <> ": "
-    <> int.to_string(count)
-    <> " cases, PROPTEST_SEED="
-    <> int.to_string(seed),
-  )
-  qcheck.run(
-    qcheck.default_config()
-      |> qcheck.with_test_count(count)
-      |> qcheck.with_seed(qcheck.seed(seed)),
-    generator,
-    property,
-  )
+  io.println(name <> ": " <> budget)
+  albedo_property.run(gate_cases, generator, property)
   let coverage =
     counts()
     |> list.map(fn(entry) { entry.0 <> "=" <> int.to_string(entry.1) })
     |> string.join(" ")
-  io.println("  ok" <> case coverage {
-    "" -> ""
-    _ -> "  coverage: " <> coverage
-  })
+  io.println(
+    "  ok"
+    <> case coverage {
+      "" -> ""
+      _ -> "  coverage: " <> coverage
+    },
+  )
 }

@@ -70,7 +70,7 @@ fn show(found: Option(String)) -> String {
 pub fn main() -> Nil {
   proptest.check(
     "profile endpoints agree between the single and bulk readers",
-    100,
+    20,
     case_generator(),
     fn(profiles) {
       let home = "/tmp/albedo-proptest-endpoints-" <> int.to_string(proptest.unique())

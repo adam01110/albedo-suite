@@ -4,10 +4,11 @@
 `api_docs.catalog` must list the daemon's topics, with unknown topics raised as
 host errors. The fake host below answers from the documented contract.
 
-Run with the pinned kernel Python plus this tree's plugin directory:
+Run with the pinned kernel Python and upstream's ``python/`` with this tree's
+plugins over it:
 
-    PYTHONPATH=<upstream python>:src/server/python \
-      python -m unittest test/api_docs_property_test.py -v
+    ALBEDO_PYTHON_SOURCE=<overlaid python> ALBEDO_UPSTREAM_SOURCE=<upstream> \
+      python -m unittest discover -s test -p api_docs_property_test.py -v
 """
 
 from __future__ import annotations
@@ -17,7 +18,12 @@ import importlib
 import unittest
 from typing import Any
 
-from hypothesis import given, settings, strategies as st
+from suite_paths import hypothesis_profiles, use_python_source
+
+cases = hypothesis_profiles().cases
+use_python_source()
+
+from hypothesis import given, settings, strategies as st  # noqa: E402
 
 api_docs_module: Any = importlib.import_module("albedo_plugins.api_docs")
 ApiDocs = api_docs_module.ApiDocs
@@ -50,7 +56,7 @@ class ApiDocsWrapperTests(unittest.IsolatedAsyncioTestCase):
             return reference[topic]
         raise HostError("unavailable")
 
-    @settings(max_examples=100, deadline=None)
+    @settings(max_examples=cases(100))
     @given(topic=st.sampled_from(["agents", "mail"]), repeats=st.integers(1, 3))
     def test_read_returns_complete_text_every_time(self, topic: str, repeats: int) -> None:
         async def drive() -> list[Any]:

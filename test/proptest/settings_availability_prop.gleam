@@ -429,7 +429,7 @@ fn toggle(
 pub fn main() -> Nil {
   proptest.check(
     "providers projection and availability round trip",
-    25,
+    5,
     case_generator(),
     fn(profiles) {
       let home = "/tmp/albedo-proptest-settings-" <> int.to_string(proptest.unique())
@@ -584,7 +584,7 @@ fn apply_edits(
 fn field_patch_property() -> Nil {
   proptest.check(
     "a providers patch overrides only the fields it names",
-    25,
+    5,
     qcheck.bind(
       qcheck.generic_list(saved(), qcheck.bounded_int(1, 3)),
       fn(raw) {

@@ -151,7 +151,7 @@ fn claimed(protocol: types.Protocol, parameters: Json) -> Bool {
 }
 
 pub fn main() -> Nil {
-  proptest.check("strict is claimed iff every reachable object is closed and complete", 100, qcheck.tuple2(node(3), qcheck.bool()), fn(input) {
+  proptest.check("strict is claimed iff every reachable object is closed and complete", 20, qcheck.tuple2(node(3), qcheck.bool()), fn(input) {
     let #(schema, chat) = input
     let protocol = case chat {
       True -> types.ChatCompletions
@@ -169,7 +169,7 @@ pub fn main() -> Nil {
   })
 
   // A tool that does not ask for strict mode never gets it.
-  proptest.check("strict is never claimed for a non-strict tool", 20, node(2), fn(schema) {
+  proptest.check("strict is never claimed for a non-strict tool", 4, node(2), fn(schema) {
     let encoded = request.encode_tools(types.Responses, [types.Tool("t", "", schema.json, False)]) |> json.to_string
     assert json.parse(encoded, decode.list(decode.at(["strict"], decode.bool))) == Ok([False])
   })

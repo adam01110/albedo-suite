@@ -45,8 +45,7 @@
     "lsp_position_proptest.py",
     "monitor_property_test.py",
     "proptest/py_lsp_formatter_rtk.py",
-    "proptest_scripts_test.py",
-    "proptest_tooling_test.py"
+    "update_upstream_property_test.py"
   ],
   "dedicated": [
     "helpers_test.py",
@@ -57,6 +56,8 @@
     "upstream_update_test.py"
   ],
   "support": [
-    "session_stream_support.py"
+    "session_stream_support.py",
+    "suite_paths.py",
+    "updater_support.py"
   ]
 }

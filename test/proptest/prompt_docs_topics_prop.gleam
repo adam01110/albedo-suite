@@ -420,33 +420,33 @@ fn argument_shapes(items: List(Item)) -> Nil {
 pub fn main() -> Nil {
   proptest.check(
     "catalog lists topics in contribution order",
-    100,
+    20,
     items(),
     catalog_order,
   )
   proptest.check(
     "every cataloged topic reads back its complete reference",
-    100,
+    20,
     items(),
     exact_reads,
   )
   proptest.check(
     "near misses of a topic are refused",
-    100,
+    20,
     items(),
     near_miss_reads,
   )
   proptest.check(
     "the block's pointers resolve and its prefix appears once",
-    100,
+    20,
     items(),
     block_pointers,
   )
   proptest.check(
     "references are served whole at every size",
-    100,
+    20,
     sized(),
     whole_references,
   )
-  proptest.check("only a string topic reads", 100, items(), argument_shapes)
+  proptest.check("only a string topic reads", 20, items(), argument_shapes)
 }
