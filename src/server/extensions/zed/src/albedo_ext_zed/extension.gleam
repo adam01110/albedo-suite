@@ -38,9 +38,9 @@ fn resolve(
   use <- rotation.require_provider(context, "zed", "Zed", types.ChatCompletions)
   use #(endpoint, _) <- result.try(access(context.home, context.profile))
   Ok(extension.Upstream(
-    endpoint,
-    types.ChatCompletions,
-    fn(request, on_event) {
+    endpoint:,
+    protocol: types.ChatCompletions,
+    stream: fn(request, on_event) {
       exchange(
         context.home,
         context.profile,
@@ -61,7 +61,7 @@ fn resolve(
         on_event,
       )
     },
-    fn(error) {
+    explain: fn(error) {
       case error {
         types.Refused(types.CredentialRejected, ..) ->
           Some("Zed rejected the token; sign in again with /login zed")
@@ -70,14 +70,14 @@ fn resolve(
         _ -> None
       }
     },
-    fn() { None },
-    fn(_) { [] },
-    types.anthropic_images,
-    extension.NoCeiling,
-    None,
-    None,
-    None,
-    None,
+    account: fn() { None },
+    cache_marks: fn(_) { [] },
+    images: types.anthropic_images,
+    output: extension.NoCeiling,
+    resolved_effort: None,
+    model_info: None,
+    count: None,
+    files: None,
   ))
 }
 
@@ -94,16 +94,16 @@ fn route(
 
 fn login() -> oauth.Login {
   oauth.Login(
-    "zed",
-    "add Zed account",
-    "browser sign-in · automatically renewed inference tokens",
-    oauth.Model,
-    "zed",
-    oauth.Device(native_start),
-    fn(_) { Error("Zed uses native browser sign-in") },
-    fn(_, _, _) { Error("Zed uses native browser sign-in") },
-    native_account,
-    None,
+    provider: "zed",
+    label: "add Zed account",
+    detail: "browser sign-in · automatically renewed inference tokens",
+    kind: oauth.Model,
+    store: "zed",
+    callback: oauth.Device(native_start),
+    authorize: fn(_) { Error("Zed uses native browser sign-in") },
+    exchange: fn(_, _, _) { Error("Zed uses native browser sign-in") },
+    account: native_account,
+    terms: None,
   )
 }
 

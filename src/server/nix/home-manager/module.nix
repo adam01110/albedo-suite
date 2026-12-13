@@ -222,7 +222,7 @@ in {
       default = {};
       example = lib.literalExpression "{ review = ./skills/review; }";
       description = ''
-        Skill directories to link under ~/.albedo/skills when the client or
+        Skill directories to link under the Albedo home's skills when the client or
         service is enabled. Each directory must contain SKILL.md, whose frontmatter
         name matches the attribute name. Resources and scripts stay with the skill.
         Use pkgs.writeTextDir "SKILL.md" for inline content. Skill contents
@@ -281,7 +281,7 @@ in {
       '';
       description = ''
         Native JSON objects for config.json, extensions.json, capabilities.json,
-        and picker.json under ~/.albedo, keyed by basename without .json.
+        and picker.json in {option}`services.albedo.home`, keyed by basename without .json.
         Activation merges declared values recursively over the existing files.
         Undeclared keys survive, arrays are replaced, and removing a declaration
         leaves its last stored value. Values enter the world-readable Nix store,

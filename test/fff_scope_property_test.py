@@ -31,7 +31,7 @@ from pathlib import Path
 from hypothesis import HealthCheck, assume, given, settings, strategies as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fff_test import DaemonRpc, module  # noqa: E402
+from fff_test import DaemonRpc, module, search  # noqa: E402
 
 EXAMPLES = int(os.environ.get("ALBEDO_FFF_SCOPE_EXAMPLES", "40"))
 IGNORED = {
@@ -169,7 +169,7 @@ class Harness:
         self.rpc_temp = tempfile.TemporaryDirectory()
         self.rpc = DaemonRpc()
         self.loop.run_until_complete(self.rpc.start(Path(self.rpc_temp.name)))
-        module._fff = module._FFF(self.rpc)
+        search.worker = search.Worker(self.rpc)
         self.files = module.Files()
 
     def build(self, paths):
@@ -533,7 +533,9 @@ class ScopeRequestTests(unittest.TestCase):
         self.temp.cleanup()
 
     def scope(self, glob):
-        return module._fff_scope(self.root, glob, hidden=False, limit=10)
+        return search.scope(
+            self.root, module._globs(glob), hidden=False, limit=10
+        )
 
     def test_only_a_wildcard_free_single_glob_becomes_native(self):
         self.assertEqual(self.scope("src/main.txt")["nativeGlob"], "src/main.txt")
@@ -568,11 +570,11 @@ class ScopeRequestTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "braces and escapes"):
                     self.scope(glob)["filters"]
         with self.assertRaisesRegex(ValueError, "hidden=True"):
-            module._fff_scope(self.root, None, hidden=True, limit=10)
+            search.scope(self.root, [], hidden=True, limit=10)
         for limit in (0, 10001):
             with self.subTest(limit=limit):
                 with self.assertRaisesRegex(ValueError, "max_results"):
-                    module._fff_scope(self.root, None, hidden=False, limit=limit)
+                    search.scope(self.root, [], hidden=False, limit=limit)
 
 
 def tearDownModule():

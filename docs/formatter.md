@@ -8,7 +8,10 @@ layer; see the [retirement notes](development.md#temporary-compatibility-layers)
 ## Workflow
 
 Successful local `files.write()` and `files.edit()` calls track paths without
-running a formatter or starting a language server. After completing edits and
+running a formatter or starting a language server. The formatter, linter and
+LSP plugins register their trackers with the suite's `albedo_check.py`, which
+runs `files.check()`; retiring one removes its plugin and registration, not
+code in `files.py`. After completing edits and
 any manual formatter runs, call:
 
 ```python

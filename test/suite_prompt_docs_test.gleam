@@ -2,9 +2,12 @@ import albedo/composition/prompt_docs
 import albedo/kernel/base as python
 import albedo_ext_agents/extension as agents
 import albedo_ext_browser/extension as browser
+import albedo_ext_files/extension as files
 import albedo_ext_mail/extension as mail
+import albedo_ext_memory/extension as memory
 import albedo_ext_paperclips/extension as paperclips
 import albedo_ext_remote/extension as remote
+import albedo_ext_run/extension as run
 import albedo_ext_schedule/extension as schedule
 import albedo_sdk/extension
 import albedo_sdk/host
@@ -23,6 +26,7 @@ fn item(name: String, text: String) -> extension.Prepared {
 }
 
 pub fn main() -> Nil {
+  overrides_match_upstream()
   let actual =
     [
       python.contribution(),
@@ -124,3 +128,27 @@ pub fn main() -> Nil {
 
 @external(erlang, "gleam_stdlib", "identity")
 fn unused_context(value: Nil) -> host.Context
+
+/// Each suite override names text upstream's extension still declares, and
+/// the composed instructions carry the suite's wording instead.
+fn overrides_match_upstream() -> Nil {
+  let declared =
+    [files.extension(), memory.extension(), run.extension()]
+    |> list.flat_map(fn(ext) {
+      list.map(extension.declared(ext), fn(value) {
+        extension.Prepared(ext.name, value)
+      })
+    })
+  list.each(prompt_docs.overrides, fn(entry) {
+    let #(name, upstream, suite) = entry
+    let assert Ok(found) =
+      list.find(declared, fn(item) {
+        item.extension == name
+        && string.contains(item.value.instructions, upstream)
+      })
+      as {
+        "upstream rewrote the " <> name <> " instructions; merge the override"
+      }
+    assert string.contains(prompt_docs.instructions([found]), suite)
+  })
+}

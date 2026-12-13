@@ -74,7 +74,7 @@ async function request(q) {
   const eligible = (p) => {
     if (
       (q.file && p !== q.file) ||
-      (!q.hidden && p.split("/").some((s) => s.startsWith(".")))
+      p.split("/").some((s) => s.startsWith("."))
     )
       return false;
     let allowed = !filters.some((g) => g.include);

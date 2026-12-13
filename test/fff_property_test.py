@@ -216,14 +216,13 @@ class Harness:
         self.directory = tempfile.mkdtemp(prefix="fff-property-rpc-")
         self.rpc = DaemonRpc()
         self.run(self.rpc.start(Path(self.directory)))
-        module._fff = module._FFF(self.rpc)
+        fff_test.search.worker = fff_test.search.Worker(self.rpc)
         self.files = module.Files()
 
     def run(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(300)
 
     async def stop(self):
-        await self.files.close()
         await self.rpc.close()
 
     def shutdown(self):
@@ -670,7 +669,6 @@ class StdioPropertyTests(unittest.TestCase):
             "root": root,
             "query": "needle",
             "filters": [],
-            "hidden": False,
             "limit": limit,
             "context": 0,
         })

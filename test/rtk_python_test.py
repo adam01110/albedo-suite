@@ -21,15 +21,19 @@ import albedo_rtk
 
 class RtkRoutingTests(unittest.TestCase):
     def test_agent_instructions_do_not_expose_routing(self):
-        extension = (
+        # The run instructions are upstream's, with the suite's wording applied
+        # by the prompt_docs overrides.
+        prompt_docs = (
             Path(__file__).resolve().parents[1]
-            / "src/server/extensions/run/src/albedo_ext_run/extension.gleam"
+            / "src/server/apps/albedo/src/albedo/composition/prompt_docs.gleam"
         )
-        if not extension.exists():
+        if not prompt_docs.exists():
             self.skipTest("source overlay is unavailable")
-        _, marker, instructions = extension.read_text().partition("const instructions =")
-        self.assertTrue(marker, "run extension instructions moved")
-        self.assertNotIn("rtk", instructions.partition("pub fn extension")[0].lower())
+        _, marker, overrides = prompt_docs.read_text().partition(
+            "pub const overrides ="
+        )
+        self.assertTrue(marker, "instruction overrides moved")
+        self.assertNotIn("rtk", overrides.partition("\n]\n")[0].lower())
 
     def test_supported_grammar(self):
         for argv in (

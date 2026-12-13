@@ -3,6 +3,8 @@
 Set `services.albedo.mcp.lazy = true` to defer connections until requested.
 The Home Manager option defaults to true. Without Home Manager, Albedo keeps
 upstream eager discovery when `mcp.lazy` is absent or false in `extensions.json`.
+`mcp.lazy` and `mcp.idleTimeoutMs` are declared settings of the MCP section, so
+the settings view shows and validates them.
 
 ## Discovering and using servers
 
@@ -80,7 +82,9 @@ nothing.
 Set a timeout to zero to disable cleanup. Without Home Manager, configure
 `mcp.idleTimeoutMs` and `mcp.servers.<name>.idleTimeoutMs` in
 `extensions.json`; the default is zero. Timeouts are lazy-mode-only and accept
-integer milliseconds from zero to 3600000. A session reload starts empty.
+integer milliseconds from zero to 3600000. Server descriptions and timeouts are
+checked when a server is saved and when a lazy session prepares; eager sessions
+ignore them. A session reload starts empty.
 
 Lazy mode does not probe or reconnect servers in the background. Retry a failed
 load explicitly. If a connection drops unexpectedly (rather than idle cleanup),
@@ -94,8 +98,9 @@ dispatched call, and MCP calls in that session do not run in parallel.
 
 Queued requests belong to their requesting Erlang process. If it dies before
 execution, the manager discards the request without loading or calling a
-server. Calls also check ownership immediately before transport dispatch, so
-caller death during an idle reconnect prevents the pending operation. Reconnection
+server. Calls also check ownership after any idle reconnect and just before
+dispatch, so caller death during an idle reconnect prevents the pending
+operation. Dispatch itself uses upstream's timed dispatch. Reconnection
 already in progress may finish and retain its catalogue. Closing the session is
 cleanup and still runs if its requester dies. Once dispatched, caller death does
 not undo or replay an operation; its effects may be unknown. Inspect effects

@@ -1844,9 +1844,10 @@ def _encode_arg(value: object) -> object:
 def _remote_path(connection: RemoteConnection, path: str) -> str:
     """The remote spelling of a workspace path; anything else passes through.
 
-    Membership is decided by path boundary, not string prefix: a sibling whose
-    name merely starts with the workspace's is not inside it. A workspace at the
-    filesystem root maps nothing, since every absolute path is under root.
+    `..` segments are resolved before the workspace test, so a path that
+    leaves the workspace keeps its meaning. A workspace at the filesystem root
+    maps nothing, since every absolute path is under root. A relative path is
+    already relative to the remote kernel's cwd, the workspace.
     """
     remote_cwd = connection.target.get("remote_cwd")
     if not remote_cwd:

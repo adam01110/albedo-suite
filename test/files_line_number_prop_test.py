@@ -40,6 +40,8 @@ SOURCE = (
     else Path(__file__).resolve().parents[1]
     / "src/server/python/albedo_plugins/files.py"
 )
+# The suite's kernel modules beside the tested files.py, after CORE.
+sys.path.append(str(SOURCE.parents[1]))
 spec = importlib.util.spec_from_file_location("line_numbers_tested", SOURCE)
 assert spec is not None and spec.loader is not None
 module: Any = importlib.util.module_from_spec(spec)
@@ -134,12 +136,11 @@ class FindLineNumberProperties(unittest.TestCase):
         self.loop = asyncio.new_event_loop()
         self.rpc = fff_test.DaemonRpc()
         self.loop.run_until_complete(self.rpc.start(Path(self.rpc_temp.name)))
-        module._fff = module._FFF(self.rpc)
+        fff_test.search.worker = fff_test.search.Worker(self.rpc)
         self.files = module.Files()
         self.case = 0
 
     def tearDown(self) -> None:
-        self.loop.run_until_complete(self.files.close())
         self.loop.run_until_complete(self.rpc.close())
         self.loop.close()
         self.rpc_temp.cleanup()

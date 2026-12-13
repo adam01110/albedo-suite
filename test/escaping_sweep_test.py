@@ -8,7 +8,7 @@ upstream ``python/`` tree with this suite's ``src/server/python`` overlaid:
 
 Properties and their oracles:
 
-- ``files._path_regex`` must agree with an independent recursive glob matcher
+- ``albedo_fff_search.path_regex`` must agree with an independent recursive glob matcher
   over ``*``, ``?``, ``**`` and literal segments.
 """
 
@@ -29,6 +29,7 @@ SOURCE = Path(
 # Appended, so a PYTHONPATH tree under test wins over this checkout's sources.
 sys.path.append(str(SOURCE))
 
+import albedo_fff_search as search  # noqa: E402
 import albedo_plugins.files as files_module  # noqa: E402
 
 
@@ -97,12 +98,12 @@ def paths(draw):
 
 
 class GlobSegmentTests(unittest.TestCase):
-    """`_path_regex` is the FFF name filter, so it must match the documented glob."""
+    """`path_regex` is the FFF name filter, so it must match the documented glob."""
 
     @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
     @given(pattern=glob_patterns(), name=paths())
     def test_regex_agrees_with_segment_matcher(self, pattern, name):
-        regex = files_module._path_regex(pattern)
+        regex = search.path_regex(pattern)
         self.assertEqual(
             re.fullmatch(regex, name) is not None,
             expected_match(pattern, name),
@@ -182,10 +183,10 @@ class FindQueryEscapingTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.previous = files_module._fff
+        self.previous = search.worker
         self.fff = _RecordingFFF()
-        files_module._fff = self.fff
-        self.addCleanup(setattr, files_module, "_fff", self.previous)
+        search.worker = self.fff
+        self.addCleanup(setattr, search, "worker", self.previous)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = directory.name

@@ -2,7 +2,7 @@
 
 The documented contract, quoted from ``src/server/python/albedo_plugins/files.py``:
 
-- ``_path_regex``: "Segment-aware root-relative globs; ** crosses directory
+- ``path_regex``: "Segment-aware root-relative globs; ** crosses directory
   boundaries."
 - refusal: "FFF compatibility glob supports *, ?, [], **; braces and escapes
   are unsupported" (ValueError)
@@ -70,11 +70,14 @@ SOURCE = (
 CORE = os.environ.get("ALBEDO_PYTHON_SOURCE")
 if CORE:
     sys.path.insert(0, CORE)
+# The suite's kernel modules beside the tested files.py, after CORE.
+sys.path.append(str(SOURCE.parents[1]))
 spec = importlib.util.spec_from_file_location("glob_files_tested", SOURCE)
 assert spec is not None and spec.loader is not None
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
+search = sys.modules["albedo_fff_search"]
 
 # Production copies class bodies into the regex, which raises these.
 warnings.simplefilter("ignore", FutureWarning)
@@ -261,7 +264,7 @@ def prop_accepted_patterns_compile(pattern):
     """Every accepted pattern yields a regex that compiles."""
     counted("compile")
     try:
-        translated = module._path_regex(pattern)
+        translated = search.path_regex(pattern)
     except ValueError:
         return
     re.compile(translated)
@@ -275,12 +278,12 @@ def prop_escapes_and_braces_are_refused(pattern):
         return
     counted("refusal")
     try:
-        module._path_regex(pattern)
+        search.path_regex(pattern)
     except ValueError:
         return
     raise AssertionError(
         f"accepted pattern with an escape or brace: {pattern!r} -> "
-        f"{module._path_regex(pattern)!r}"
+        f"{search.path_regex(pattern)!r}"
     )
 
 
@@ -295,7 +298,7 @@ def prop_matches_reference(path, pattern):
     if "[^" in pattern or "[!^" in pattern:
         return
     try:
-        translated = module._path_regex(pattern)
+        translated = search.path_regex(pattern)
     except ValueError:
         return
     try:
@@ -316,10 +319,10 @@ def prop_matches_reference(path, pattern):
 def prop_translation_is_deterministic(path, pattern):
     """Translating the same pattern twice gives the same regex."""
     try:
-        first = module._path_regex(pattern)
+        first = search.path_regex(pattern)
     except ValueError:
         return
-    assert first == module._path_regex(pattern)
+    assert first == search.path_regex(pattern)
 
 
 @given(st.text(alphabet="ab09", min_size=0, max_size=2), st.sampled_from(["]", "a", "0"]))
@@ -328,7 +331,7 @@ def prop_leading_bracket_is_a_member(body, char):
     """A ']' directly after '[' is a literal member, so '[]]' matches ']'."""
     counted("leading-bracket")
     pattern = "[]" + body + "]"
-    translated = module._path_regex(pattern)
+    translated = search.path_regex(pattern)
     expected = char == "]" or char in body
     assert (re.fullmatch(translated, char) is not None) == expected, (
         f"pattern={pattern!r} regex={translated!r} char={char!r}"
@@ -346,7 +349,7 @@ def prop_negated_classes_stay_inside_one_segment(left, body, right):
     counted("negated-class")
     pattern = left + "[!" + body + "]" + right
     path = left + "/" + right
-    translated = module._path_regex(pattern)
+    translated = search.path_regex(pattern)
     assert re.fullmatch(translated, path) is None, (
         f"pattern={pattern!r} regex={translated!r} consumed a separator of {path!r}"
     )
@@ -360,7 +363,7 @@ def prop_ranges_match_their_bounds(low, high):
     counted("range")
     if low > high:
         low, high = high, low
-    translated = module._path_regex("[" + low + "-" + high + "]")
+    translated = search.path_regex("[" + low + "-" + high + "]")
     middle = chr((ord(low) + ord(high)) // 2)
     for inside in (low, middle, high):
         assert re.fullmatch(translated, inside), (low, high, inside, translated)
@@ -400,7 +403,7 @@ def check_reference_against_pathlib(path, pattern):
 def test_leading_caret_is_ambiguous():
     """A leading '^' in a class: shells negate, fnmatch treats it literally."""
     return {
-        "production": module._path_regex("[^a]"),
+        "production": search.path_regex("[^a]"),
         "fnmatch": fnmatch.translate("[^a]"),
         "reference": ref_match("^", "[^a]"),
     }

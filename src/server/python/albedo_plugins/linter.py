@@ -2,8 +2,12 @@
 
 import os
 
+import albedo_check
 import albedo_linter
 from albedo_api import PythonApi
+
+# A loaded plugin tracks files edits for files.check.
+albedo_check.CHECKERS.linting = albedo_linter
 
 
 async def setup(api: PythonApi) -> dict[str, object]:

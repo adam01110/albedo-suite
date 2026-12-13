@@ -18,7 +18,7 @@ import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/int
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None}
 import gleam/order
 import gleam/result
 import gleam/set

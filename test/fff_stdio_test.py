@@ -86,7 +86,6 @@ exports.FileFinder = { create: () => {
                     "root": root or self.temp.name,
                     "query": query,
                     "filters": [],
-                    "hidden": False,
                     "limit": limit,
                     "context": 0,
                 },

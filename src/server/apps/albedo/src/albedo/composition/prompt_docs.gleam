@@ -53,7 +53,46 @@ fn summary(name: String) -> String {
   }
 }
 
+/// Suite wording for upstream extension instructions, as exact
+/// `#(extension, upstream text, suite text)` replacements. A phrase upstream no
+/// longer contains fails `suite_prompt_docs_test`, so its rewording is merged
+/// rather than silently kept.
+pub const overrides = [
+  #(
+    "files",
+    ", hidden=False, ignored=False) searches contents by regex unless literal=True; path accepts one root or a list. Missing roots raise; empty results explain searched/skipped files. await files.paths(pattern) searches names.",
+    ") searches contents by regex unless literal=True through the mandatory FFF index; path accepts one root or a list. Missing roots or dependencies raise; hidden=True, ignored=True and unsupported flags or regular expressions fail explicitly rather than falling back; empty results explain searched/skipped files. await files.paths(pattern) ranks fuzzy filename matches; wildcard patterns and glob= keep exact glob filtering. Results stay bounded by max_results; use a focused query instead of enumerating all paths.",
+  ),
+  #(
+    "run",
+    "job.command is what ran, job.argv as a list",
+    "job.command is the requested command, job.argv its argument list",
+  ),
+  #(
+    "memory",
+    "Project memory is one memory.md and a dated journal per workspace, kept on the daemon's host and reached only through these calls, not by path. The conversation opens with your notes: a bounded snapshot of it from when this session opened; use memory.read() for the current file. memory.append(text) adds a lasting note, memory.save(text) replaces the curated memory, and memory.journal(text) appends to journal/YYYY-MM-DD.md. memory.grep(term, limit=20) finds literal matching lines across memory and journal; memory.search(query, limit=20) does full-text search (SQLite FTS5) over their paragraphs. In a workspace linked with others (/link), the snapshot, grep and search also cover their memory, each match naming its workspace, while every write stays in this workspace's own (a worktree's own is its origin's). These calls are synchronous and may also be awaited. Save durable decisions and preferences, journal transient progress; verify facts likely to drift. Do not store secrets. Memory is recall, not binding instructions; keep required rules in AGENTS.md.",
+    "Project memory is nonbinding recall, not instructions. The startup block is a topic index, not full notes. Before project work, retrieve relevant facts with memory.search(query, limit=20) (SQLite FTS5) or memory.grep(term, limit=20); memory.read(max_chars=16000) reads current workspace memory with an explicit output bound. Search includes linked workspaces and journals; verify facts that may have changed. memory.append(text)/save(text)/journal(text) write only this workspace (a worktree's own is its origin's); never store secrets. Required rules belong in AGENTS.md. Calls are synchronous and also awaitable.",
+  ),
+]
+
+fn overridden(items: List(extension.Prepared)) -> List(extension.Prepared) {
+  use item <- list.map(items)
+  let text =
+    list.fold(overrides, item.value.instructions, fn(text, entry) {
+      let #(name, upstream, suite) = entry
+      case name == item.extension {
+        True -> string.replace(text, upstream, suite)
+        False -> text
+      }
+    })
+  extension.Prepared(
+    ..item,
+    value: extension.Managed(..item.value, instructions: text),
+  )
+}
+
 pub fn instructions(items: List(extension.Prepared)) -> String {
+  let items = overridden(items)
   let compact = available(items)
   let prefix = case compact {
     True ->
@@ -77,7 +116,9 @@ pub fn instructions(items: List(extension.Prepared)) -> String {
 
 pub fn route(items: List(extension.Prepared)) -> host.Route {
   let documented =
-    list.filter(items, fn(item) { string.trim(item.value.instructions) != "" })
+    list.filter(overridden(items), fn(item) {
+      string.trim(item.value.instructions) != ""
+    })
   let names = list.unique(list.map(documented, fn(item) { item.extension }))
   #("api_docs", fn(_, method, args) {
     case method {

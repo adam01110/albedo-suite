@@ -85,9 +85,13 @@ the nixpkgs `fff` terminal file manager is unrelated.
 
 RTK support is deliberately an explicit verified argument grammar, not blind
 `rtk rewrite` shell-text evaluation. Update that grammar and integration tests
-when changing RTK. The upstream checksum gate also covers replaced run/files
-modules and their tool instructions. An Albedo update must merge upstream
-changes before refreshing those checksums.
+when changing RTK. The upstream checksum gate also covers the replaced run and
+files modules. FFF search itself lives in the suite's `albedo_fff_search.py`
+and `albedo_ext_files/fff.gleam`; the files, run and memory tool instructions
+keep upstream's text, with suite wording applied as exact replacements in
+`prompt_docs.gleam` that `test/suite_prompt_docs_test.gleam` checks against
+upstream. An Albedo update must merge upstream changes before refreshing those
+checksums.
 
 Broad path listings materialize 1000 native metadata records before applying
 the requested result cap. Smaller native pages change FFF tie ordering; the

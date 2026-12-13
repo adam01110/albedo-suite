@@ -1,7 +1,7 @@
 -module(albedo_zed_auth).
 -include_lib("public_key/include/public_key.hrl").
 -export([access_account/2, accounts/1, binding/2, start/0, account/1, access/2, reject/3, refresh_rejected_token/2, decrypt/3,
-         identity/3, request/4, read_response/2, read_body/2, jwt_expiry/1, open/5, with_lock/3]).
+         identity/3, request/4, read_response/2, read_body/2, read_bytes/3, jwt_expiry/1, open/5, with_lock/3]).
 
 -define(ORIGIN, <<"https://cloud.zed.dev">>).
 -define(SIGN_IN, <<"https://zed.dev/native_app_signin">>).
@@ -237,7 +237,7 @@ request(_, _, _, _) -> {error, <<"Untrusted Zed account endpoint">>}.
 
 read_response(Connection, Deadline) ->
     case albedo_http:receive_until(Connection, Deadline) of
-        {ok, {headers, 200, _, false}} -> body(Connection, Deadline, [], 0);
+        {ok, {headers, 200, _, false}} -> read_body(Connection, Deadline);
         %% A revoked or replaced sign-in is answered 401; only a new sign-in
         %% can mint another credential.
         {ok, {headers, 401, _, _}} ->
@@ -248,17 +248,25 @@ read_response(Connection, Deadline) ->
     end.
 
 %% The body of a 200 answer, for callers that read the status themselves.
-read_body(Connection, Deadline) -> body(Connection, Deadline, [], 0).
+read_body(Connection, Deadline) ->
+    case read_bytes(Connection, Deadline, ?LIMIT) of
+        {ok, Body} ->
+            try json:decode(Body) of
+                Map when is_map(Map) -> {ok, Map};
+                _ -> {error, <<"Invalid Zed account JSON">>}
+            catch _:_ -> {error, <<"Invalid Zed account JSON">>} end;
+        Error -> Error
+    end.
 
-body(Connection, Deadline, Chunks, Size) ->
+%% The whole body, at most Limit bytes, before Deadline.
+read_bytes(Connection, Deadline, Limit) -> bytes(Connection, Deadline, Limit, [], 0).
+
+bytes(Connection, Deadline, Limit, Chunks, Size) ->
     case albedo_http:receive_until(Connection, Deadline) of
-        {ok, {data, Bytes, Final}} when Size + byte_size(Bytes) =< ?LIMIT ->
+        {ok, {data, Bytes, Final}} when Size + byte_size(Bytes) =< Limit ->
             case Final of
-                false -> body(Connection, Deadline, [Bytes | Chunks], Size + byte_size(Bytes));
-                true -> try json:decode(iolist_to_binary(lists:reverse([Bytes | Chunks]))) of
-                    Map when is_map(Map) -> {ok, Map};
-                    _ -> {error, <<"Invalid Zed account JSON">>}
-                catch _:_ -> {error, <<"Invalid Zed account JSON">>} end
+                false -> bytes(Connection, Deadline, Limit, [Bytes | Chunks], Size + byte_size(Bytes));
+                true -> {ok, iolist_to_binary(lists:reverse([Bytes | Chunks]))}
             end;
         _ -> {error, <<"Zed account response exceeded its size or time budget">>}
     end.

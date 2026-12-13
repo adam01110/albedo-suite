@@ -28,11 +28,14 @@ SOURCE = (
     else Path(__file__).resolve().parents[1]
     / "src/server/python/albedo_plugins/files.py"
 )
+# The suite's kernel modules beside the tested files.py, after CORE.
+sys.path.append(str(SOURCE.parents[1]))
 spec = importlib.util.spec_from_file_location("fff_files_tested", SOURCE)
 assert spec is not None and spec.loader is not None
 module: Any = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
+search: Any = sys.modules["albedo_fff_search"]
 
 
 ERLANG = os.environ.get("ALBEDO_FFF_ERLANG") or str(
@@ -153,11 +156,10 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.rpc_temp = tempfile.TemporaryDirectory()
         self.rpc = DaemonRpc()
         await self.rpc.start(Path(self.rpc_temp.name))
-        module._fff = module._FFF(self.rpc)
+        search.worker = search.Worker(self.rpc)
         self.files = module.Files()
 
     async def asyncTearDown(self):
-        await self.files.close()
         await self.rpc.close()
         self.rpc_temp.cleanup()
         self.temp.cleanup()
@@ -290,7 +292,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_external_changes_edits_deletion_and_index_reuse(self):
         await self.files.paths(path=str(self.root))
-        worker_pid = module._fff.worker_pid
+        worker_pid = search.worker.worker_pid
         self.files.write(str(self.root / "new.txt"), "brand new\n")
         self.assertEqual(
             len(await self.files.find("brand new", str(self.root), literal=True)), 1
@@ -306,7 +308,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(
             await self.files.find("external update", str(self.root), literal=True)
         )
-        self.assertEqual(module._fff.worker_pid, worker_pid)
+        self.assertEqual(search.worker.worker_pid, worker_pid)
 
     async def test_unsupported_flags_regex_and_missing_root(self):
         for flag in ("hidden", "ignored"):
@@ -509,7 +511,7 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             ),
             self.assertRaisesRegex(RuntimeError, "daemon RPC unavailable"),
         ):
-            await module._FFF().request({"op": "paths"})
+            await search.Worker().request({"op": "paths"})
 
     async def test_remote_target_is_forwarded_without_mutating_payload(self):
         seen = []
@@ -518,10 +520,10 @@ class FffTests(unittest.IsolatedAsyncioTestCase):
             seen.append((method, payload))
             return {"workerPid": 42, "items": []}
 
-        with patch.dict(os.environ, {"ALBEDO_REMOTE_TARGET": "local"}):
-            adapter = module._FFF(host)
+        adapter = search.Worker(host)
         payload = {"op": "paths"}
-        self.assertEqual(await adapter.request(payload), {"items": []})
+        with patch.dict(os.environ, {"ALBEDO_REMOTE_TARGET": "local"}):
+            self.assertEqual(await adapter.request(payload), {"items": []})
         self.assertEqual(seen, [("files.fff", {"op": "paths", "_fff_target": "local"})])
         self.assertEqual(payload, {"op": "paths"})
         self.assertEqual(adapter.worker_pid, 42)
@@ -531,7 +533,7 @@ class GlobCharacterClassTests(unittest.TestCase):
     """Glob classes follow shell member rules and never reach the worker invalid."""
 
     def matches(self, pattern, name):
-        return re.fullmatch(module._path_regex(pattern), name) is not None
+        return re.fullmatch(search.path_regex(pattern), name) is not None
 
     def test_class_members_follow_shell_rules(self):
         self.assertTrue(self.matches("[]]", "]"))
@@ -552,16 +554,16 @@ class GlobCharacterClassTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     ValueError, "braces and escapes are unsupported"
                 ):
-                    module._path_regex(pattern)
+                    search.path_regex(pattern)
 
     def test_class_patterns_stay_compilable(self):
         for pattern in ("[]]", "[]a]", "[!]]", "[[]", "[a-z]", "[!a-z]", "[a-]"):
             with self.subTest(pattern=pattern):
-                re.compile(module._path_regex(pattern))
+                re.compile(search.path_regex(pattern))
         for pattern in ("[9-0]", "[z-a]"):
             with self.subTest(pattern=pattern):
                 with self.assertRaisesRegex(ValueError, "invalid glob character class"):
-                    module._path_regex(pattern)
+                    search.path_regex(pattern)
 
 
 

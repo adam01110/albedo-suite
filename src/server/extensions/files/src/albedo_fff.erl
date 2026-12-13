@@ -1,6 +1,6 @@
 -module(albedo_fff).
 -behaviour(gen_server).
--export([search/4, search/5, remote/1, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([search/4, search/5, remote/1, host/1, init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -define(TIMEOUT, 30000).
 -define(BOUND, 8388608).
@@ -27,12 +27,15 @@ search(_, _, _, _, _) -> {error, <<"invalid FFF arguments">>}.
 %% The files package cannot import core's ssh module, so its host lookup is
 %% resolved when called: {Target, ssh argv, agent socket} or a hosts failure.
 remote(Target) ->
-    case 'albedo@workspace@ssh':ready(Target, ?TIMEOUT) of
-        {ok, {host, Key, _, _, _, _, {commands, Argv, _, _, _, _, _, Auth}}} ->
-            {ok, {Key, Argv, Auth}};
-        {error, _} = Error ->
-            Error
-    end.
+    host('albedo@workspace@ssh':ready(Target, ?TIMEOUT)).
+
+%% Core's ssh.Host and ssh.Commands records, matched by field position;
+%% test/proptest/fff_host_prop.gleam builds them by label, so a changed
+%% record fails there rather than as an unavailable worker.
+host({ok, {host, Key, _, _, _, _, {commands, Argv, _, _, _, _, _, Auth}}}) ->
+    {ok, {Key, Argv, Auth}};
+host({error, _} = Error) ->
+    Error.
 
 ensure() ->
     case gen_server:start({local, ?MODULE}, ?MODULE, registry, []) of

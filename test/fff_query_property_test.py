@@ -163,7 +163,7 @@ class Worker:
     async def boot(self) -> None:
         self.rpc = fff_test.DaemonRpc()
         await self.rpc.start(Path(self.rpc_temp.name))
-        module._fff = module._FFF(self.rpc)
+        fff_test.search.worker = fff_test.search.Worker(self.rpc)
         self.files = module.Files()
 
     def write(self, files: dict[str, str]) -> None:
@@ -202,7 +202,6 @@ class Worker:
 
     def close(self) -> None:
         if self.files is not None:
-            self.call(self.files.close())
             self.call(self.rpc.close())
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(10)

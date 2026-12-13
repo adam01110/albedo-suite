@@ -34,19 +34,13 @@ fetch(Id, Access) ->
 %% Any status is answered as itself; only a 200 has a body worth reading.
 status(Connection, Deadline) ->
     case albedo_http:receive_until(Connection, Deadline) of
-        {ok, {headers, 200, _, _}} -> body(Connection, Deadline, [], 0);
+        {ok, {headers, 200, _, _}} ->
+            case albedo_zed_auth:read_bytes(Connection, Deadline, ?CAP) of
+                {ok, Body} -> {ok, {200, Body}};
+                Error -> Error
+            end;
         {ok, {headers, Status, _, _}} -> {ok, {Status, <<>>}};
         _ -> {error, <<"Invalid Zed account response">>}
-    end.
-
-body(Connection, Deadline, Acc, Size) ->
-    case albedo_http:receive_until(Connection, Deadline) of
-        {ok, {data, Bytes, Final}} when Size + byte_size(Bytes) =< ?CAP ->
-            case Final of
-                false -> body(Connection, Deadline, [Bytes | Acc], Size + byte_size(Bytes));
-                true -> {ok, {200, iolist_to_binary(lists:reverse([Bytes | Acc]))}}
-            end;
-        _ -> {error, <<"Zed account response exceeded its size or time budget">>}
     end.
 
 %% The credential rides in a header, so each part is one printable run of its

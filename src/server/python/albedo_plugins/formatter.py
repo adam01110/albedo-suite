@@ -2,8 +2,12 @@
 
 import os
 
+import albedo_check
 import albedo_formatter
 from albedo_api import PythonApi
+
+# A loaded plugin tracks files edits for files.check.
+albedo_check.CHECKERS.formatting = albedo_formatter
 
 
 async def setup(api: PythonApi) -> dict[str, object]:

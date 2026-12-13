@@ -1,9 +1,12 @@
 """Local LSP binding and deferred diagnostics for successful files edits."""
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
+import albedo_check
 from albedo_api import PythonApi
 from albedo_lsp import Lsp
 
@@ -39,6 +42,13 @@ async def finish(
     if _STATE.manager is None:
         return {"ok": True, "error": "", "feedback": ""}
     return await _STATE.manager.finish(paths, details=details)
+
+
+# A loaded plugin tracks files edits for files.check; this module's
+# functions are the tracker the protocol describes.
+# A module loaded outside sys.modules, as by a test, registers nothing.
+if (tracker := sys.modules.get(__name__)) is not None:
+    albedo_check.CHECKERS.diagnostics = cast("albedo_check.Reader", tracker)  # noqa: AL027
 
 
 async def setup(api: PythonApi) -> dict[str, object]:

@@ -107,12 +107,11 @@ class ToolBackendsTests(unittest.TestCase):
         first = self.session
         code = (
             f"assert len(await files.find('BACKEND_NEEDLE', {str(self.root)!r})) == 1\n"
-            "fff = sys.modules['albedo_plugins.files']._fff\n"
+            "fff = sys.modules['albedo_fff_search'].worker\n"
             "print('BACKEND_VERIFIED', fff.worker_pid)"
         )
         self.execute(code)
         pid = self.last_output.split("BACKEND_VERIFIED ")[1].strip()
-        self.execute("await files.close()\nprint('BACKEND_VERIFIED')")
         self.code = "os._exit(0)"
         self.app.prompt(first, "Release first kernel").close()
         self.app.idle(first)
@@ -126,7 +125,7 @@ class ToolBackendsTests(unittest.TestCase):
     def test_fff_worker_recovers_after_crash(self):
         code = (
             f"await files.paths(path={str(self.root)!r})\n"
-            "print('BACKEND_VERIFIED', sys.modules['albedo_plugins.files']._fff.worker_pid)"
+            "print('BACKEND_VERIFIED', sys.modules['albedo_fff_search'].worker.worker_pid)"
         )
         self.execute(code)
         old_pid = int(self.last_output.split("BACKEND_VERIFIED ")[1].strip())
@@ -153,12 +152,12 @@ class ToolBackendsTests(unittest.TestCase):
         self.app.restart()
         code = (
             f"await files.paths(path={str(self.root)!r})\n"
-            "local_pid = sys.modules['albedo_plugins.files']._fff.worker_pid\n"
+            "local_pid = sys.modules['albedo_fff_search'].worker.worker_pid\n"
             "rem = await remote.connect('local')\n"
             f"assert len(await rem.files.find('BACKEND_NEEDLE', {str(self.root)!r})) == 1\n"
-            "plugin = sys.modules['albedo_plugins.files']\n"
-            f"payload = {{**plugin._fff_scope(Path({str(self.root)!r}), None, hidden=False, limit=10), 'op': 'paths', 'query': '', 'name': None, '_fff_target': 'local'}}\n"
-            "result = await plugin._fff.host('files.fff', payload)\n"
+            "search = sys.modules['albedo_fff_search']\n"
+            f"payload = {{**search.scope(Path({str(self.root)!r}), [], hidden=False, limit=10), 'op': 'paths', 'query': '', 'name': None, '_fff_target': 'local'}}\n"
+            "result = await search.worker.host('files.fff', payload)\n"
             "assert result['workerPid'] != local_pid\n"
             "print('BACKEND_VERIFIED', result['workerPid'])"
         )
