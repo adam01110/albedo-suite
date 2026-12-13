@@ -2,13 +2,12 @@
   perSystem = {
     # keep-sorted start
     pkgs,
-    system,
+    upstreamPkgs,
     # keep-sorted end
     ...
   }: let
     inherit (pkgs) mkShell;
 
-    upstreamPkgs = inputs.albedo.inputs.nixpkgs.legacyPackages.${system};
     beam = upstreamPkgs.beam.packages.erlang_29;
   in {
     devShells = {

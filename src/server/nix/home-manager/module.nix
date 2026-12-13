@@ -429,8 +429,9 @@ in {
       '';
     })
     (lib.mkIf (client.enable || service.enable) {
+      # albedo-suite: relative to the home directory when the Albedo home is inside it.
       home.file = lib.mapAttrs' (name: source:
-        lib.nameValuePair "${albedoHome}/skills/${name}" {inherit source;})
+        lib.nameValuePair "${lib.removePrefix "${config.home.homeDirectory}/" albedoHome}/skills/${name}" {inherit source;})
       client.skills;
     })
     (lib.mkIf (manages || web.enable) {

@@ -59,28 +59,53 @@ nix fmt
 
 The checks exercise Home Manager options, source checksums, package contents,
 Python formatter, LSP and MCP bindings, RTK routing and FFF search, and the
-shell helpers. `checks.server-tests` runs the suite Gleam tests, including the
+shell helpers. `checks.source-baseline` builds the overlaid tree and fails when
+a file under `src/` replaces an upstream path without a line in
+`upstream/*.sha256`, or a line names no replacement.
+
+`test/manifest.json` says which check runs each Python file in `test/`: `e2e`
+cases run in `checks.e2e` (one runner, six private daemons at a time),
+`python` files in `checks.python`, `properties` in `checks.python-properties`,
+and `dedicated` files in their own checks; `support` files are imported by
+others. Evaluation fails when a `test/*.py` file is missing from it.
+`scripts/test-e2e.py` copies the `e2e` and `support` files beside upstream's
+scenarios, and `scripts/validate-upstream.sh` skips the `e2e` cases the flake
+already ran. The checks use upstream's toolchains: its kernel test Python
+(3.15, pytest, xdist, hypothesis) and its Erlang.
+
+`checks.server-tests` runs every `test/suite_*_test.gleam` main, including the
 lazy MCP manager lifecycle, catalog prices and memory index, and compiles
 upstream's daemon tests against the overlay. It compiles them once as their own
 package against upstream's per-library builds and Hex derivation, and runs each
-test main as its own VM at once, so a new test also joins `suiteTests` in
-`nix/modules/packages.nix`. The packages do not wait for it. The `python` check
-runs the overlaid `python/` tree of the source at once,
-and `package-layout` diffs that tree against the installed one. The E2E checks
-build at once, each with two private daemons. The client's own check tests only
-`cmd/albedo`, so the client does not wait for the built server; the suite's
-selections reuse the build's `-trimpath` objects.
+test main as its own VM at once; the other Gleam and Erlang files in `test/`
+are helpers. The packages do not wait for it. The `python` check runs the
+overlaid `python/` tree of the source, and `package-layout` diffs that tree
+against the installed one. The client's own check runs whole Go packages
+(`internal/{app,cli,config,currency,daemon,tui,tui/chrome,webui}`) besides
+upstream's `cmd` tests, reusing the build's `-trimpath` objects;
+`clientTestSkips` in `nix/modules/packages.nix` names any upstream test the
+suite's changes break, with the reason. The client does not wait for the built
+server.
+
+Upstream's own flake checks also run over the overlaid tree: every workspace
+package's Gleam build, format check and tests, the minimal daemon, Go lint,
+deadcode and the gomod2nix lock, the Python type, layer, dead-code, complexity
+and uv lock checks, and upstream's treefmt and Home Manager checks, as
+`upstream-treefmt` and `upstream-home-manager`. `python-types` type-checks a
+copy without the harness tests `HARNESS_UNSUPPORTED` deselects
+(`nix/drop-deselected-tests.py`), since those use files.py internals the suite
+removes. The suite's own treefmt run
+excludes `src/`; `upstream-treefmt` holds those files to upstream's formatting.
 
 The property suites run in the same places at small case counts, so every
 check exercises them: `checks.server-tests` runs each
 `test/proptest/*_prop.gleam` main after the suite tests, at `PROPTEST_COUNT=20`;
-qcheck and its dependencies are dev dependencies the daemon's manifest locks. The client's check runs every `TestProp*`
-test, including `internal/config`, and the `python-properties` check runs the
-hypothesis files apart from the deadline-sensitive `python` tests. Each property prints the seed it used. `test/proptest/README.md` shows
+qcheck and its dependencies are dev dependencies the daemon's manifest locks.
+The client's check runs every `TestProp*` test, and the `python-properties`
+check runs the hypothesis files apart from the deadline-sensitive `python`
+tests. Each property prints the seed it used. `test/proptest/README.md` shows
 how to run them longer with `PROPTEST_COUNT`, `PROPTEST_SEED` and the other
 knobs.
-The files under `src/` keep upstream formatting and are excluded from the suite's
-treefmt run.
 
 ## Terminal UX
 
@@ -103,8 +128,8 @@ python3 scripts/test-e2e.py --source /path/to/package/source --package /path/to/
 Use the selected package's `source` (pinned upstream plus the overlay, so
 scenarios read the suite's contract and kernel Python) and actual built output,
 not an installed package from another pin. The runner copies the source into a
-writable temporary directory and uses the supplied binaries. `SUITE_CASES` in
-`scripts/test-e2e.py` lists the suite's cases; every upstream scenario in `e2e/`
+writable temporary directory and uses the supplied binaries. The `e2e` list in
+`test/manifest.json` names the suite's cases; every upstream scenario in `e2e/`
 and `extensions/*/e2e/` runs beside them, except the `UNSUPPORTED` ones, which
 need upstream's checkout or development shell (gleam, git, acp-tck), the
 unshipped iMessage bridge, or contradict the suite's reduced prompt reference.
@@ -121,12 +146,13 @@ non-recursive JSON reader, NixOS envfs, `albedo@@main`), each with its reason.
 
 Tests use fake providers, temporary homes and local servers. They do not
 activate your configuration, read your credentials or contact live providers.
-The runner waits for kernel reattachment before testing a forced upgrade. It
-also adapts native harness, history-content, kernel-detach, image-limit and
-repetition text extraction to the suite's typed Responses content parts,
-preserving their assertions. These upstream fixtures are checksum-guarded and
-require review when changed. Skill
-discovery uses upstream's native catalog filter.
+The runner adapts the text extraction of upstream's `harness.py` and
+`kernel_detach_test.py` to the suite's typed Responses content parts,
+preserving their assertions, and makes `kernel_support.py` start the packaged
+shipment's `albedo:main()` rather than a source build's `albedo@@main`. These
+upstream fixtures are checksum-guarded (`test/fixtures/*-fixtures.json`) and
+require review when changed. Skill discovery uses upstream's native catalog
+filter.
 
 Additional supervised RTK/FFF tests run in the flake Python check.
 `test/fff_test.py` exercises search through the production Erlang registry;
@@ -155,7 +181,7 @@ ID does not retry. Applying a workspace move resumes the retained queue.
 A daemon restart makes one new attempt. Other transient preparation failures
 keep the upstream 15-second retry.
 
-The `kernel-workspace` flake check runs the real-daemon regression cases in
+The `e2e` flake check runs the real-daemon regression cases in
 `test/kernel_workspace_e2e_test.py`, including the former retry deadline and
 recovery after restoring or moving a workspace.
 
@@ -205,7 +231,7 @@ OpenCode Go's Responses route shares this encoder and gets the same typed items.
 The server package runs `test/suite_zed_test.gleam`, which asserts the Responses
 family's `provider_request` field by field and fails when an input item or a message
 content part loses its discriminator. Remove this source replacement, its
-baseline checksum and its inventory entry when upstream emits typed items.
+baseline checksum when upstream emits typed items.
 
 ## Temporary Codex error decoding
 
@@ -218,7 +244,7 @@ payloads. This exposes provider failures; it does not retry or suppress them.
 The original failing payload was not captured, so its exact shape is unverified.
 
 The server package runs `test/suite_codex_error_test.gleam` during its check phase.
-Remove this source replacement, its baseline checksum and inventory entry, and
+Remove this source replacement, its baseline checksum, and
 its package check when upstream handles these envelopes without dumping raw
 payloads.
 
@@ -256,30 +282,31 @@ does not discard pending edit checks or run as a session background job.
 
 LSP owns `albedo_lsp.py`, `albedo_plugins/lsp.py`,
 `extensions/lsp/` and `nix/home-manager/lsp.nix`.
-Retirement also removes its file-write tracking in `albedo_plugins/files.py`,
-its import/registration in `extensions.gleam`, its
+Retirement also removes its `Checker` registration with `albedo_check.py`,
+which runs `files.check()`, its import/registration in `extensions.gleam`, its
 settings/enable wiring in `runtime.nix`, its Home Manager import, and its tests
 and fixture. Replace Infra's `albedo/lsp.nix` declaration with native settings
 before removing its suite options.
 
 Formatter owns `albedo_formatter.py`, `albedo_plugins/formatter.py`,
 `extensions/formatter/` and
-`nix/home-manager/formatter.nix`. Retirement also removes file-write tracking in
-`albedo_plugins/files.py`, its optional stage in `files.check()`, and formatter
-registration/settings. Final-acceptance hook support has been retired; native
+`nix/home-manager/formatter.nix`. Retirement also removes its `Checker`
+registration with `albedo_check.py`, which is its stage in `files.check()`, and
+formatter registration/settings. Final-acceptance hook support has been retired; native
 streaming and Stop behavior are unchanged. Compare replacements before deletion;
 other suite changes may share a file. Keep lazy MCP and diff-display changes.
 
 Linter owns `albedo_linter.py`, `albedo_plugins/linter.py`,
 `extensions/linter/` and
-`nix/home-manager/linter.nix`. Retirement also removes its file-write tracking
-in `albedo_plugins/files.py`, its `linting` stage in `files.check()`, its
+`nix/home-manager/linter.nix`. Retirement also removes its `Checker`
+registration with `albedo_check.py`, which is its `linting` stage in
+`files.check()`, its
 registration in `extensions.gleam`, its settings/enable wiring in `runtime.nix`,
 its Home Manager import, `test/linter_python_test.py` and its fixture. Replace
 Infra's `albedo/linter.nix` declaration with native settings first.
 
 Remove retired cases from the flake checks and E2E runner, update documentation
-and source inventories, and rerun disabled-feature, ordinary streaming and MCP
+and checksum baselines, and rerun disabled-feature, ordinary streaming and MCP
 regressions against the native implementation. No runtime data migration is
 required by either layer; their settings are additive public configuration.
 
@@ -353,13 +380,10 @@ copied to `<report>-review/set-aside/` with a `.patch` describing the suite
 delta to port. Missing baselines, symlinks, mode and binary changes still
 write nothing.
 
-The manifests are generated from pristine candidate bytes. The existing
-`sourceFiles` inventory continues to list the server overlay (including its
-suite-only additions); client replacements are tracked by
-`upstream/client.sha256` alone and never appear in it. The whole-source NAR hash
-pins the pristine candidate tree without a second file inventory. Generated
-`__pycache__` directories and `.pyc` files are excluded from overlay discovery
-and inventories. The package's
+The manifests are generated from pristine candidate bytes; suite-only additions
+have no line. The whole-source NAR hash pins the pristine candidate tree
+without a second file inventory. Generated `__pycache__` directories and
+`.pyc` files are excluded from overlay discovery and manifests. The package's
 source hash assertion, checksum guards and both package variants remain intact.
 An equal Albedo revision/hash is a no-op. The updater does not retire
 compatibility features or adapt `packages.nix` to upstream packaging changes;
@@ -381,12 +405,11 @@ conflict's diff3 merge and `upstream-changes.txt`, one `A`, `R` or `M` line per
 upstream path changed between the pins, for changelog and retirement review.
 
 After a successful local update, run `bash scripts/validate-upstream.sh`. This
-rejects leftover conflict markers, then runs updater fixtures, formatting
-verification, both builds, all flake checks, upstream's harness tests, and the
-isolated E2E case set using
-the candidate package's `source` and built output. Cases that a flake
-check already ran against the same package (`--case` in `nix/modules/checks.nix`)
-are skipped. Extra arguments go to `scripts/test-e2e.py`, for example
+rejects leftover conflict markers, then runs formatting verification, both
+builds, all flake checks (the updater fixtures among them), upstream's harness
+tests, and the isolated E2E case set using the candidate package's `source`
+and built output. The suite's own cases, which `checks.e2e` already ran
+against the same package (`e2e` in `test/manifest.json`), are skipped. Extra arguments go to `scripts/test-e2e.py`, for example
 `--case python_test.py` to repeat one case. It sets Erlang's explicit CA bundle as
 required by the existing checks, and runs the cases on upstream's Python 3.15 kernel test environment (pytest,
 xdist, hypothesis) with `uv` on `PATH`: loopback SSH cases install the remote
@@ -399,11 +422,12 @@ with pytest's `--lf`; a pass there is printed as `FLAKY` and the run succeeds.
 `--no-retry` keeps the first result.
 
 Two helpers shorten the merge loop. `scripts/regen-api.sh` reruns upstream's
-`cli/tools/apigen` on the pinned source with the suite's
-`src/server/docs/openapi.yaml` and copies the generated `api.gen.go`,
-`digest.gen.go`, `patches.gen.go` and `api_digest.gleam` back into the overlay,
-so merge only the
-contract and regenerate the rest. `scripts/overlay-tree.sh server|client [dir]`
+`cli/tools/apigen` with upstream's toolchain (the `overlay-tree` dev shell) on
+the pinned source with the suite's `src/server/docs/openapi.yaml`, and copies
+every generated file the overlay carries or the suite contract changes back
+into the overlay (reference pages under `docs/` and the web client excepted),
+so merge only the contract and regenerate the rest. apigen's own Go modules
+are fetched on first use. `scripts/overlay-tree.sh server|client [dir]`
 copies the pinned source and the overlay to `/tmp/albedo-overlay-<component>`
 and builds it once with `gleam build` in `apps/albedo` or `go build ./...` in
 `cli`, leaving the tree even when the build fails. Its `shell` runs commands in
@@ -414,7 +438,7 @@ fetches Hex packages and Go modules. After edits,
 Overlay files that still hold conflict markers are compiled as pristine
 upstream, so several people can fix their own files before every conflict is
 resolved. `python3 scripts/update-upstream.py --sync-manifests` then rewrites both
-checksum manifests and the server inventory for the current overlay from the
+checksum manifests for the current overlay from the
 pinned pristine source, after porting into a newly replaced upstream file or
 retiring one.
 

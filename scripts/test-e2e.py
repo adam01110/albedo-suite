@@ -12,26 +12,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-SUITE_CASES = (
-    "account_availability_e2e_test.py",
-    "context_inspection_e2e_test.py",
-    "formatter_e2e_test.py",
-    "kernel_workspace_e2e_test.py",
-    "kernel_blocked_status_e2e_test.py",
-    "lazy_mcp_test.py",
-    "lsp_e2e_test.py",
-    "model_catalogs_e2e_test.py",
-    "monitor_e2e_test.py",
-    "provider_availability_e2e_test.py",
-    "prompt_context_e2e_test.py",
-    "session_cost_e2e_test.py",
-    "usage_profile_e2e_test.py",
-    "opencode_go_e2e_test.py",
-    "tool_backends_e2e_test.py",
-    "tool_images_e2e_test.py",
-    "zed_e2e_test.py",
-)
-
 # Upstream scenarios a packaged run cannot pass, left out unless named with
 # --case: each needs upstream's checkout or development shell, a component the
 # suite does not ship, or contradicts an intentional suite change.
@@ -128,7 +108,8 @@ def prepare_source(upstream, destination, suite):
         cases_directory,
         json.loads((suite / "test/fixtures/shipment-fixtures.json").read_text()),
     )
-    for name in (*SUITE_CASES, "session_stream_support.py"):
+    manifest = json.loads((suite / "test/manifest.json").read_text())
+    for name in (*manifest["e2e"], *manifest["support"]):
         shutil.copyfile(suite / "test" / name, cases_directory / name)
     shutil.copyfile(
         suite / "scripts/albedo-monitor.py", cases_directory / "albedo_monitor.py"

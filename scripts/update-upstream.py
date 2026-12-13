@@ -300,8 +300,8 @@ def apply(writes):
 
 
 def sync_manifests(root):
-    """Rewrite both manifests and the server inventory for the current overlay,
-    hashing pristine files of the already pinned source. Run after porting a
+    """Rewrite both manifests for the current overlay, hashing pristine files
+    of the already pinned source. Run after porting a
     suite change into another upstream file or retiring a replacement."""
     pin = json.loads((root / "upstream/pin.json").read_text())
     identity, pristine = source(root)
@@ -314,9 +314,6 @@ def sync_manifests(root):
             for name in files(root / "src" / component)
             if regular(pristine / name)
         ).encode()
-    writes[root / "upstream/pin.json"] = (
-        json.dumps(pin | {"sourceFiles": files(root / "src/server")}, indent=2) + "\n"
-    ).encode()
     apply(writes)
     return 0
 
@@ -344,7 +341,14 @@ def update(root, rev, report, apply_conflicts=False):
             root,
             stage,
             ignore=shutil.ignore_patterns(
-                ".git", ".jj", ".workspaces", ".direnv", "result*", "__pycache__"
+                ".git",
+                ".jj",
+                ".workspaces",
+                ".direnv",
+                ".hypothesis",
+                ".pytest_cache",
+                "result*",
+                "__pycache__",
             ),
         )
         if rev:
@@ -404,15 +408,8 @@ def update(root, rev, report, apply_conflicts=False):
             if summary["unresolved"] and not in_place:
                 summary["status"] = "review-required"
             else:
-                new_pin = pin | identity
-                # This existing inventory lists server overlay paths, including suite additions.
-                new_pin["sourceFiles"] = [
-                    name
-                    for name in files(root / "src/server")
-                    if root / "src/server" / name not in set_aside
-                ]
                 writes[root / "upstream/pin.json"] = (
-                    json.dumps(new_pin, indent=2) + "\n"
+                    json.dumps(pin | identity, indent=2) + "\n"
                 ).encode()
                 writes[root / "flake.lock"] = (
                     json.dumps(new_lock, indent=2) + "\n"
@@ -442,7 +439,7 @@ def main():
     parser.add_argument(
         "--sync-manifests",
         action="store_true",
-        help="only rewrite baselines and inventory for the current overlay",
+        help="only rewrite the baselines for the current overlay",
     )
     args = parser.parse_args()
     try:

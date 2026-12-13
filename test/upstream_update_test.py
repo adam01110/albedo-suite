@@ -27,20 +27,13 @@ def suite_root():
     return Path(os.environ.get("ALBEDO_SUITE_SOURCE", Path(__file__).resolve().parents[1]))
 
 
-class ManifestTests(unittest.TestCase):
-    """The committed pin has to be what its own updater would write."""
+class NoticeTests(unittest.TestCase):
+    """The source attribution names the pinned upstream revision."""
 
-    def test_committed_inventory_is_the_server_overlay(self):
+    def test_notices_name_the_pinned_revision(self):
         root = suite_root()
         pin = json.loads((root / "upstream/pin.json").read_text())
-        self.assertEqual(pin["sourceFiles"], u.files(root / "src/server"))
-        # A client replacement belongs in the client manifest, not in this one.
-        baselines = {
-            line.split("  ", 1)[1]
-            for line in (root / "upstream/client.sha256").read_text().splitlines()
-        }
-        self.assertTrue(baselines)
-        self.assertFalse(baselines & set(pin["sourceFiles"]))
+        self.assertIn(pin["rev"], (root / "THIRD_PARTY_NOTICES.md").read_text())
 
 
 class UpdateTests(unittest.TestCase):
@@ -135,8 +128,8 @@ class UpdateTests(unittest.TestCase):
         self.write(self.suite / "src/server", "priv/python/legacy.pyc", b"bytecode")
         self.replacement(ours=b"base\n")
         self.assertEqual(self.execute()[1]["status"], "updated")
-        pin = json.loads((self.suite / "upstream/pin.json").read_text())
-        self.assertEqual(pin["sourceFiles"], ["file"])
+        manifest = (self.suite / "upstream/server.sha256").read_text()
+        self.assertEqual([line.split("  ", 1)[1] for line in manifest.splitlines()], ["file"])
 
     def test_suite_only_addition_is_preserved(self):
         p = self.write(self.suite / "src/server", "addition", b"suite")
@@ -210,7 +203,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(server, f"{expected}  ported.gleam\n")
         self.assertIn("  cli/x.go\n", (self.suite / "upstream/client.sha256").read_text())
         pin = json.loads((self.suite / "upstream/pin.json").read_text())
-        self.assertEqual(pin["sourceFiles"], ["ported.gleam", "suite_only.gleam"])
+        self.assertEqual(pin, self.identities[1])
 
     def test_rename_hints_follow_rare_identifiers_across_languages(self):
         base = self.write(self.old, "legacy.erl", b"lazy_catalogue_entry(X) -> discover_operations(X).")
@@ -264,8 +257,6 @@ class UpdateTests(unittest.TestCase):
         patch = (review / "src/server/file.patch").read_text()
         self.assertIn("+suite delta", patch)
         self.assertEqual((review / "src/server/file").read_bytes(), b"base\nsuite delta\n")
-        pin = json.loads((self.suite / "upstream/pin.json").read_text())
-        self.assertEqual(pin["sourceFiles"], ["kept"])
         manifest = (self.suite / "upstream/server.sha256").read_text()
         self.assertNotIn("  file\n", manifest)
 
@@ -320,8 +311,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.execute()[1]["status"], "updated")
         self.assertEqual(p.read_bytes(), b"new\n")
         pin = json.loads((self.suite / "upstream/pin.json").read_text())
-        self.assertEqual(pin["rev"], "b" * 40)
-        self.assertEqual(pin["sourceFiles"], ["file"])
+        self.assertEqual(pin, self.identities[1])
         self.identities[0] = self.identities[1]
         before = (self.suite / "flake.lock").read_bytes()
         result, report = self.execute()

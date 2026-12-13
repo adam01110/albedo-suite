@@ -1,25 +1,37 @@
 {self, ...}: {
-  perSystem = {pkgs, ...}: let
+  perSystem = {
+    # keep-sorted start
+    pkgs,
+    upstreamPkgs,
+    # keep-sorted end
+    ...
+  }: let
     inherit (builtins) readFile replaceStrings;
-    inherit (pkgs.lib) getExe;
+    inherit (pkgs.lib) assertMsg getExe hasInfix;
     inherit (pkgs) runCommand writeTextFile;
 
-    monitor = writeTextFile {
-      name = "albedo-monitor";
-      destination = "/bin/albedo-monitor";
-      executable = true;
-      meta.mainProgram = "albedo-monitor";
-      text = ''
-        #!${pkgs.python3}/bin/python3
-        ${replaceStrings ["ALBEDO_CLI = \"albedo\""] ["ALBEDO_CLI = \"${getExe self.packages.${pkgs.stdenv.hostPlatform.system}.albedo-defaults}\""] (readFile ../../scripts/albedo-monitor.py)}
-      '';
-    };
+    # The kernel's interpreter, which the monitor's tests also use.
+    python = upstreamPkgs.python315;
+    script = readFile ../../scripts/albedo-monitor.py;
+    cliLine = "ALBEDO_CLI = \"albedo\"";
+
+    monitor = assert assertMsg (hasInfix cliLine script) "scripts/albedo-monitor.py no longer sets ${cliLine}";
+      writeTextFile {
+        name = "albedo-monitor";
+        destination = "/bin/albedo-monitor";
+        executable = true;
+        meta.mainProgram = "albedo-monitor";
+        text = ''
+          #!${python}/bin/python3
+          ${replaceStrings [cliLine] ["ALBEDO_CLI = \"${getExe self.packages.${pkgs.stdenv.hostPlatform.system}.albedo-defaults}\""] script}
+        '';
+      };
   in {
     packages.albedo-monitor = monitor;
 
     checks.monitor =
       runCommand "albedo-monitor-tests" {
-        nativeBuildInputs = [pkgs.python3];
+        nativeBuildInputs = [python];
         ALBEDO_MONITOR_SOURCE = ../../scripts/albedo-monitor.py;
         PYTHONDONTWRITEBYTECODE = "1";
       } ''

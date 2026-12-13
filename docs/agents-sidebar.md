@@ -17,5 +17,7 @@ The client keeps the extension glance order otherwise and only moves `agents`
 after background jobs (`chat_footer.go`). Narrow or short screens fold it into
 the footer counts like any other glance.
 
-Tests: `test/suite_agents_glance_test.gleam` (server rows and tones) and
-`go test ./internal/tui -run '^TestAgentsGlance'` (sidebar placement).
+Tests: `test/suite_agents_glance_test.gleam` (server rows and tones),
+`test/proptest/agents_sidebar_prop.gleam` (row order, stage and family
+filtering) and `go test ./internal/tui -run '^TestAgentsGlance'` (sidebar
+placement).

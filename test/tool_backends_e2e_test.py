@@ -17,6 +17,10 @@ from harness import (
     _LOOPBACK_LOGIN,
 )
 
+UV_RELEASE = (
+    Path(__file__).resolve().parents[1] / "test/fixtures/uv_release/uv_release_support.py"
+)
+
 
 class ToolBackendsTests(unittest.TestCase):
     def setUp(self):
@@ -153,7 +157,14 @@ class ToolBackendsTests(unittest.TestCase):
         code = (
             f"await files.paths(path={str(self.root)!r})\n"
             "local_pid = sys.modules['albedo_fff_search'].worker.worker_pid\n"
-            "rem = await remote.connect('local')\n"
+            # The remote kernel installs uv from upstream's offline release
+            # fixture, as the harness's LOOPBACK_REMOTE does.
+            "from runpy import run_path\n"
+            "from unittest.mock import patch\n"
+            "from urllib.request import build_opener\n"
+            f"release = run_path({str(UV_RELEASE)!r})['UvRelease']\n"
+            "with patch('urllib.request.urlopen', build_opener(release()).open):\n"
+            "    rem = await remote.connect('local')\n"
             f"assert len(await rem.files.find('BACKEND_NEEDLE', {str(self.root)!r})) == 1\n"
             "search = sys.modules['albedo_fff_search']\n"
             f"payload = {{**search.scope(Path({str(self.root)!r}), [], hidden=False, limit=10), 'op': 'paths', 'query': '', 'name': None, '_fff_target': 'local'}}\n"

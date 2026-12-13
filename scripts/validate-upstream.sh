@@ -6,7 +6,6 @@ if grep -rlIE --exclude-dir=__pycache__ '^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>) ' src
   echo "conflict markers remain in the files above" >&2
   exit 1
 fi
-python3 -m unittest discover -s test -p upstream_update_test.py
 nix fmt --no-update-lock-file -- --fail-on-change
 nix build --no-update-lock-file .#albedo-defaults .#albedo-patched --no-link
 nix flake check --no-update-lock-file --keep-going
@@ -23,9 +22,10 @@ uv=$(nix build --no-update-lock-file --no-link --print-out-paths --impure --expr
 export PATH="${python%/*}:$uv/bin:$PATH"
 # Upstream's Python harness tests, against the same source and package.
 "$python" scripts/test-e2e.py --harness --source "$source_path" --package "$package_path" -j 6
-# Cases the flake checks already ran against the same package are skipped.
+# The flake's e2e check already ran the suite's own cases against the same
+# package.
 skip=()
-for case in $(grep -oP -- '--case \K\S+' nix/modules/checks.nix); do
+for case in $(python3 -c 'import json, sys; print(*json.load(sys.stdin)["e2e"])' <test/manifest.json); do
   skip+=(--skip-case "$case")
 done
 "$python" scripts/test-e2e.py --source "$source_path" --package "$package_path" "${skip[@]}" "$@"

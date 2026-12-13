@@ -9,6 +9,7 @@
     # keep-sorted start
     pkgs,
     system,
+    upstreamPkgs,
     # keep-sorted end
     ...
   }: let
@@ -16,19 +17,31 @@
       (builtins)
       # keep-sorted start
       attrNames
+      elem
       fromJSON
+      head
+      match
+      readDir
       readFile
+      replaceStrings
       # keep-sorted end
       ;
     inherit
       (pkgs.lib)
       # keep-sorted start
+      assertMsg
       concatMapStrings
       concatMapStringsSep
+      concatStringsSep
       filter
+      hasPrefix
+      hasSuffix
       makeBinPath
+      mapAttrs'
+      nameValuePair
       optionalString
       recursiveUpdate
+      removeSuffix
       # keep-sorted end
       ;
     inherit
@@ -54,9 +67,20 @@
     license = import ../albedo-license.nix {inherit (pkgs) lib;};
 
     # Pristine upstream plus both overlays: the tree upstream's flake builds.
-    # The checksums guard the files the overlays replace against upstream drift.
+    # The checksums guard the files the overlays replace against upstream drift,
+    # and every replacement needs one.
     source = assert upstream.rev == pin.rev && upstream.narHash == pin.narHash;
       runCommand "albedo-suite-source" {} ''
+        ${concatMapStrings (component: ''
+          (cd ${../../src + "/${component}"} && find . \( -type f -o -type l \) -printf '%P\n') | while IFS= read -r name; do
+            if [ -e "${upstream}/$name" ] || [ -L "${upstream}/$name" ]; then echo "$name"; fi
+          done | LC_ALL=C sort >replaced
+          sed 's/^[0-9a-f]*  //' ${../../upstream + "/${component}.sha256"} | LC_ALL=C sort >baselines
+          if ! diff -u --label replaced --label baselines replaced baselines; then
+            echo "src/${component} replacements and upstream/${component}.sha256 differ; run scripts/update-upstream.py --sync-manifests" >&2
+            exit 1
+          fi
+        '') ["server" "client"]}
         cp -r ${upstream} $out
         chmod -R u+w $out
         cd $out
@@ -89,7 +113,39 @@
       (import "${source}/flake.nix").outputs flakeInputs;
     upstreamPackages = built.packages.${system};
     inherit (built.legacyPackages.${system}.albedoSuite) workspaceLibraries;
-    upstreamPkgs = upstream.inputs.nixpkgs.legacyPackages.${system};
+
+    # Upstream's checks over the overlaid tree. Upstream's home-manager and
+    # treefmt checks share names with the suite's own, so they take a prefix.
+    upstreamChecks = mapAttrs' (name:
+      nameValuePair (
+        if elem name ["home-manager" "treefmt"]
+        then "upstream-${name}"
+        else name
+      ))
+    (built.checks.${system} // {python-types = pythonTypes;});
+
+    # Upstream's ty check, without the harness tests the E2E runner deselects:
+    # they use files.py internals that the suite's FFF search removes.
+    pythonTypes = let
+      check = built.checks.${system}.python-types;
+      tree = match ".*\ncd (/nix/store/[^\n]*)\n.*" check.buildCommand;
+    in
+      assert assertMsg (tree != null) "upstream's python-types check no longer starts in its source tree";
+        check.overrideAttrs (old: {
+          buildCommand =
+            replaceStrings ["cd ${head tree}\n"] [
+              ''
+                cp -r --no-preserve=mode ${head tree} source
+                ${upstreamPackages.albedo-kernel-python-test}/bin/python3 ${../drop-deselected-tests.py} ${../../scripts/test-e2e.py} source
+                cd source
+              ''
+            ]
+            old.buildCommand;
+        });
+
+    # Upstream client tests that the suite's changes break, by name, with the
+    # reason; none at present.
+    clientTestSkips = {};
 
     # The suite ships neither the iMessage bridge nor the browser client.
     daemon =
@@ -111,7 +167,7 @@
 
     client = showDiffs:
       upstreamPackages.albedo-client.overrideAttrs (old: {
-        # Only the cmd packages' tests run here; the suite adds the rest. The
+        # The cmd packages' tests run here; the suite adds the rest. The
         # readers of ALBEDO_TEST_DAEMON are cli/internal/storage and
         # cli/test/e2e, which no derivation here builds, so the client does
         # not wait for the server.
@@ -132,10 +188,11 @@
             # Fixtures the Go tests share with other languages' tests, which
             # upstream's client source no longer carries since it skips them.
             install -Dm644 -t test/fixtures ${source}/test/fixtures/{artifact-message-limit,pairing-invitations}.json
-            mkdir -p apps/albedo/test/fixtures
-            cp -r --no-preserve=mode ${source}/apps/albedo/test/fixtures/{build-digest,search} apps/albedo/test/fixtures/
+            mkdir -p apps/albedo/test/fixtures packages/albedo_image/test/fixtures
+            cp -r --no-preserve=mode ${source}/apps/albedo/test/fixtures/{build-digest,job-notes,search} apps/albedo/test/fixtures/
+            cp -r --no-preserve=mode ${source}/packages/albedo_image/test/fixtures/clips packages/albedo_image/test/fixtures/
             # The packages tested here must not need the daemon blanked above.
-            if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,daemon,webui,terminal,tui}; then exit 1; fi
+            if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,currency,daemon,webui,terminal,tui}; then exit 1; fi
           '';
         # gomod2nix's goCheckHook without its -trimpath removal: tests keep
         # buildPhase's flags, so they reuse its objects instead of recompiling
@@ -147,15 +204,12 @@
           done
           runHook postCheck
         '';
+        # Whole packages, so a test cannot be left out by its name. One run
+        # links each test binary once.
         postCheck =
           (old.postCheck or "")
           + ''
-            # The whole daemon package: a test without a name filter cannot be
-            # left out of every check.
-            go test ./internal/app ./internal/cli ./internal/currency ./internal/daemon ./internal/webui -count=1
-            # One run links each test binary once; a prefix may name tests in
-            # several packages, as TestProp names every property test.
-            go test ./internal/config ./internal/tui ./internal/tui/chrome -run '^(TestAccountAvailability|TestActivity|TestAgentsGlance|TestBase16|TestComposerScope|TestContext|TestOpenCodeGo|TestProp|TestProviderAvailability|TestQuota|TestSessionListCostLeftOfAge|TestSessionViewerTotalCostTopRight|TestSuiteEscape|TestToolImages|TestTurnNotify|TestUsage|TestVim|TestZed|TestZoxide${optionalString showDiffs "|TestDefaultDiffVisibility$"})' -count=1 -v
+            go test ./internal/{app,cli,config,currency,daemon,tui,tui/chrome,webui} -count=1 -v ${optionalString (clientTestSkips != {}) "-skip '^(${concatStringsSep "|" (attrNames clientTestSkips)})$'"}
           '';
       });
 
@@ -252,8 +306,6 @@
             # Upstream's Gleam lint, built from the overlaid tree so the suite's
             # reviewed registrations count.
             lint = upstreamPackages.albedo-lint;
-            # Upstream's complexipy check over the overlaid Python.
-            pythonComplexity = built.checks.${system}.python-complexity;
           }
           # The same composite without suite notices, which link the whole
           # tree, so E2E checks survive docs, test and Nix edits.
@@ -270,52 +322,19 @@
     # upstream's per-library builds and the Hex packages the daemon's manifest
     # locks, dev dependencies included.
     serverTests = let
-      inherit (pkgs.lib) fileset removeSuffix;
-      suiteTests = [
-        # keep-sorted start
-        "suite_account_availability_test"
-        "suite_agents_glance_test"
-        "suite_bridge_test"
-        "suite_catalog_prices_test"
-        "suite_codex_error_test"
-        "suite_lazy_mcp_test"
-        "suite_memory_headings_test"
-        "suite_memory_index_property_test"
-        "suite_memory_index_test"
-        "suite_opencode_go_test"
-        "suite_prompt_docs_test"
-        "suite_quota_discovery_test"
-        "suite_quota_poll_test"
-        "suite_quota_startup_test"
-        "suite_quota_test"
-        "suite_session_cost_test"
-        "suite_tool_count_test"
-        "suite_usage_profile_overflow_test"
-        "suite_usage_profile_test"
-        "suite_zed_callback_prop_test"
-        "suite_zed_login_test"
-        "suite_zed_prop_test"
-        "suite_zed_test"
-        # keep-sorted end
-      ];
-      # The listed mains, with the helpers they import, which need no main.
+      inherit (pkgs.lib) fileset;
+      # Every suite_*_test.gleam is a test main; the other Gleam and Erlang
+      # files beside them are helpers they import.
+      suiteTests = map (removeSuffix ".gleam") (filter (name: hasPrefix "suite_" name && hasSuffix "_test.gleam" name) (attrNames (readDir ../../test)));
       testSources = fileset.toSource {
         root = ../../test;
-        fileset = fileset.unions (map (name: ../../test + "/${name}") (map (module: "${module}.gleam") suiteTests
-          ++ [
-            # keep-sorted start
-            "albedo_zed_callback_prop.erl"
-            "albedo_zed_login_test.erl"
-            "albedo_zed_prop.erl"
-            "suite_quota_fixtures.gleam"
-            # keep-sorted end
-          ]));
+        fileset = fileset.difference (fileset.fileFilter (file: file.hasExt "gleam" || file.hasExt "erl") ../../test) ../../test/proptest;
       };
       propertySources = fileset.toSource {
         root = ../../test/proptest;
         fileset = fileset.fileFilter (file: file.hasExt "gleam" || file.hasExt "erl" || file.name == "fake_mcp_record.py") ../../test/proptest;
       };
-      propertyModules = map (removeSuffix ".gleam") (filter (pkgs.lib.hasSuffix "_prop.gleam") (attrNames (builtins.readDir ../../test/proptest)));
+      propertyModules = map (removeSuffix ".gleam") (filter (hasSuffix "_prop.gleam") (attrNames (readDir ../../test/proptest)));
       hex = upstreamPackages.workspace-hex;
       # The path dependencies the daemon's manifest locks, by package name.
       libraries = map (p: {
@@ -368,27 +387,16 @@
         # PROPTEST_COUNT scales each property's cases; longer runs use
         # scripts/proptest-server.sh.
         export PROPTEST_COUNT=20
-        failed=0
-        run_mains() {
-          local pids=() module status i
-          for module in "$@"; do
-            # compile-package writes no albedo@@main; this is its run/1.
-            erl -pa "$lib"/*/ebin -noshell -eval "io:setopts(user, [binary, {encoding, utf8}]), io:setopts(standard_error, [{encoding, utf8}]), {ok, _} = application:ensure_all_started(albedo), $module:main(), halt(0)." >"$TMPDIR/$module.log" 2>&1 &
-            pids+=("$!")
-          done
-          for i in "''${!pids[@]}"; do
-            module=''${*:i+1:1}
-            status=0
-            wait "''${pids[$i]}" || status=$?
-            echo "$module exited with $status"
-            cat "$TMPDIR/$module.log"
-            ((status == 0)) || failed=1
-          done
+        source ${../run-parallel.sh}
+        # compile-package writes no albedo@@main; this is its run/1.
+        run_main() {
+          erl -pa "$lib"/*/ebin -noshell -eval "io:setopts(user, [binary, {encoding, utf8}]), io:setopts(standard_error, [{encoding, utf8}]), {ok, _} = application:ensure_all_started(albedo), $1:main(), halt(0)."
         }
+        failed=0
         # The suite tests have tight deadlines, so the property VMs start only
         # after they finish.
-        run_mains ${toString suiteTests}
-        run_mains ${toString propertyModules}
+        run_parallel ${concatMapStringsSep " " (module: "'run_main ${module}'") suiteTests} || failed=1
+        run_parallel ${concatMapStringsSep " " (module: "'run_main ${module}'") propertyModules} || failed=1
         ((failed == 0))
         touch $out
       '';
@@ -401,12 +409,14 @@
       # keep-sorted end
     };
 
-    checks = {
-      # keep-sorted start
-      server-tests = serverTests;
-      source-baseline = source;
-      # keep-sorted end
-    };
+    checks =
+      upstreamChecks
+      // {
+        # keep-sorted start
+        server-tests = serverTests;
+        source-baseline = source;
+        # keep-sorted end
+      };
   };
 
   flake.overlays.default = final: _: {

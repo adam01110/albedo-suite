@@ -44,6 +44,16 @@ these contracts. When upstream changes the public API, adapt the integration and
 update documentation/tests together rather than retaining an obsolete API by
 accident. Flag intentional behavior changes for the user.
 
+An upstream test that asserts behavior the suite changes on purpose is adapted,
+not dropped. Replace its file in the overlay like any other upstream file, with
+a baseline from `--sync-manifests`; change only the contradicted assertions,
+keep the rest, and mark each change with an `albedo-suite:` comment giving the
+reason (for example
+`src/server/extensions/memory/test/albedo_ext_memory/files_test.gleam`). An
+upstream harness test that the suite cannot run at all is deselected in
+`HARNESS_UNSUPPORTED` with its reason, and upstream E2E fixtures use the
+checksum-guarded adapters in `test/fixtures/*-fixtures.json`.
+
 ## Source and pin model
 
 `src/server/` and `src/client/` are sparse replacements and additions using
@@ -54,10 +64,11 @@ sources onto it, and builds with upstream's own flake evaluated from that tree.
 Preserve upstream's packaging, dependencies and build hooks; adapt the suite's
 overrides when upstream changes them.
 
-`upstream/pin.json` records the upstream revision, whole-source NAR hash and server
-source inventory. `upstream/server.sha256` and `upstream/client.sha256` describe
-original upstream files, never the edited suite copies. New suite-only files have
-no baseline checksum; if upstream later adds the same path, review the collision
+`upstream/pin.json` records the upstream revision and whole-source NAR hash.
+`upstream/server.sha256` and `upstream/client.sha256` describe original upstream
+files, never the edited suite copies, and every replacement of an upstream path
+needs a line; the source build fails otherwise. New suite-only files have no
+baseline checksum; if upstream later adds the same path, review the collision
 as a merge, not an unconditional overwrite.
 
 ## Updating to newer Albedo
@@ -89,7 +100,7 @@ history onto an unrelated upstream repository.
    [the temporary Codex decoder](development.md#temporary-codex-error-decoding).
    Shared replacement files can contain other suite features; do not delete
    those changes with the retired layer.
-6. After merging, update the pin revision/NAR hash, source inventory and both
+6. After merging, update the pin revision/NAR hash and both
    checksum manifests from the selected pristine source. Remove obsolete entries
    and add baselines for newly replaced upstream files. Never regenerate hashes
    from suite files, bless drift merely to unblock a build, or disable the guards.
@@ -136,9 +147,12 @@ Recheck `HARNESS_UNSUPPORTED` in `scripts/test-e2e.py` after each update: a
 deselected test that upstream fixed or renamed must leave the list. Overlay
 Python must stay clean under upstream's `ruff`, `ty`, `test/lint_types.py` and
 `vulture`; model-facing or test-read symbols go into the overlaid
-`test/vulture_whitelist.py` under `_suite_symbols`.
-Inspect formatter changes. `src/**` is excluded from treefmt, so validate source
-formatting using the relevant upstream tools after edits are complete.
+`test/vulture_whitelist.py` under `_suite_symbols`. The flake re-exports
+upstream's checks over the overlaid tree, these among them, along with Go lint,
+each workspace package's tests and `upstream-treefmt`, which holds `src/**` to
+upstream's formatting; the suite's own treefmt excludes it. Inspect formatter
+changes. Keep applicable upstream checks re-exported in
+`nix/modules/packages.nix` when upstream adds or renames one.
 
 Flake checks cover baseline integrity, packaging, Home Manager and focused
 regressions; the E2E runner additionally exercises isolated daemon behavior with

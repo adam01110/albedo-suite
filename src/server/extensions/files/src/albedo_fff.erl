@@ -7,14 +7,21 @@
 
 search(Key, Argv, Auth, Args) when is_map(Args) ->
     search(Key, Argv, Auth, Args, ?TIMEOUT);
-search(_, _, _, _) -> {error, <<"invalid FFF arguments">>}.
+search(_, _, _, _) ->
+    {error, <<"invalid FFF arguments">>}.
 
 search(Key, Argv, Auth, Args, Timeout) when is_map(Args), is_integer(Timeout), Timeout > 0 ->
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     try
-        Payload = iolist_to_binary(json:encode((maps:remove(<<"_fff_target">>, Args))#{<<"protocol">> => 1})),
+        Payload = iolist_to_binary(
+            json:encode((maps:remove(<<"_fff_target">>, Args))#{<<"protocol">> => 1})
+        ),
         true = byte_size(Payload) =< 1048576,
-        HostKey = case Argv of [] -> local; _ -> {remote, Key} end,
+        HostKey =
+            case Argv of
+                [] -> local;
+                _ -> {remote, Key}
+            end,
         Worker = gen_server:call(ensure(), {worker, HostKey, Argv, Auth}),
         gen_server:call(Worker, {search, Payload, Deadline}, Timeout + 2000)
     catch
@@ -22,7 +29,8 @@ search(Key, Argv, Auth, Args, Timeout) when is_map(Args), is_integer(Timeout), T
         exit:{timeout, _} -> {error, <<"FFF request timed out">>};
         _:_ -> {error, <<"FFF worker unavailable">>}
     end;
-search(_, _, _, _, _) -> {error, <<"invalid FFF arguments">>}.
+search(_, _, _, _, _) ->
+    {error, <<"invalid FFF arguments">>}.
 
 %% The files package cannot import core's ssh module, so its host lookup is
 %% resolved when called: {Target, ssh argv, agent socket} or a hosts failure.
@@ -43,14 +51,16 @@ ensure() ->
         {error, {already_started, Pid}} -> Pid
     end.
 
-init(registry) -> {ok, #{workers => #{}}};
+init(registry) ->
+    {ok, #{workers => #{}}};
 init({worker, Argv, Auth}) ->
     process_flag(trap_exit, true),
     {ok, #{argv => Argv, auth => Auth, port => none}, 60000}.
 
 handle_call({worker, Key, Argv, Auth}, _, S = #{workers := Workers}) ->
     case maps:get(Key, Workers, none) of
-        {Pid, _} -> {reply, Pid, S};
+        {Pid, _} ->
+            {reply, Pid, S};
         none ->
             {ok, Pid} = gen_server:start(?MODULE, {worker, Argv, Auth}, []),
             Monitor = monitor(process, Pid),
@@ -58,50 +68,91 @@ handle_call({worker, Key, Argv, Auth}, _, S = #{workers := Workers}) ->
     end;
 handle_call({search, Payload, Deadline}, _, S) ->
     case Deadline > erlang:monotonic_time(millisecond) of
-        false -> {reply, {error, <<"FFF request expired in queue">>}, S, 60000};
+        false ->
+            {reply, {error, <<"FFF request expired in queue">>}, S, 60000};
         true ->
             case worker_port(S) of
                 {ok, Port} ->
                     try
                         true = port_command(Port, <<Payload/binary, "\n">>),
                         case collect(Port, <<>>, Deadline) of
-                            {ok, Value} -> {reply, {ok, Value}, S#{port => Port}, 60000};
-                            {reply_error, Why} -> {reply, {error, Why}, S#{port => Port}, 60000};
-                            {error, Why} -> close(Port), {reply, {error, Why}, S#{port => none}, 60000}
+                            {ok, Value} ->
+                                {reply, {ok, Value}, S#{port => Port}, 60000};
+                            {reply_error, Why} ->
+                                {reply, {error, Why}, S#{port => Port}, 60000};
+                            {error, Why} ->
+                                close(Port),
+                                {reply, {error, Why}, S#{port => none}, 60000}
                         end
-                    catch _:_ ->
-                        close(Port), {reply, {error, <<"FFF worker died">>}, S#{port => none}, 60000}
+                    catch
+                        _:_ ->
+                            close(Port),
+                            {reply, {error, <<"FFF worker died">>}, S#{port => none}, 60000}
                     end;
-                {error, Why} -> {reply, {error, Why}, S, 60000}
+                {error, Why} ->
+                    {reply, {error, Why}, S, 60000}
             end
     end.
 
 handle_cast(_, S) -> {noreply, S}.
 handle_info({'DOWN', Monitor, process, _, _}, S = #{workers := Workers}) ->
     {noreply, S#{workers => maps:filter(fun(_, {_, Ref}) -> Ref =/= Monitor end, Workers)}};
-handle_info(timeout, S = #{port := Port}) -> close(Port), {stop, normal, S};
-handle_info({Port, {exit_status, _}}, S = #{port := Port}) -> {noreply, S#{port => none}, 60000};
-handle_info({'EXIT', Port, _}, S = #{port := Port}) -> {noreply, S#{port => none}, 60000};
-handle_info(_, S = #{port := _}) -> {noreply, S, 60000};
-handle_info(_, S) -> {noreply, S}.
+handle_info(timeout, S = #{port := Port}) ->
+    close(Port),
+    {stop, normal, S};
+handle_info({Port, {exit_status, _}}, S = #{port := Port}) ->
+    {noreply, S#{port => none}, 60000};
+handle_info({'EXIT', Port, _}, S = #{port := Port}) ->
+    {noreply, S#{port => none}, 60000};
+handle_info(_, S = #{port := _}) ->
+    {noreply, S, 60000};
+handle_info(_, S) ->
+    {noreply, S}.
 
 worker_port(#{port := Port}) when is_port(Port) ->
-    case erlang:port_info(Port) of undefined -> {error, <<"FFF worker exited; retry the search">>}; _ -> {ok, Port} end;
+    case erlang:port_info(Port) of
+        undefined -> {error, <<"FFF worker exited; retry the search">>};
+        _ -> {ok, Port}
+    end;
 worker_port(#{argv := Argv, auth := Auth}) ->
-    {Program, Arguments} = case Argv of
-        [] -> {"albedo-fff", ["--stdio"]};
-        [Ssh | Options] -> {binary_to_list(Ssh), [binary_to_list(A) || A <- Options] ++ ["exec albedo-fff --stdio"]}
-    end,
-    Env = case Auth of
-        {some, Sock} -> [{"SSH_AUTH_SOCK", binary_to_list(Sock)} | 'albedo@kernel@environment':clean()];
-        none -> 'albedo@kernel@environment':clean()
-    end,
+    {Program, Arguments} =
+        case Argv of
+            [] ->
+                {"albedo-fff", ["--stdio"]};
+            [Ssh | Options] ->
+                {
+                    binary_to_list(Ssh),
+                    [binary_to_list(A) || A <- Options] ++ ["exec albedo-fff --stdio"]
+                }
+        end,
+    Env =
+        case Auth of
+            {some, Sock} ->
+                [{"SSH_AUTH_SOCK", binary_to_list(Sock)} | 'albedo@kernel@environment':clean()];
+            none ->
+                'albedo@kernel@environment':clean()
+        end,
     case os:find_executable(Program) of
-        false -> {error, <<"FFF runtime missing on this host: install albedo-fff">>};
+        false ->
+            {error, <<"FFF runtime missing on this host: install albedo-fff">>};
         Executable ->
-            try {ok, open_port({spawn_executable, Executable},
-                [binary, exit_status, use_stdio, hide, {line, ?BOUND + 1}, {args, Arguments}, {env, Env}])}
-            catch _:_ -> {error, <<"FFF worker failed to start">>} end
+            try
+                {ok,
+                    open_port(
+                        {spawn_executable, Executable},
+                        [
+                            binary,
+                            exit_status,
+                            use_stdio,
+                            hide,
+                            {line, ?BOUND + 1},
+                            {args, Arguments},
+                            {env, Env}
+                        ]
+                    )}
+            catch
+                _:_ -> {error, <<"FFF worker failed to start">>}
+            end
     end.
 
 collect(Port, Buffer, Deadline) ->
@@ -111,9 +162,12 @@ collect(Port, Buffer, Deadline) ->
             collect(Port, <<Buffer/binary, Data/binary>>, Deadline);
         {Port, {data, {eol, Data}}} when byte_size(Buffer) + byte_size(Data) =< ?BOUND ->
             decode(<<Buffer/binary, Data/binary>>);
-        {Port, {data, _}} -> {error, <<"FFF response exceeds 8 MiB bound">>};
-        {Port, {exit_status, _}} -> {error, <<"FFF worker died">>};
-        {'EXIT', Port, _} -> {error, <<"FFF worker died">>}
+        {Port, {data, _}} ->
+            {error, <<"FFF response exceeds 8 MiB bound">>};
+        {Port, {exit_status, _}} ->
+            {error, <<"FFF worker died">>};
+        {'EXIT', Port, _} ->
+            {error, <<"FFF worker died">>}
     after Remaining -> {error, <<"FFF request timed out">>}
     end.
 
@@ -123,8 +177,17 @@ decode(Data) ->
             {ok, iolist_to_binary(json:encode(Value))};
         #{<<"protocol">> := 1, <<"ok">> := false, <<"error">> := Error} when is_binary(Error) ->
             {reply_error, Error};
-        _ -> {error, <<"FFF protocol mismatch">>}
-    catch _:_ -> {error, <<"FFF worker returned invalid JSON">>} end.
+        _ ->
+            {error, <<"FFF protocol mismatch">>}
+    catch
+        _:_ -> {error, <<"FFF worker returned invalid JSON">>}
+    end.
 
-close(none) -> ok;
-close(Port) -> try port_close(Port) catch _:_ -> ok end.
+close(none) ->
+    ok;
+close(Port) ->
+    try
+        port_close(Port)
+    catch
+        _:_ -> ok
+    end.

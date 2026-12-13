@@ -175,7 +175,7 @@ class DefaultsTests(unittest.TestCase):
     def test_default_deadlines_stay_a_minute_and_half_a_minute(self):
         defaults = dict(
             re.findall(
-                r'"ALBEDO_FFF_(IDLE_MS|CALL_DEADLINE_MS)",\s*(\d+)\)',
+                r'["\']ALBEDO_FFF_(IDLE_MS|CALL_DEADLINE_MS)["\'],\s*(\d+)\)',
                 Path(SCRIPT).read_text(),
             )
         )

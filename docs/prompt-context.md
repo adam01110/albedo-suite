@@ -90,6 +90,8 @@ Regression tests compare successive fake-provider requests byte-for-byte for
 instructions and tool schemas and verify that earlier input items remain an
 unchanged prefix after documentation reads and memory writes. They also test
 full reference retrieval, remote access, omitted-memory recall, skill paging
-and activation, and capability-collision fallback. These checks establish
+and activation, and capability-collision fallback.
+`test/proptest/prompt_docs_delta_prop.gleam` checks the projection against
+the contract of `albedo/composition/prompt_docs.gleam`. These checks establish
 prefix stability and API behavior, not a measured provider cache hit rate,
 billing reduction or model task-success benchmark.

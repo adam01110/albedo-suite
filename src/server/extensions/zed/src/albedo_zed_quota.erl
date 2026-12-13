@@ -11,8 +11,9 @@
 
 %% The status is data, not a driver failure: a rejected credential must become
 %% the reading's own error, never a crash that hides which account failed.
-read(Id, Access)
-        when is_binary(Id), is_binary(Access) ->
+read(Id, Access) when
+    is_binary(Id), is_binary(Access)
+->
     case safe(Id) andalso safe(Access) of
         true -> fetch(Id, Access);
         false -> {error, <<"Zed account credential is unusable">>}
@@ -21,14 +22,18 @@ read(_, _) ->
     {error, <<"Zed account credential is unavailable">>}.
 
 fetch(Id, Access) ->
-    Headers = [{<<"authorization">>, <<Id/binary, " ", Access/binary>>},
-        {<<"accept">>, <<"application/json">>}, {<<"accept-encoding">>, <<"identity">>}],
+    Headers = [
+        {<<"authorization">>, <<Id/binary, " ", Access/binary>>},
+        {<<"accept">>, <<"application/json">>},
+        {<<"accept-encoding">>, <<"identity">>}
+    ],
     case albedo_zed_auth:open(<<"GET">>, ?URL, Headers, <<>>, ?TIMEOUT) of
         {ok, Connection} ->
             albedo_http:with_connection_discard_errors(Connection, fun() ->
                 status(Connection, erlang:monotonic_time(millisecond) + ?TIMEOUT)
             end);
-        _ -> {error, <<"Could not reach the Zed account service">>}
+        _ ->
+            {error, <<"Could not reach the Zed account service">>}
     end.
 
 %% Any status is answered as itself; only a 200 has a body worth reading.
@@ -39,8 +44,10 @@ status(Connection, Deadline) ->
                 {ok, Body} -> {ok, {200, Body}};
                 Error -> Error
             end;
-        {ok, {headers, Status, _, _}} -> {ok, {Status, <<>>}};
-        _ -> {error, <<"Invalid Zed account response">>}
+        {ok, {headers, Status, _, _}} ->
+            {ok, {Status, <<>>}};
+        _ ->
+            {error, <<"Invalid Zed account response">>}
     end.
 
 %% The credential rides in a header, so each part is one printable run of its
@@ -48,4 +55,5 @@ status(Connection, Deadline) ->
 safe(B) when is_binary(B), byte_size(B) > 0, byte_size(B) =< 16384 ->
     %% dollar_endonly keeps $ from also matching before a final newline.
     re:run(B, <<"^[!-~]+$">>, [{capture, none}, dollar_endonly]) =:= match;
-safe(_) -> false.
+safe(_) ->
+    false.

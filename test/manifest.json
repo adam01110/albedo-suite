@@ -1,0 +1,62 @@
+{
+  "e2e": [
+    "account_availability_e2e_test.py",
+    "context_inspection_e2e_test.py",
+    "formatter_e2e_test.py",
+    "kernel_blocked_status_e2e_test.py",
+    "kernel_workspace_e2e_test.py",
+    "lazy_mcp_test.py",
+    "lsp_e2e_test.py",
+    "model_catalogs_e2e_test.py",
+    "monitor_e2e_test.py",
+    "opencode_go_e2e_test.py",
+    "prompt_context_e2e_test.py",
+    "provider_availability_e2e_test.py",
+    "session_cost_e2e_test.py",
+    "tool_backends_e2e_test.py",
+    "tool_images_e2e_test.py",
+    "usage_profile_e2e_test.py",
+    "zed_e2e_test.py"
+  ],
+  "python": [
+    "e2e_runner_test.py",
+    "fff_stdio_test.py",
+    "fff_test.py",
+    "files_check_test.py",
+    "formatter_python_test.py",
+    "lazy_mcp_python_test.py",
+    "linter_python_test.py",
+    "lsp_test.py",
+    "prompt_context_python_test.py",
+    "remote_path_test.py",
+    "remote_staging_test.py",
+    "rtk_e2e_test.py",
+    "rtk_python_test.py"
+  ],
+  "properties": [
+    "api_docs_property_test.py",
+    "escaping_sweep_test.py",
+    "fff_property_test.py",
+    "fff_query_property_test.py",
+    "fff_scope_property_test.py",
+    "files_check_property_test.py",
+    "files_line_number_prop_test.py",
+    "glob_translation_property_test.py",
+    "lsp_position_proptest.py",
+    "monitor_property_test.py",
+    "proptest/py_lsp_formatter_rtk.py",
+    "proptest_scripts_test.py",
+    "proptest_tooling_test.py"
+  ],
+  "dedicated": [
+    "helpers_test.py",
+    "monitor_test.py",
+    "overlay_tree_guard_test.py",
+    "overlay_tree_test.py",
+    "package_licenses_test.py",
+    "upstream_update_test.py"
+  ],
+  "support": [
+    "session_stream_support.py"
+  ]
+}

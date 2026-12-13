@@ -310,21 +310,6 @@ class Fixture:
             in {"passthrough", "clean", "nochange", "adopted", "conflict", "binary"}
         )
 
-    def inventory_names(self):
-        """Server overlay paths that survive a fully applied update."""
-        return sorted(
-            name
-            for name, (owner, role) in self.plan.items()
-            if owner == "server"
-            and role not in {"pristine", "stale"}
-            and name not in self.retired()
-        )
-
-    def retired(self):
-        return {
-            name for name, (_, role) in self.plan.items() if role in {"deleted", "collision"}
-        }
-
     def writes_as_paths(self):
         return {
             self.suite / "src" / label.split("/", 1)[0] / label.split("/", 1)[1]: content
@@ -457,7 +442,6 @@ class UpdateModelTests(unittest.TestCase):
             self.assertEqual(after[f"upstream/{component}.sha256"], expected.encode())
         pin = json.loads(after["upstream/pin.json"])
         self.assertEqual(pin["rev"], fixture.identities[1]["rev"])
-        self.assertEqual(pin["sourceFiles"], fixture.inventory_names())
         self.assertEqual(
             json.loads(after["flake.lock"])["nodes"]["albedo"]["locked"]["rev"], "d" * 40
         )
@@ -555,7 +539,6 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(after["upstream/server.sha256"], expected.encode())
         self.assertEqual(after["upstream/client.sha256"], b"")
         pin = json.loads(after["upstream/pin.json"])
-        self.assertEqual(pin["sourceFiles"], sorted(overlay))
         self.assertEqual(pin["rev"], identity["rev"])
         self.assertEqual(
             set(before) | {"upstream/server.sha256", "upstream/client.sha256"},

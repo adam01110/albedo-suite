@@ -1,8 +1,8 @@
-import { createRequire } from "node:module";
-import { Worker } from "node:worker_threads";
-const { FileFinder } = createRequire(import.meta.url)("@ff-labs/fff-node");
-if (process.argv[2] !== "--stdio")
-  throw new Error("FFF requires daemon-owned --stdio transport");
+import { createRequire } from 'node:module';
+import { Worker } from 'node:worker_threads';
+const { FileFinder } = createRequire(import.meta.url)('@ff-labs/fff-node');
+if (process.argv[2] !== '--stdio')
+  throw new Error('FFF requires daemon-owned --stdio transport');
 const roots = new Map();
 let watchdogDeadline = null;
 const unwrap = (r) => {
@@ -33,17 +33,17 @@ async function finder(root) {
   while (true) {
     const progress = unwrap(f.getScanProgress());
     if (!progress.isScanning && progress.isWarmupComplete) break;
-    if (Date.now() >= deadline) throw new Error("FFF scan timed out");
+    if (Date.now() >= deadline) throw new Error('FFF scan timed out');
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
   return f;
 }
 async function request(q) {
   if (q.protocol !== 1)
-    throw new Error("FFF protocol mismatch: expected version 1");
-  if (!["find", "paths", "fuzzy", "close"].includes(q.op))
-    throw new Error("Unknown FFF operation");
-  if (q.op === "close") {
+    throw new Error('FFF protocol mismatch: expected version 1');
+  if (!['find', 'paths', 'fuzzy', 'close'].includes(q.op))
+    throw new Error('Unknown FFF operation');
+  if (q.op === 'close') {
     setImmediate(shutdown);
     return {};
   }
@@ -54,7 +54,7 @@ async function request(q) {
       count;
     do {
       const listed = unwrap(
-        f.glob(q.fileGlob || "**/*", { pageIndex: page, pageSize: 1000 }),
+        f.glob(q.fileGlob || '**/*', { pageIndex: page, pageSize: 1000 }),
       );
       count = listed.items.length;
       // FFF 0.11 uses an item offset, despite naming this option pageIndex.
@@ -63,7 +63,7 @@ async function request(q) {
     } while (!present && count === 1000);
     if (!present)
       throw new Error(
-        "Explicit file is excluded from the FFF index (hidden/ignored/unsupported file): " +
+        'Explicit file is excluded from the FFF index (hidden/ignored/unsupported file): ' +
           q.file,
       );
   }
@@ -72,10 +72,7 @@ async function request(q) {
     include: g.include,
   }));
   const eligible = (p) => {
-    if (
-      (q.file && p !== q.file) ||
-      p.split("/").some((s) => s.startsWith("."))
-    )
+    if ((q.file && p !== q.file) || p.split('/').some((s) => s.startsWith('.')))
       return false;
     let allowed = !filters.some((g) => g.include);
     for (const g of filters) if (g.regex.test(p)) allowed = g.include;
@@ -84,12 +81,12 @@ async function request(q) {
   const items = [];
   let total = 0;
   let searched = 0;
-  if (q.op === "find") {
+  if (q.op === 'find') {
     let cursor = null;
     do {
       const r = unwrap(
         f.grep(q.query, {
-          mode: "regex",
+          mode: 'regex',
           smartCase: false,
           maxFileSize: 1073741824,
           maxMatchesPerFile: q.limit + 1,
@@ -100,7 +97,7 @@ async function request(q) {
         }),
       );
       if (r.regexFallbackError)
-        throw new Error("Unsupported regex: " + r.regexFallbackError);
+        throw new Error('Unsupported regex: ' + r.regexFallbackError);
       searched += r.totalFilesSearched;
       for (const item of r.items)
         if (eligible(item.relativePath)) {
@@ -125,9 +122,9 @@ async function request(q) {
     let count;
     do {
       const r = unwrap(
-        q.op === "fuzzy"
+        q.op === 'fuzzy'
           ? f.fileSearch(q.query, { pageIndex, pageSize: 1000 })
-          : f.glob(q.nativeGlob || "**/*", { pageIndex, pageSize: 1000 }),
+          : f.glob(q.nativeGlob || '**/*', { pageIndex, pageSize: 1000 }),
       );
       count = r.items.length;
       for (const item of r.items)
@@ -151,7 +148,7 @@ async function request(q) {
     items,
     total,
     searched,
-    freshness: "rescan barrier; concurrent filesystem changes are not atomic",
+    freshness: 'rescan barrier; concurrent filesystem changes are not atomic',
   };
 }
 let queue = Promise.resolve();
@@ -162,8 +159,8 @@ function shutdown() {
   roots.clear();
   process.exit(0);
 }
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 // A separate thread bounds native calls even while the main event loop is blocked.
 const deadline = (watchdogDeadline = new BigInt64Array(
   new SharedArrayBuffer(8),
@@ -187,8 +184,8 @@ function deadlineMs(name, fallback) {
     ? Math.max(100, Math.min(value, fallback))
     : fallback;
 }
-const idleMs = deadlineMs("ALBEDO_FFF_IDLE_MS", 60000);
-const callMs = deadlineMs("ALBEDO_FFF_CALL_DEADLINE_MS", 30000);
+const idleMs = deadlineMs('ALBEDO_FFF_IDLE_MS', 60000);
+const callMs = deadlineMs('ALBEDO_FFF_CALL_DEADLINE_MS', 30000);
 let idle = setTimeout(shutdown, idleMs);
 // Requests end at "\n" only: readline also splits on "\r", U+2028 and
 // U+2029, which JSON leaves unescaped inside strings.
@@ -198,19 +195,19 @@ function answer(line) {
     Atomics.store(deadline, 0, BigInt(Date.now() + callMs));
     try {
       if (Buffer.byteLength(line) > 1048576)
-        throw new Error("FFF request exceeds 1 MiB bound");
+        throw new Error('FFF request exceeds 1 MiB bound');
       const reply = JSON.stringify({
         protocol: 1,
         ok: true,
         value: await request(JSON.parse(line)),
       });
       if (Buffer.byteLength(reply) > 8 * 1024 * 1024)
-        throw new Error("FFF response exceeds 8 MiB bound; narrow the search");
-      process.stdout.write(reply + "\n");
+        throw new Error('FFF response exceeds 8 MiB bound; narrow the search');
+      process.stdout.write(reply + '\n');
     } catch (e) {
       process.stdout.write(
         JSON.stringify({ protocol: 1, ok: false, error: String(e.message) }) +
-          "\n",
+          '\n',
       );
     } finally {
       Atomics.store(deadline, 0, 0n);
@@ -218,11 +215,11 @@ function answer(line) {
     }
   });
 }
-let pending = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  const lines = (pending + chunk).split("\n");
+let pending = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  const lines = (pending + chunk).split('\n');
   pending = lines.pop();
   for (const line of lines) answer(line);
 });
-process.stdin.on("end", shutdown);
+process.stdin.on('end', shutdown);

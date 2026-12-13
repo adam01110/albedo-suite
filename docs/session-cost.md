@@ -48,7 +48,8 @@ every `GET /sessions` listing also carries `total_cost` (`usd` and `partial`),
 computed over the whole ledger regardless of the listing's filters.
 
 The footer shows only this estimate; `usage.spent` remains unchanged in the
-HTTP API and events.
+HTTP API and events. `test/proptest/events_delta_prop.gleam` checks that the
+costed usage event encodes as upstream's usage event plus the estimate.
 
 ## Display currency
 
