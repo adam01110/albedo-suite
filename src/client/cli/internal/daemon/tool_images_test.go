@@ -46,9 +46,26 @@ func TestToolImagesReadAuthenticatedBoundedResource(t *testing.T) {
 	}
 }
 
+const testImageVersion = "14513f9ac50e77dc4c0422201145218613714d5fdb0292f49aa568e14324b13c"
+
+// The daemon versions stored images with their content hash; the read keeps it.
+func TestToolImagesReadVersionedReference(t *testing.T) {
+	conn := controlledConnection(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sessions/s/history/42/image-0" || r.URL.RawQuery != "v="+testImageVersion {
+			t.Errorf("wrong image request: %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("png"))
+	})
+	data, err := NewChatClient(conn, "s").ReadImage(t.Context(), ImageMetadata{Bytes: 3, Reference: "/sessions/s/history/42/image-0?v=" + testImageVersion})
+	if err != nil || string(data) != "png" {
+		t.Fatalf("read versioned image: %q %v", data, err)
+	}
+}
+
 func TestToolImagesRejectForeignAndMalformedReferencesBeforeRequest(t *testing.T) {
 	conn := controlledConnection(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected read %s", r.URL) })
-	for _, ref := range []string{"https://evil.test/x", "//evil.test/x", "/sessions/other/history/e/image-0", "/sessions/s/history/../image-0", "/sessions/s/history/e/result", "/sessions/s/history/e/image-0?x=1", "/sessions/s/history/e/image-0#x", "/sessions/s/history/e%2ff/image-0", "/sessions/s/history/e/image-0/extra"} {
+	for _, ref := range []string{"https://evil.test/x", "//evil.test/x", "/sessions/other/history/e/image-0", "/sessions/s/history/../image-0", "/sessions/s/history/e/result", "/sessions/s/history/e/image-0?x=1", "/sessions/s/history/e/image-0?v=abc", "/sessions/s/history/e/image-0?v=" + testImageVersion + "&x=1", "/sessions/s/history/e/image-0?v=" + testImageVersion + "&v=" + testImageVersion, "/sessions/s/history/e/image-0#x", "/sessions/s/history/e%2ff/image-0", "/sessions/s/history/e/image-0/extra"} {
 		if _, err := NewChatClient(conn, "s").ReadImage(t.Context(), ImageMetadata{Bytes: 3, Reference: ref}); err == nil {
 			t.Errorf("accepted %s", ref)
 		}
