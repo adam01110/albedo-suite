@@ -235,9 +235,9 @@ func TestPropQuotaBarAndSpark(t *testing.T) {
 			if blank {
 				continue
 			}
-			left := max(0, min(100, 100-points[idx].Percent))
-			level := int(math.Floor(left/100*16 + 0.5))
-			if left > 0 {
+			used := max(0, min(100, points[idx].Percent))
+			level := int(math.Floor(used/100*16 + 0.5))
+			if used > 0 {
 				level = max(1, level)
 			}
 			wantTop := ' '
@@ -289,7 +289,7 @@ func TestPropQuotaPace(t *testing.T) {
 		case last+rate*hours >= 100:
 			// Fills before the reset: the projection says when, near (100-last)/rate.
 			want := time.Duration((100 - last) / rate * float64(time.Hour))
-			if !strings.HasPrefix(got, "empty in ~") {
+			if !strings.HasPrefix(got, "full in ~") {
 				t.Fatalf("rate %v last %v hours %v: %q", rate, last, hours, got)
 			}
 			// Point times are whole nanoseconds, so allow a minute of truncation.
@@ -298,9 +298,9 @@ func TestPropQuotaPace(t *testing.T) {
 				t.Fatalf("rate %v last %v: %q want ~%s", rate, last, got, quotaSpan(want))
 			}
 		default:
-			want := 100 - last - rate*hours
+			want := last + rate*hours
 			var v float64
-			if _, err := fmt.Sscanf(got, "ends near %f%% left", &v); err != nil || math.Abs(v-want) > 1 {
+			if _, err := fmt.Sscanf(got, "ends near %f%%", &v); err != nil || math.Abs(v-want) > 1 {
 				t.Fatalf("rate %v last %v hours %v: %q want ~%.1f%%", rate, last, hours, got, want)
 			}
 		}

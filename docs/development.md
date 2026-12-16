@@ -114,12 +114,11 @@ printed on failure. `test/proptest/README.md` shows how to run them longer.
 [Composer editing](vim.md) defines input-only NORMAL/INSERT modes. Lists,
 forms, agents and transcript navigation use the upstream keyboard controls.
 
-## Quota display
+## Quota sparkline
 
-`/quota` rows, bars, details and projections show the share of each limit left
-(`40% left`, `empty in ~2h`, `ends near 10% left`) instead of upstream's share
-used. Values are clamped to 0-100%. The daemon's `used_percent` data is
-unchanged; only `cli/internal/tui/quota_view.go` inverts it for display.
+`/quota` shows the share used, as upstream does. The suite's
+`cli/internal/tui/quota_view.go` only clamps sparkline readings to 0-100%, so
+a provider reporting more than its limit cannot crash the history graph.
 
 ## Daemon tests
 

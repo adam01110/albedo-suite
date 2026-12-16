@@ -55,8 +55,8 @@ func TestQuotaTagAndBar(t *testing.T) {
 		}
 	})
 
-	t.Run("twenty percent remaining switches bar fill to warm warning style", func(t *testing.T) {
-		bar := quotaBar(20.0, true)
+	t.Run("eighty percent switches bar fill to warm warning style", func(t *testing.T) {
+		bar := quotaBar(80.0, true)
 		if !strings.Contains(bar, chrome.DefaultStyles.Warning.Render("▰")) {
 			t.Fatal("80% should contain warning styled fill")
 		}
@@ -64,13 +64,13 @@ func TestQuotaTagAndBar(t *testing.T) {
 			t.Fatal("80% should not contain error style")
 		}
 		stripped := ansi.Strip(bar)
-		if strings.Count(stripped, "▰") != 2 {
-			t.Fatalf("slot fill count = %d, want 2", strings.Count(stripped, "▰"))
+		if strings.Count(stripped, "▰") != 8 {
+			t.Fatalf("slot fill count = %d, want 8", strings.Count(stripped, "▰"))
 		}
 	})
 
-	t.Run("five percent remaining switches bar fill to hot error style", func(t *testing.T) {
-		bar := quotaBar(5.0, true)
+	t.Run("ninety five percent switches bar fill to hot error style", func(t *testing.T) {
+		bar := quotaBar(95.0, true)
 		if !strings.Contains(bar, chrome.DefaultStyles.Error.Render("▰")) {
 			t.Fatal("95% should contain error styled fill")
 		}
@@ -78,8 +78,8 @@ func TestQuotaTagAndBar(t *testing.T) {
 			t.Fatal("95% should not contain warning style")
 		}
 		stripped := ansi.Strip(bar)
-		if strings.Count(stripped, "▰") != 1 {
-			t.Fatalf("slot fill count = %d, want 1", strings.Count(stripped, "▰"))
+		if strings.Count(stripped, "▰") != 10 {
+			t.Fatalf("slot fill count = %d, want 10", strings.Count(stripped, "▰"))
 		}
 	})
 
@@ -158,8 +158,8 @@ func TestQuotaPace(t *testing.T) {
 			{At: at, Percent: 80},
 		}
 		r := quotaReading("anthropic", "user", "limit", "Limit", 80, "5 hour", 5*3600, 2*time.Hour, 0)
-		if pace := quotaPace(points, r, at); pace != "empty in ~30m" {
-			t.Fatalf("pace = %q, want 'empty in ~30m'", pace)
+		if pace := quotaPace(points, r, at); pace != "full in ~30m" {
+			t.Fatalf("pace = %q, want 'full in ~30m'", pace)
 		}
 	})
 
@@ -173,8 +173,8 @@ func TestQuotaPace(t *testing.T) {
 			{At: at, Percent: 50},
 		}
 		r := quotaReading("anthropic", "user", "limit", "Limit", 50, "5 hour", 5*3600, time.Hour, 0)
-		if pace := quotaPace(points, r, at); pace != "ends near 30% left" {
-			t.Fatalf("pace = %q, want %q", pace, "ends near 30% left")
+		if pace := quotaPace(points, r, at); pace != "ends near 70%" {
+			t.Fatalf("pace = %q, want %q", pace, "ends near 70%")
 		}
 	})
 
@@ -184,15 +184,15 @@ func TestQuotaPace(t *testing.T) {
 		// now: 30%
 		// after reset: climbs from 10% to 30% in 30 minutes = 40%/h.
 		// until full = (100 - 30) / 40 = 1.75h = 1h45m.
-		// resets in 3 hours -> empty in ~1h45m.
+		// resets in 3 hours -> full in ~1h45m.
 		points := []quotaPoint{
 			{At: at.Add(-50 * time.Minute), Percent: 90},
 			{At: at.Add(-30 * time.Minute), Percent: 10},
 			{At: at, Percent: 30},
 		}
 		r := quotaReading("anthropic", "user", "limit", "Limit", 30, "5 hour", 5*3600, 3*time.Hour, 0)
-		if pace := quotaPace(points, r, at); pace != "empty in ~1h45m" {
-			t.Fatalf("pace = %q, want %q", pace, "empty in ~1h45m")
+		if pace := quotaPace(points, r, at); pace != "full in ~1h45m" {
+			t.Fatalf("pace = %q, want %q", pace, "full in ~1h45m")
 		}
 	})
 
@@ -203,8 +203,8 @@ func TestQuotaPace(t *testing.T) {
 			{At: at, Percent: 50},
 		}
 		r := quotaReading("anthropic", "user", "limit", "Limit", 50, "5 hour", 5*3600, time.Hour, 0)
-		if pace := quotaPace(points, r, at); pace != "ends near 30% left" {
-			t.Fatalf("pace = %q, want %q", pace, "ends near 30% left")
+		if pace := quotaPace(points, r, at); pace != "ends near 70%" {
+			t.Fatalf("pace = %q, want %q", pace, "ends near 70%")
 		}
 	})
 
@@ -302,7 +302,7 @@ func TestQuotaSpark(t *testing.T) {
 	t.Run("last column height reflects sixty two percent with two row blocks", func(t *testing.T) {
 		// 62% maps to level 10: bottom '█', top '▂'.
 		points := []quotaPoint{
-			{At: to, Percent: 38},
+			{At: to, Percent: 62},
 		}
 		rows := quotaSpark(points, from, to, 10)
 		topRunes := []rune(ansi.Strip(rows[0]))
@@ -317,7 +317,7 @@ func TestQuotaSpark(t *testing.T) {
 
 	t.Run("zero percent draws faint marker rune", func(t *testing.T) {
 		points := []quotaPoint{
-			{At: to, Percent: 100},
+			{At: to, Percent: 0},
 		}
 		rows := quotaSpark(points, from, to, 10)
 		topRunes := []rune(ansi.Strip(rows[0]))
@@ -356,7 +356,7 @@ func TestQuotaRowsFromTheDaemonsOwnLabels(t *testing.T) {
 		label string
 		want  string
 	}{
-		{"5h window", "76% of the 5h window"},
+		{"5h window", "24% of the 5h window"},
 		{"7 days", "of the 7 days window"},
 	} {
 		t.Run("window label "+tc.label, func(t *testing.T) {
@@ -397,8 +397,8 @@ func TestQuotaZedAccountRow(t *testing.T) {
 		t.Fatalf("row desc = %q, want no window", row.desc)
 	}
 	tag := ansi.Strip(row.tag)
-	if !strings.Contains(tag, "75% left") || strings.Contains(tag, "in ") {
-		t.Fatalf("row tag = %q, want the remaining share and no reset", tag)
+	if !strings.Contains(tag, "25%") || strings.Contains(tag, "in ") {
+		t.Fatalf("row tag = %q, want the used share and no reset", tag)
 	}
 	view := ansi.Strip(m.View())
 	if !strings.Contains(view, "zed · okami") || !strings.Contains(view, "Edit predictions") {

@@ -162,7 +162,7 @@ func quotaBar(percent float64, current bool) string {
 		case !current:
 			b.WriteString(chrome.DefaultStyles.Faint.Render("▰"))
 		default:
-			b.WriteString(quotaInk(100-percent, float64(i)/(quotaBarSlots-1)).Render("▰"))
+			b.WriteString(quotaInk(percent, float64(i)/(quotaBarSlots-1)).Render("▰"))
 		}
 	}
 	return b.String()
@@ -177,7 +177,7 @@ func quotaTag(r daemon.QuotaObservation, at time.Time) string {
 	case quotaUnknown:
 		return chrome.DefaultStyles.Faint.Render("no percentage")
 	case quotaFresh, quotaOld:
-		percent := quotaLeft(*r.UsedPercent)
+		percent := *r.UsedPercent
 		seen, _ := parseStamp(r.ObservedAt)
 		note := ""
 		switch resets, ok := resetOf(r); {
@@ -186,7 +186,7 @@ func quotaTag(r daemon.QuotaObservation, at time.Time) string {
 		case ok:
 			note = "in " + quotaSpan(resets.Sub(at))
 		}
-		percentText := fmt.Sprintf("%3.0f%% left", percent)
+		percentText := fmt.Sprintf("%3.0f%%", percent)
 		if standing == quotaOld {
 			percentText = chrome.DefaultStyles.Faint.Render(percentText)
 		}
@@ -205,7 +205,7 @@ func (m *QuotaModel) summary(r daemon.QuotaObservation) string {
 	case quotaUnknown:
 		parts = append(parts, "no percentage reported")
 	case quotaFresh, quotaOld:
-		parts = append(parts, fmt.Sprintf("%.0f%% left", quotaLeft(*r.UsedPercent)))
+		parts = append(parts, fmt.Sprintf("%.0f%% used", *r.UsedPercent))
 		if resets, ok := resetOf(r); ok && resets.After(m.at) {
 			parts = append(parts, "resets in "+quotaSpan(resets.Sub(m.at)))
 		}
@@ -232,11 +232,11 @@ func (m *QuotaModel) detailsFacts(r daemon.QuotaObservation, width int) []string
 	seen, _ := parseStamp(r.ObservedAt)
 	var facts []string
 	if r.UsedPercent != nil {
-		left := fmt.Sprintf("%.0f%%", quotaLeft(*r.UsedPercent))
+		used := fmt.Sprintf("%.0f%%", *r.UsedPercent)
 		if window := quotaWindow(r); window != "" {
-			left += " of the " + window + " window"
+			used += " of the " + window + " window"
 		}
-		facts = append(facts, factRows("left", left, width)...)
+		facts = append(facts, factRows("used", used, width)...)
 	}
 	if resets, ok := resetOf(r); ok {
 		when := resets.In(m.at.Location()).Format("15:04")
@@ -337,9 +337,9 @@ func quotaSpark(points []quotaPoint, from, to time.Time, width int) []string {
 		if !seen || end.Sub(lastAt) > quotaStale {
 			continue
 		}
-		remaining := quotaLeft(last)
-		level := int(math.Round(remaining / 100 * 16))
-		if remaining > 0 {
+		// albedo-suite: clamp so readings outside 0-100% cannot index past the bars.
+		level := int(math.Round(min(max(last, 0), 100) / 100 * 16))
+		if last > 0 {
 			level = max(level, 1)
 		}
 		ink := quotaInk(last, last/100)
@@ -386,9 +386,9 @@ func quotaPace(points []quotaPoint, r daemon.QuotaObservation, at time.Time) str
 	left := resets.Sub(at)
 	untilFull := time.Duration((100 - last.Percent) / rate * float64(time.Hour))
 	if untilFull < left {
-		return "empty in ~" + quotaSpan(untilFull)
+		return "full in ~" + quotaSpan(untilFull)
 	}
-	return fmt.Sprintf("ends near %.0f%% left", max(0, 100-last.Percent-rate*left.Hours()))
+	return fmt.Sprintf("ends near %.0f%%", last.Percent+rate*left.Hours())
 }
 
 func (m *QuotaModel) footer(render chrome.FooterRenderer, width int) string {

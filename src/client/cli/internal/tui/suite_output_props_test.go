@@ -1,11 +1,9 @@
 package tui
 
 import (
-	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
-	"testing/quick"
 	"time"
 
 	"albedo/cli/internal/daemon"
@@ -289,44 +287,5 @@ func TestPropProfilePrintsNoZeroTimes(t *testing.T) {
 		if prof := year.summary().Profile; prof.ActiveDays > 0 && !strings.Contains(view, usageUnits(prof.LifetimeTokens)) {
 			t.Fatalf("width %d lacks lifetime %s:\n%s", width, usageUnits(prof.LifetimeTokens), view)
 		}
-	}
-}
-
-// TestPropQuotaShowsTheShareLeft: every place a reading prints a percentage
-// prints the share left, clamped to 0..100.
-func TestPropQuotaShowsTheShareLeft(t *testing.T) {
-	at := time.Date(2026, 3, 12, 12, 0, 0, 0, time.UTC)
-	resets := at.Add(2 * time.Hour).Format(time.RFC3339)
-	check := func(used float64) bool {
-		reading := daemon.QuotaObservation{
-			Provider: "p", AccountID: "a", LimitID: "l", UsedPercent: &used,
-			ObservedAt: at.Format(time.RFC3339), ResetsAt: &resets,
-		}
-		left := max(0, min(100, 100-used))
-		want := fmt.Sprintf("%.0f%% left", left)
-		m := QuotaModel{at: at}
-		for name, drawn := range map[string]string{
-			"summary": ansi.Strip(m.summary(reading)),
-			"tag":     ansi.Strip(quotaTag(reading, at)),
-			"details": ansi.Strip(strings.Join(m.details(reading, 80), " ")),
-		} {
-			if !strings.Contains(drawn, fmt.Sprintf("%.0f%%", left)) {
-				t.Errorf("%s of used %v: no %v%% in %q", name, used, left, drawn)
-				return false
-			}
-		}
-		if !strings.Contains(ansi.Strip(quotaTag(reading, at)), want) {
-			t.Errorf("tag of used %v: no %q", used, want)
-			return false
-		}
-		return true
-	}
-	for _, used := range []float64{0, 0.4, 1, 12.5, 33.5, 40, 50, 79.9, 95, 99.6, 100, 120, -5} {
-		if !check(used) {
-			return
-		}
-	}
-	if err := quick.Check(check, &quick.Config{MaxCount: 300, Rand: propsSeed(10)}); err != nil {
-		t.Error(err)
 	}
 }
