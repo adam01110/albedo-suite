@@ -1,4 +1,9 @@
-CREATE TABLE antigravity_request_state(session TEXT PRIMARY KEY,trajectory TEXT NOT NULL,next_request INTEGER NOT NULL CHECK(typeof(next_request)='integer' AND next_request>0));
+CREATE TABLE agent_conversations(
+  session TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id),
+  profile TEXT NOT NULL,
+  conversation TEXT NOT NULL,
+  token TEXT NOT NULL
+, through INTEGER, used INTEGER, size INTEGER);
 CREATE TABLE artifact_errors (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  artifact TEXT NOT NULL,
@@ -71,6 +76,7 @@ CREATE TABLE checklist_items (
   text TEXT NOT NULL CHECK(length(trim(text)) > 0),
   done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0, 1)),
   completion_order INTEGER,
+  reminded INTEGER NOT NULL DEFAULT 0 CHECK(reminded IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE TABLE compaction_notes(session TEXT PRIMARY KEY,users INTEGER NOT NULL CHECK(users >= 0),fingerprint TEXT NOT NULL,digest TEXT,text TEXT NOT NULL);
@@ -315,6 +321,44 @@ CREATE TABLE mcp_channel_subscriptions (
  created_at INTEGER NOT NULL,
  PRIMARY KEY(session, server)
 ) WITHOUT ROWID;
+CREATE TABLE mcp_editor_channel_subscriptions (
+ session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+ server TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'connecting' CHECK(status IN ('connecting','listening','unavailable')),
+ detail TEXT,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(session, server)
+) WITHOUT ROWID;
+CREATE TABLE mcp_editor_event_subscriptions (
+ id TEXT PRIMARY KEY,
+ session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+ server TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,
+ name TEXT NOT NULL,
+ arguments TEXT NOT NULL,
+ cursor TEXT,
+ max_age_ms INTEGER,
+ next_at INTEGER NOT NULL,
+ failures INTEGER NOT NULL DEFAULT 0 CHECK(failures >= 0),
+ status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused')),
+ detail TEXT,
+ truncated INTEGER NOT NULL DEFAULT 0 CHECK(truncated IN (0,1)),
+ seen TEXT NOT NULL DEFAULT '[]',
+ seen_bytes INTEGER NOT NULL DEFAULT 2 CHECK(seen_bytes >= 0),
+ created_at INTEGER NOT NULL,
+ filtered INTEGER NOT NULL DEFAULT 0 CHECK(filtered IN (0,1)),
+ filter TEXT,
+ pending TEXT
+);
+CREATE TABLE mcp_editor_resource_subscriptions (
+ session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+ server TEXT NOT NULL,
+ uri TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'connecting' CHECK(status IN ('connecting','listening','unavailable')),
+ detail TEXT,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(session, server, uri)
+) WITHOUT ROWID;
 CREATE TABLE mcp_event_subscriptions (
  id TEXT PRIMARY KEY,
  session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -426,12 +470,13 @@ CREATE TABLE photon_reactions (
 CREATE TABLE photon_replies (
       session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       server TEXT NOT NULL, recipient TEXT NOT NULL, guid TEXT NOT NULL,
-      text TEXT NOT NULL, sent_guid TEXT,
+      kind TEXT NOT NULL DEFAULT 'text', text TEXT NOT NULL, sent_guid TEXT,
       PRIMARY KEY (session, server, recipient, guid));
 CREATE TABLE photon_sends (
       session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       server TEXT NOT NULL, recipient TEXT NOT NULL, send_key TEXT NOT NULL,
-      client_id TEXT NOT NULL, text TEXT NOT NULL, sent_guid TEXT,
+      client_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text',
+      text TEXT NOT NULL, sent_guid TEXT,
       PRIMARY KEY (session, server, recipient, send_key));
 CREATE TABLE provider_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL REFERENCES sessions(id),seq INTEGER,kind TEXT NOT NULL,profile TEXT NOT NULL,provider TEXT NOT NULL,account TEXT,model TEXT NOT NULL,started_ms INTEGER NOT NULL,finished_ms INTEGER NOT NULL,outcome TEXT NOT NULL,status INTEGER,error TEXT,input_tokens INTEGER,cached_input_tokens INTEGER,cache_creation_tokens INTEGER,cache_write_5m_tokens INTEGER,cache_write_1h_tokens INTEGER,output_tokens INTEGER,reasoning_tokens INTEGER,head_hash TEXT NOT NULL,inputs INTEGER NOT NULL,replaced INTEGER,projection_hash TEXT,strategy TEXT,cache_marks TEXT NOT NULL DEFAULT '[]',cost TEXT, run_id TEXT, input_chain TEXT, first_event_ms INTEGER, streamed_events INTEGER, streamed_thinking_bytes INTEGER, streamed_output_bytes INTEGER, first_byte_ms INTEGER, total_tokens INTEGER, response_id TEXT, model_version TEXT, trace_id TEXT, effort TEXT, max_output_tokens INTEGER, output_room INTEGER);
 CREATE TABLE proxy_files (
@@ -443,6 +488,17 @@ CREATE TABLE proxy_files (
   width INTEGER NOT NULL,
   height INTEGER NOT NULL,
   created INTEGER NOT NULL,
+  last_used INTEGER NOT NULL
+);
+CREATE TABLE proxy_responses (
+  id TEXT PRIMARY KEY NOT NULL,
+  previous TEXT,
+  profile TEXT NOT NULL,
+  system TEXT,
+  fingerprint TEXT NOT NULL,
+  thread TEXT,
+  input BLOB NOT NULL,
+  output BLOB NOT NULL,
   last_used INTEGER NOT NULL
 );
 CREATE TABLE proxy_turns (
@@ -689,6 +745,8 @@ CREATE INDEX mail_outgoing ON mail(sender,recipient,created_at);
 CREATE INDEX mail_waiting ON mail(recipient,position) WHERE
 delivered_at IS NULL AND dropped_at IS NULL
 ;
+CREATE INDEX mcp_editor_event_subscriptions_due ON mcp_editor_event_subscriptions(status,next_at);
+CREATE INDEX mcp_editor_event_subscriptions_session ON mcp_editor_event_subscriptions(session);
 CREATE INDEX mcp_event_subscriptions_due ON mcp_event_subscriptions(status,next_at);
 CREATE INDEX mcp_event_subscriptions_session ON mcp_event_subscriptions(session);
 CREATE INDEX mcp_resource_subscriptions_server ON mcp_resource_subscriptions(server, uri);
@@ -705,6 +763,8 @@ CREATE INDEX proxy_files_created
   ON proxy_files(created);
 CREATE INDEX proxy_files_last_used
   ON proxy_files(last_used);
+CREATE INDEX proxy_responses_last_used
+  ON proxy_responses(last_used);
 CREATE INDEX proxy_turns_last_used
   ON proxy_turns(last_used);
 CREATE INDEX question_sets_session_status
@@ -795,6 +855,20 @@ CREATE TRIGGER kernel_records_update INSTEAD OF UPDATE ON kernel_records BEGIN
 CREATE TRIGGER link_revision_delete AFTER DELETE ON workspace_links BEGIN UPDATE link_revision_clock SET value=value+1 WHERE id=1; INSERT OR REPLACE INTO link_revisions SELECT workspace,(SELECT value FROM link_revision_clock WHERE id=1) FROM workspace_links WHERE grp=OLD.grp; INSERT OR REPLACE INTO link_revisions VALUES(OLD.workspace,(SELECT value FROM link_revision_clock WHERE id=1)); END;
 CREATE TRIGGER link_revision_insert AFTER INSERT ON workspace_links BEGIN UPDATE link_revision_clock SET value=value+1 WHERE id=1; INSERT OR REPLACE INTO link_revisions SELECT workspace,(SELECT value FROM link_revision_clock WHERE id=1) FROM workspace_links WHERE grp=NEW.grp; END;
 CREATE TRIGGER link_revision_update AFTER UPDATE OF grp ON workspace_links BEGIN UPDATE link_revision_clock SET value=value+1 WHERE id=1; INSERT OR REPLACE INTO link_revisions SELECT workspace,(SELECT value FROM link_revision_clock WHERE id=1) FROM workspace_links WHERE grp IN (OLD.grp,NEW.grp); END;
+CREATE TRIGGER mcp_editor_event_subscriptions_capacity
+BEFORE INSERT ON mcp_editor_event_subscriptions
+WHEN (SELECT count(*) FROM mcp_event_subscriptions) + (SELECT count(*) FROM mcp_editor_event_subscriptions) >= 4096
+  OR (SELECT count(*) FROM mcp_event_subscriptions WHERE session=NEW.session) + (SELECT count(*) FROM mcp_editor_event_subscriptions WHERE session=NEW.session) >= 1024
+BEGIN
+ SELECT RAISE(ABORT, 'MCP Events stored subscription capacity exceeded');
+END;
+CREATE TRIGGER mcp_editor_resource_subscriptions_capacity
+BEFORE INSERT ON mcp_editor_resource_subscriptions
+WHEN (SELECT count(*) FROM mcp_resource_subscriptions) + (SELECT count(*) FROM mcp_editor_resource_subscriptions) >= 4096
+  OR (SELECT count(*) FROM mcp_resource_subscriptions WHERE session=NEW.session) + (SELECT count(*) FROM mcp_editor_resource_subscriptions WHERE session=NEW.session) >= 64
+BEGIN
+ SELECT RAISE(ABORT, 'MCP resource subscription capacity exceeded');
+END;
 CREATE TRIGGER mcp_event_subscriptions_capacity
 BEFORE INSERT ON mcp_event_subscriptions
 WHEN (SELECT count(*) FROM mcp_event_subscriptions) >= 4096

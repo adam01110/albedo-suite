@@ -299,6 +299,54 @@ pub fn patch_account(
   }
 }
 
+/// Drop every recorded limit of the account with public ID `id`, so rotation
+/// offers it at once. A saved account loses its marks in creds.json and an
+/// environment account the limit this daemon holds for it. Return the public
+/// account as JSON or `#(HTTP status, code, message)` on failure.
+pub fn clear_limit(
+  home: String,
+  logins: List(Login),
+  id: String,
+  keys: KeyEnvironment,
+) -> Result(String, Failure) {
+  use <- locked(home)
+  use projected <- result.try(account_projection(home, logins, keys))
+  let selected = list.filter(projected, has_id(_, id))
+  use <- ensure(selected != [], #(
+    404,
+    "account_unknown",
+    "Unknown provider account.",
+  ))
+  let creds = settings_store.read(home, "creds.json")
+  let stored = settings_store.object("accounts", creds)
+  let updated =
+    list.fold(dict.keys(stored), stored, fn(saved, store) {
+      credential_store.values(saved, store)
+      |> list.map(fn(value) {
+        case field(value, "_albedo_account_id") == dyn(id) {
+          True -> account_pools.without_limits(value)
+          False -> value
+        }
+      })
+      |> credential_store.put_values(saved, store, _)
+    })
+  case updated == stored {
+    True -> Nil
+    False -> commit_creds(home, creds, updated)
+  }
+  list.each(selected, fn(account) {
+    case decode.run(field(account, "provider"), decode.string) {
+      Ok(provider) -> account_pools.forget_note(provider, id)
+      Error(_) -> Nil
+    }
+  })
+  use projected_after <- result.try(account_projection(home, logins, keys))
+  case list.filter(projected_after, has_id(_, id)) {
+    [public, ..] -> Ok(encode(dyn(public)))
+    [] -> Error(storage_unavailable)
+  }
+}
+
 /// Create an identified key account for a supported key provider. `id` must
 /// be a UUIDv7, and the key and endpoint must pass profile validation.
 /// Return `#(created, public_account_json)` or `#(HTTP status, code, message)`.
@@ -494,13 +542,7 @@ pub fn auth_snapshot(
         #("label", dyn(login.label)),
         #("detail", dyn(login.detail)),
         #("kind", dyn(kind(login))),
-        #(
-          "flows",
-          dyn(case login.callback {
-            oauth.Device(_) -> ["browser"]
-            _ -> ["browser", "manual"]
-          }),
-        ),
+        #("flows", dyn(oauth.flows(login))),
         #("fields", dyn([])),
         #("terms", terms(login)),
       ])

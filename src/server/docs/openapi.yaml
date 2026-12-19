@@ -12,11 +12,12 @@ info:
     clients. No operation starts or replaces a daemon. JSON bodies and event
     socket frames are at most 1 MiB unless an extension explicitly overrides
     that limit. Ordinary request bodies are at most 64 KiB, input bodies
-    100,200,000 bytes and proxy bodies 32,000,000 bytes. UTF-8 and encoded-byte
-    limits are described with x-max-utf8-bytes/x-max-encoded-bytes; standard
-    schema validation alone does not assert them. Examples use synthetic secrets
-    only. JSON and text responses of at least 1 KiB use Content-Encoding zstd
-    when Accept-Encoding admits it; limits and ETags apply to the decoded
+    100,200,000 bytes; proxy POST bodies have no limit unless `albedo proxy
+    --max-request-bytes` sets one at its front. UTF-8 and encoded-byte limits
+    are described with x-max-utf8-bytes/x-max-encoded-bytes; standard schema
+    validation alone does not assert them. Examples use synthetic secrets only.
+    JSON and text responses of at least 1 KiB use Content-Encoding zstd when
+    Accept-Encoding admits it; limits and ETags apply to the decoded
     representation. When capabilities include zstd_requests, a request body may
     use Content-Encoding zstd as one frame that declares its decoded size.
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
@@ -4022,6 +4023,145 @@ paths:
       x-albedo-acp-other-clients: allowed
       x-albedo-acp-reason:
         the attachment routes check the attachment token themselves
+  /sessions/{session_id}/acp-mcp-sign-ins/{login_id}:
+    put:
+      operationId: startACPMCPSignIn
+      summary: Start the sign-in of an ACP session's editor MCP server
+      tags:
+        - auth
+      responses:
+        '201':
+          description:
+            Started. Follow it, answer it and cancel it at
+            /auth/logins/{login_id}.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Login'
+        '200':
+          description: Existing identified flow.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Login'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '410':
+          $ref: '#/components/responses/Problem410'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        "Starts the sign-in of the HTTP server the session's editor supplied
+        under that name, for the session's workspace, and answers as PUT
+        /auth/logins/{login_id} does; the client never sees the server's URL.
+        This is the only way an editor server's sign-in starts. 404
+        session_not_found; 409 not_acp_session; 409 overlay_reattach_required
+        when the daemon lost the editor's servers in a restart; 404
+        editor_mcp_server_unknown for a name the editor did not supply; 409
+        editor_mcp_server_no_sign_in for a stdio server or one the editor gave
+        an Authorization header. Requires capability `provider_auth: 1`."
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+        - name: login_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UUIDv7'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ACPMCPSignInRequest'
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+      x-albedo-acp-other-clients: allowed
+      x-albedo-acp-reason:
+        a sign-in changes no session; it serves every session of the workspace
+        whose editor supplies the server's URL
+  /sessions/{session_id}/acp-mcp-servers/{name}/sign-in:
+    delete:
+      operationId: signOutACPMCPServer
+      summary: Sign out of an ACP session's editor MCP server
+      tags:
+        - auth
+      responses:
+        '204':
+          description:
+            Signed out, or there was no sign-in. Every session of the workspace
+            whose editor supplies the server's URL needs a sign-in for it again.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        "Drops the sign-in the HTTP server the session's editor supplied under
+        that name uses: the one for the session's workspace and the server's
+        URL. 404 session_not_found; 409 not_acp_session; 409
+        overlay_reattach_required when the daemon lost the editor's servers in a
+        restart; 404 editor_mcp_server_unknown for a name the editor did not
+        supply; 409 editor_mcp_server_no_sign_in for a stdio server or one the
+        editor gave an Authorization header. Requires capability `provider_auth:
+        1`."
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]{1,64}$
+      x-albedo-audience: client
+      x-albedo-recovery: repeat-identical-intent
+      x-albedo-acp-other-clients: allowed
+      x-albedo-acp-reason:
+        a sign-out changes no session; it serves every session of the workspace
+        whose editor supplies the server's URL
   /sessions/{session_id}/active-output/{content_id}:
     get:
       operationId: getActiveOutputContent
@@ -5328,6 +5468,144 @@ paths:
         description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
       x-albedo-audience: client
       x-albedo-recovery: no-automatic-replay
+  /agent-enquiries/{profile}:
+    put:
+      operationId: beginAgentEnquiry
+      summary: Ask a profile's agent what it offers
+      tags:
+        - models
+      responses:
+        '200':
+          description: The enquiry that runs, or the one this started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentEnquiry'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        "Starts the agent the profile would run with this request's `agent`
+        change saved, opens one conversation without a prompt, keeps the models
+        and reasoning levels it reported for GET /models, and ends the agent.
+        Nothing is saved to settings and no model request is made. An agent that
+        is not signed in is asked to sign the person in, which opens a browser
+        on the daemon's machine: state is then `signing_in` until they finish,
+        for at most five minutes. An enquiry already running for the same
+        profile and agent is joined; any other is replaced. 404
+        `profile_not_found` when the profile is not saved and the request names
+        no extension or agent, 409 `not_an_agent_profile` when its extension
+        runs no agent, 429 `too_many_enquiries` while four others run. Requires
+        capability `agent_enquiries: 1`."
+      parameters:
+        - name: profile
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentEnquiryRequest'
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+      x-albedo-problem-codes:
+        - profile_not_found
+        - not_an_agent_profile
+        - too_many_enquiries
+    get:
+      operationId: getAgentEnquiry
+      summary: Read how far an agent enquiry is
+      tags:
+        - models
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentEnquiry'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        '404 `enquiry_not_found` when none was begun for the profile since the
+        daemon started. Requires capability `agent_enquiries: 1`.'
+      parameters:
+        - name: profile
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+      x-albedo-problem-codes:
+        - enquiry_not_found
+    delete:
+      operationId: cancelAgentEnquiry
+      summary: Give an agent enquiry up
+      tags:
+        - models
+      responses:
+        '204':
+          description:
+            No enquiry of the profile runs. A finished one keeps its state.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        'Ends the agent a running enquiry started, and with it a sign-in the
+        agent waits for. Idempotent. Requires capability `agent_enquiries: 1`.'
+      parameters:
+        - name: profile
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
   /auth:
     get:
       operationId: getAuth
@@ -5423,7 +5701,11 @@ paths:
         'UUIDv7 identity. Compare immutable private intent inside the daemon.
         Duplicate returns existing flow, never another browser/exchange. Restart
         turns unfinished flows into retained daemon_restarted failures; a new
-        flow needs a new ID. Requires capability `provider_auth: 1`.'
+        flow needs a new ID. A provider starting `mcp-editor:` is refused with
+        409 sign_in_unavailable before anything is fetched: an editor MCP server
+        signs in only through PUT
+        /sessions/{session_id}/acp-mcp-sign-ins/{login_id}. Requires capability
+        `provider_auth: 1`.'
       parameters:
         - name: login_id
           in: path
@@ -5673,6 +5955,53 @@ paths:
             $ref: '#/components/schemas/ID'
       x-albedo-audience: client
       x-albedo-recovery: refresh-before-edit
+  /auth/accounts/{account_id}/limit:
+    delete:
+      operationId: clearAccountLimit
+      summary: Clear a provider account's recorded rate or usage limit
+      tags:
+        - auth
+      responses:
+        '200':
+          description: The account without its limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+      description:
+        'Forgets every limit recorded against the account, for when the provider
+        lifted it before the reset it named; the next request may use the
+        account at once. A limit the provider still enforces is recorded again
+        by that request. Environment accounts are cleared too. Does not
+        interrupt an active request. Requires capability `provider_auth: 1`.'
+      parameters:
+        - name: account_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      x-albedo-audience: client
+      x-albedo-recovery: repeat-identical-intent
   /auth/keys/{account_id}:
     put:
       operationId: putKeyAccount
@@ -8950,6 +9279,92 @@ paths:
         description: UTF-8 JSON; unknown top-level fields are ignored.
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
+  /extensions/proxy/v1/responses:
+    post:
+      operationId: createProxyResponse
+      summary: Run an Open Responses request, continuing a kept chain
+      tags:
+        - proxy
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponse'
+            text/event-stream:
+              itemSchema:
+                $ref: '#/components/schemas/ProxyResponsesSSE'
+        '400':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '401':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '403':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '405':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '406':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '413':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '415':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '502':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+        '503':
+          description: Open Responses proxy error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyResponsesError'
+      description:
+        Caller supplies only new input when it names previous_response_id; the
+        proxy reads the chain it kept (store, the default) and sends the whole
+        conversation upstream. An id it no longer keeps is refused with 400 and
+        code previous_response_not_found. Bearer required unless anonymous
+        loopback policy explicitly enabled. No automatic replay after request
+        admission.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProxyResponsesRequest'
+        description: UTF-8 JSON; unknown top-level fields are ignored.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
   /extensions/proxy/v1/files:
     get:
       operationId: listProxyFiles
@@ -9802,6 +10217,15 @@ paths:
           $ref: '#/components/responses/Problem409'
         '412':
           $ref: '#/components/responses/Problem412'
+        '422':
+          description:
+            A changed server failed its connection check, so nothing was saved.
+            The detail names the server and why it did not connect, and the code
+            names the kind of failure.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '428':
           $ref: '#/components/responses/Problem428'
       parameters:
@@ -9819,6 +10243,12 @@ paths:
         - invalid_request
         - precondition_required
         - precondition_failed
+        - mcp_server_unstartable
+        - mcp_server_unreachable
+        - mcp_server_timeout
+        - mcp_server_refused
+        - mcp_server_malformed
+        - mcp_server_incompatible
   /settings/extensions:
     get:
       operationId: getExtensionSettings
@@ -12435,6 +12865,13 @@ components:
             - type: 'null'
         has_key:
           type: boolean
+        agent:
+          anyOf:
+            - $ref: '#/components/schemas/ProviderAgent'
+            - type: 'null'
+          description:
+            The external agent that runs this profile's turns. Null or omission
+            means the profile sends its own model requests.
       required:
         [
           extension,
@@ -12450,6 +12887,124 @@ components:
           location,
           has_key,
         ]
+      additionalProperties: false
+    ProviderAgent:
+      type: object
+      description:
+        How a profile starts the external agent that runs its turns, a program
+        that speaks the Agent Client Protocol over its stdio. The agent signs in
+        by itself, so no credential is kept for it.
+      properties:
+        command:
+          type: array
+          items:
+            type: string
+            maxLength: 4096
+          minItems: 1
+          maxItems: 256
+          description:
+            The program, a path or a name on the daemon's PATH, then its
+            arguments.
+        environment:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ValueSource'
+          maxProperties: 256
+          description:
+            Variables added to the agent's environment. A literal value is saved
+            in config.json and returned as written, so name a secret by an env
+            source instead. A value is at most 4096 bytes.
+        mode:
+          anyOf:
+            - type: string
+              minLength: 1
+              maxLength: 512
+            - type: 'null'
+          description:
+            The agent's mode option, written by hand. Null keeps the agent's
+            own.
+        flavor:
+          anyOf:
+            - type: string
+              enum: [antigravity]
+            - type: 'null'
+          description:
+            Which agent this is, for features only that agent has. Null is any
+            agent.
+        models:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 512
+          maxItems: 256
+          description:
+            Model ids written by hand, which GET /models lists only while the
+            agent cannot be asked for its own.
+        fallback:
+          anyOf:
+            - $ref: '#/components/schemas/ID'
+            - type: 'null'
+          description:
+            Another profile, which sends the session's own requests, such as
+            titles and side questions. It must not run an agent itself.
+      required: [command, environment, mode, flavor, models, fallback]
+      additionalProperties: false
+    AgentEnquiryRequest:
+      type: object
+      description:
+        Which agent to ask. Without `agent`, the saved profile's. With it, the
+        agent the profile would hold once a providers settings patch saved that
+        change, so a form asks before it saves. `extension` names the extension
+        of a profile that is not saved yet; a saved profile keeps its own.
+      properties:
+        extension:
+          $ref: '#/components/schemas/ID'
+        agent:
+          $ref: '#/components/schemas/ProviderAgentPatch'
+      additionalProperties: false
+    AgentEnquiry:
+      type: object
+      description:
+        How far asking a profile's agent what it offers got. It is kept in
+        memory, so a daemon restart forgets it.
+      properties:
+        profile:
+          $ref: '#/components/schemas/ID'
+        state:
+          type: string
+          enum: [asking, signing_in, answered, failed, cancelled]
+          description:
+            asking and signing_in still run. signing_in means the agent waits
+            for the person to finish its sign-in.
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentEnquiryModel'
+          maxItems: 256
+          description: The agent's models, in its order. Empty until answered.
+        message:
+          anyOf:
+            - type: string
+              maxLength: 4096
+            - type: 'null'
+          description:
+            What to tell the person. While signing_in, where to finish. When
+            failed, why, and what to run by hand.
+      required: [profile, state, models, message]
+      additionalProperties: false
+    AgentEnquiryModel:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 512
+        name:
+          type: string
+          maxLength: 512
+          description: What the agent calls the model.
+      required: [id, name]
       additionalProperties: false
     ProviderProfilePatch:
       type: object
@@ -12540,9 +13095,66 @@ components:
               writeOnly: true
               maxLength: 16384
             - type: 'null'
+        agent:
+          anyOf:
+            - $ref: '#/components/schemas/ProviderAgentPatch'
+            - type: 'null'
+          description:
+            Merged into the saved agent; null removes the agent and omission
+            keeps it. A fallback that names no profile of the result is 409
+            unknown_profile.
       description:
         Partial existing profile; extension and model required when creating a
         new map entry.
+      additionalProperties: false
+    ProviderAgentPatch:
+      type: object
+      description:
+        Partial agent. The result must hold a command. A null member is removed,
+        an array replaces the saved one, and environment merges by variable.
+      properties:
+        command:
+          type: array
+          items:
+            type: string
+            maxLength: 4096
+          minItems: 1
+          maxItems: 256
+        environment:
+          anyOf:
+            - type: object
+              additionalProperties:
+                anyOf:
+                  - $ref: '#/components/schemas/ValueSource'
+                  - type: 'null'
+              maxProperties: 256
+            - type: 'null'
+          description:
+            A null variable is removed; a null whole map clears the environment.
+        mode:
+          anyOf:
+            - type: string
+              minLength: 1
+              maxLength: 512
+            - type: 'null'
+        flavor:
+          anyOf:
+            - type: string
+              enum: [antigravity]
+            - type: 'null'
+        models:
+          anyOf:
+            - type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 512
+              maxItems: 256
+            - type: 'null'
+        fallback:
+          anyOf:
+            - $ref: '#/components/schemas/ID'
+            - type: 'null'
       additionalProperties: false
     ProviderSettings:
       type: object
@@ -13035,7 +13647,8 @@ components:
           writeOnly: true
       description:
         Validate candidate connections before atomic commit unless explicitly
-        disabled.
+        disabled. A changed server that fails its check refuses the whole patch
+        with 422.
       additionalProperties: false
       examples:
         - validate_connection: true
@@ -16047,7 +16660,7 @@ components:
           type: string
           description: HTTP or HTTPS endpoint with no userinfo or fragment.
           minLength: 1
-          maxLength: 4096
+          maxLength: 2048
           x-go-type-skip-optional-pointer: true
         headers:
           type: array
@@ -16126,12 +16739,13 @@ components:
       additionalProperties: false
       description:
         Creates an ACP-owned session. The overlay is prepared strictly before
-        the creation decision commits (any server failure rejects the creation
-        with 409 mcp_overlay_failed); the durable ACP marker, the initial
-        attachment for the Albedo-Attachment-Token header and the overlay are
-        installed before the first session preparation. Resending the identical
-        request under the same session ID is the recovery path; see
-        robot-docs/acp.md.
+        the creation decision commits (an invalid server definition rejects the
+        creation with 409 mcp_overlay_failed; a server that does not open joins
+        the session offline and is warned about); the durable ACP marker, the
+        initial attachment for the Albedo-Attachment-Token header and the
+        overlay are installed before the first session preparation. Resending
+        the identical request under the same session ID is the recovery path;
+        see robot-docs/acp.md.
     ACPSessionIntent:
       type: object
       properties:
@@ -16155,7 +16769,135 @@ components:
         attachment:
           type: string
           enum: [attached, detached]
+        mcp_servers:
+          description:
+            The MCP servers the editor supplied, in its order, while the daemon
+            holds them. Present in a session's own representation, not in
+            listings.
+          type: array
+          items:
+            $ref: '#/components/schemas/ACPMCPServerState'
+          maxItems: 32
       required: [attachment]
+      additionalProperties: false
+    ACPMCPServerState:
+      type: object
+      description:
+        One MCP server an editor supplied. origin is an HTTP server's scheme,
+        host and port, never its path, query or user information.
+      properties:
+        name:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,64}$
+        kind:
+          type: string
+          enum: [stdio, http]
+        origin:
+          anyOf:
+            - type: string
+              maxLength: 256
+            - type: 'null'
+        auth:
+          anyOf:
+            - $ref: '#/components/schemas/ACPMCPServerAuth'
+            - type: 'null'
+          description:
+            An HTTP server's OAuth sign-in; null for a stdio server and for one
+            the editor gave an Authorization header, which never signs in.
+        availability:
+          $ref: '#/components/schemas/ACPMCPServerAvailability'
+      required: [name, kind, origin, auth, availability]
+      additionalProperties: false
+    ACPMCPSignInRequest:
+      type: object
+      properties:
+        server:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: The name the session's editor gave the server.
+        flow:
+          type: string
+          enum: [browser]
+          description:
+            Defaults to browser, the only flow an editor server's sign-in
+            offers, since it names its authorization server. A pasted callback
+            address still completes it.
+      required: [server]
+      additionalProperties: false
+    ACPMCPServerAuth:
+      type: object
+      description:
+        none until the server asks for a sign-in, needs_sign_in when it asked
+        and albedo has no usable token, signed_in, or unavailable when albedo
+        does not sign in to it here, such as a plain-http server on another
+        machine; reason says why. A sign-in belongs to a workspace and the
+        server's URL. It serves every session of that workspace whose editor
+        supplies the URL, and another workspace signs in for itself. Start one
+        with PUT /sessions/{session_id}/acp-mcp-sign-ins/{login_id} and, while
+        stored, end it with DELETE
+        /sessions/{session_id}/acp-mcp-servers/{name}/sign-in. Tokens never
+        appear.
+      properties:
+        state:
+          type: string
+          enum: [none, needs_sign_in, signed_in, unavailable]
+        issuer:
+          anyOf:
+            - type: string
+              maxLength: 256
+            - type: 'null'
+          description:
+            The authorization server the server signs in at, once a sign-in
+            found it.
+        reason:
+          anyOf:
+            - type: string
+              maxLength: 256
+            - type: 'null'
+        workspace:
+          type: string
+          maxLength: 4096
+          description: The workspace the sign-in belongs to, the session's.
+        stored:
+          type: boolean
+          description:
+            Whether albedo keeps a sign-in record for the workspace and the
+            server's URL, which sign-out drops. A cancelled sign-in can leave
+            one without tokens.
+      required: [state, issuer, reason, workspace, stored]
+      additionalProperties: false
+    ACPMCPServerAvailability:
+      type: object
+      description:
+        Whether the server opened at the session's last preparation. unknown
+        until the session prepares with the servers the editor supplied;
+        unavailable names the kind of failure and the session warning's one-line
+        reason, sign_in for a server waiting for a sign-in.
+      properties:
+        state:
+          type: string
+          enum: [unknown, open, unavailable]
+        kind:
+          anyOf:
+            - type: string
+              enum:
+                [
+                  unstartable,
+                  unreachable,
+                  timeout,
+                  refused,
+                  malformed,
+                  incompatible,
+                  sign_in,
+                ]
+            - type: 'null'
+        reason:
+          anyOf:
+            - type: string
+              maxLength: 256
+            - type: 'null'
+      required: [state, kind, reason]
       additionalProperties: false
     ACPAttachRequest:
       type: object
@@ -16253,6 +16995,17 @@ components:
             cursor and output_boundaries (0 when there is none). Entries at or
             before it are history; everything later arrives on the stream after
             cursor.
+        warnings:
+          type: array
+          description:
+            What preparing the session warned about when this attach replaced
+            the editor's MCP servers, such as a server that did not start; empty
+            when it replaced nothing. These come before cursor, so the stream
+            never carries them.
+          items:
+            type: string
+            maxLength: 4096
+          maxItems: 64
       required:
         [
           session_id,
@@ -16262,6 +17015,7 @@ components:
           pending_input_ids,
           output_boundaries,
           history_cutoff,
+          warnings,
         ]
       additionalProperties: false
     ACPOutputBoundary:
@@ -19884,9 +20638,9 @@ components:
           additionalProperties:
             type: [string, boolean, integer]
       description:
-        Flow defaults to the provider preferred flow. Form names, types and
-        required values are checked against that provider declaration. Values
-        are write-only.
+        Flow defaults to the provider preferred flow, and a flow the provider
+        does not list is refused. Form names, types and required values are
+        checked against that provider declaration. Values are write-only.
       required: [provider, values]
       additionalProperties: false
     LoginPatch:
@@ -22431,7 +23185,6 @@ components:
             include_usage:
               type: boolean
           additionalProperties: false
-      x-max-encoded-bytes: 32000000
       required: [model, messages]
       additionalProperties: false
       examples:
@@ -22482,6 +23235,123 @@ components:
           required: [type, message]
           additionalProperties: false
       required: [type, error]
+      additionalProperties: false
+    ProxyResponsesRequest:
+      type: object
+      properties:
+        model:
+          type: string
+          minLength: 1
+          maxLength: 577
+        input:
+          anyOf:
+            - type: string
+            - type: array
+              items:
+                type: object
+        instructions:
+          type: [string, 'null']
+        previous_response_id:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 256
+        store:
+          type: boolean
+          default: true
+        stream:
+          type: boolean
+        max_output_tokens:
+          type: [integer, 'null']
+          minimum: 1
+      required: [model]
+    ProxyResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        object:
+          const: response
+        created_at:
+          type: integer
+        status:
+          enum: [completed, incomplete, failed, in_progress]
+        model:
+          type: string
+          maxLength: 577
+        previous_response_id:
+          type: [string, 'null']
+        output:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                enum: [message, reasoning, function_call]
+              id:
+                type: string
+            required: [type, id]
+        usage:
+          type: [object, 'null']
+        store:
+          type: boolean
+      required:
+        [
+          id,
+          object,
+          created_at,
+          status,
+          model,
+          previous_response_id,
+          output,
+          store,
+        ]
+    ProxyResponsesSSE:
+      type: object
+      properties:
+        event:
+          enum:
+            - response.created
+            - response.in_progress
+            - response.output_item.added
+            - response.content_part.added
+            - response.output_text.delta
+            - response.output_text.done
+            - response.reasoning.delta
+            - response.reasoning.done
+            - response.function_call_arguments.delta
+            - response.function_call_arguments.done
+            - response.content_part.done
+            - response.output_item.done
+            - response.completed
+            - response.incomplete
+            - response.failed
+            - error
+        data:
+          type: string
+          contentMediaType: application/json
+      required: [event, data]
+      description:
+        Open Responses semantic events; each data object's `type` repeats its
+        event name and `sequence_number` counts from 0.
+    ProxyResponsesError:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            message:
+              type: string
+              maxLength: 4096
+            type:
+              enum:
+                [invalid_request, not_found, too_many_requests, server_error]
+            code:
+              type: [string, 'null']
+            param:
+              type: [string, 'null']
+          required: [message, type, code, param]
+          additionalProperties: false
+      required: [error]
       additionalProperties: false
     ProxyMessagesRequest:
       type: object

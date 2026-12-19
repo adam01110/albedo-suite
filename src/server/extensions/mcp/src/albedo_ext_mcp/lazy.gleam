@@ -363,6 +363,7 @@ pub fn owned(
   route: fn(Source, fn(String, progress.Progress) -> Nil, String, Dynamic) ->
     Result(json.Json, #(String, String)),
   progressed: fn(String, String, progress.Progress) -> Nil,
+  subscriptions: List(host.Route),
 ) -> Result(extension.Owned, String) {
   use #(handle, context) <- result.try(prepare(
     config,
@@ -386,6 +387,7 @@ pub fn owned(
             }
             route(Managed(handle), forward, method, args)
           }),
+          ..subscriptions
         ],
       ),
       fn() { adopt(handle) },
@@ -1025,10 +1027,9 @@ fn connect(
     )
     |> result.map_error(fn(refusal) {
       case refusal {
-        endpoint.SignIn(reason) -> dispatch.needs_sign_in(name, reason)
-        endpoint.Unreachable -> dispatch.unavailable(name)
-        endpoint.Incompatible(reason) ->
-          dispatch.unavailable(name) <> ": " <> reason
+        endpoint.SignIn(reason) -> dispatch.settings_advice().call(name, reason)
+        endpoint.Unavailable(failure) ->
+          dispatch.unavailable(name) <> ": " <> failure.reason
       }
     })
   }
@@ -1127,7 +1128,7 @@ fn call_loaded(
             "MCP request timed out; outcome unknown. Inspect effects before any retry.",
           )
         Error(client.Unauthorized(reason)) ->
-          Error(dispatch.needs_sign_in(operation.server, reason))
+          Error(dispatch.settings_advice().call(operation.server, reason))
         Error(_) -> Error(outcome_unknown)
       }
   }

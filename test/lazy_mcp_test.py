@@ -108,7 +108,7 @@ class LazyMcpTests(unittest.TestCase):
         deadline = time.monotonic() + 10
         while any(alive(int(path.name[4:])) for path in markers):
             self.assertLess(time.monotonic(), deadline, "MCP process leaked")
-            time.sleep(0.02)
+            time.sleep(0.02)  # noqa: AL030 -- bounded polling for process exit
 
     def turn(self, code: str | None = None) -> dict[str, Any]:
         self.code = code

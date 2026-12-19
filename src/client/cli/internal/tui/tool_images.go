@@ -11,7 +11,7 @@ import (
 
 	"albedo/cli/internal/daemon"
 
-	"albedo/cli/internal/tui/chrome"
+	"albedo/cli/internal/tui/chat/transcript"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -23,18 +23,11 @@ const (
 	maxToolImagePixels   = 16 * 1024 * 1024
 )
 
-type toolImagePreview struct {
-	small, large *thumbnail
-	width        int
-	pending      bool
-	failed       bool
-}
-
 type toolImageLoadedMsg struct {
 	SessionID  string
 	Generation int64
 	Reference  string
-	Preview    toolImagePreview
+	Preview    transcript.ImagePreview
 	transmit   string
 }
 
@@ -43,52 +36,14 @@ var toolImageIDs atomic.Uint32
 
 func nextThumbnailID() int { return 256 + int(toolImageIDs.Add(1)-1)%0xffff00 }
 
-// Image rows use the same fold action as pastes. They remain separate from
-// compact tool bursts even when code and textual tool output are hidden.
-// Sent user attachments use the same durable references and previews.
-func (r TranscriptRenderer) renderToolImages(entry HistoryEntry, width int) []string {
-	if len(entry.Images) == 0 {
-		return nil
-	}
-	var rows []string
-	expanded := r.Open[entryKey(entry)]
-	for i, attachment := range entry.Images {
-		preview, cached := r.ToolImages[attachment.Reference]
-		thumb := preview.small
-		if expanded {
-			thumb = preview.large
-		}
-		label := fmt.Sprintf("image #%d · %d×%d", i+1, attachment.Width, attachment.Height)
-		switch {
-		case thumb != nil:
-			label += " · " + string(attachment.MimeType)
-		case preview.failed:
-			label += " · preview unavailable"
-		case cached && preview.pending:
-			label += " · loading preview"
-		default:
-			label += " · " + string(attachment.MimeType)
-		}
-		rows = append(rows, markChrome+chrome.DefaultStyles.Faint.Render(ansi.Truncate(label, width, "…")))
-		if thumb != nil {
-			// Clipping columns keeps their original coordinates and image aspect.
-			clipped := *thumb
-			clipped.cols = min(clipped.cols, max(1, width))
-			for _, row := range placeholderRows(clipped) {
-				rows = append(rows, markChrome+row)
-			}
-		}
-	}
-	label := toggleClosed + "enlarge images · click to expand"
-	if expanded {
-		label = toggleOpen + "show less"
-	}
-	if !terminalGraphics().supported {
-		return rows
-	}
-	// Keep the fold row last so existing paste anchoring also applies to images.
-	rows = append(rows, r.foldRow(entryKey(entry), ansi.Truncate(label, width, "…")))
-	return rows
+// ID and Rows draw a thumbnail as a transcript.Thumb; clipping columns keeps
+// their original coordinates and image aspect.
+func (thumb *thumbnail) ID() int { return thumb.id }
+
+func (thumb *thumbnail) Rows(width int) []string {
+	clipped := *thumb
+	clipped.cols = min(clipped.cols, width)
+	return placeholderRows(clipped)
 }
 
 // loadToolImage fetches one preview at a time, retaining only the latest 24.
@@ -99,7 +54,7 @@ func (m *ChatModel) loadToolImage() tea.Cmd {
 	}
 	selection := m.selectToolImages()
 	if m.Renderer.ToolImages == nil {
-		m.Renderer.ToolImages = make(map[string]toolImagePreview)
+		m.Renderer.ToolImages = make(map[string]transcript.ImagePreview)
 	}
 	cleanup := m.dropUnwantedPreviews(selection.wanted)
 	fetch := m.fetchNextPreview(selection)
@@ -115,7 +70,7 @@ func (m *ChatModel) dropUnwantedPreviews(wanted map[string]daemon.ImageMetadata)
 	var cleanup strings.Builder
 	changed := false
 	for ref, preview := range m.Renderer.ToolImages {
-		if _, keep := wanted[ref]; (!keep || preview.width != m.Renderer.textWidth()) && !preview.pending {
+		if _, keep := wanted[ref]; (!keep || preview.Width != m.Renderer.TextWidth()) && !preview.Pending {
 			cleanup.WriteString(deleteToolPreview(preview, terminalGraphics()))
 			delete(m.Renderer.ToolImages, ref)
 			changed = true
@@ -134,7 +89,7 @@ func (m *ChatModel) dropUnwantedPreviews(wanted map[string]daemon.ImageMetadata)
 // time: nothing while another read is pending.
 func (m *ChatModel) fetchNextPreview(selection *toolImageSelection) tea.Cmd {
 	for _, preview := range m.Renderer.ToolImages {
-		if preview.pending {
+		if preview.Pending {
 			return nil
 		}
 	}
@@ -142,8 +97,8 @@ func (m *ChatModel) fetchNextPreview(selection *toolImageSelection) tea.Cmd {
 		if _, exists := m.Renderer.ToolImages[ref]; exists {
 			continue
 		}
-		width := m.Renderer.textWidth()
-		m.Renderer.ToolImages[ref] = toolImagePreview{pending: true, width: width}
+		width := m.Renderer.TextWidth()
+		m.Renderer.ToolImages[ref] = transcript.ImagePreview{Pending: true, Width: width}
 		client, ctx, sid, gen, attachment := m.client, m.streamCtx, m.SessionID, m.Generation, selection.wanted[ref]
 		return func() tea.Msg {
 			msg := toolImageLoadedMsg{SessionID: sid, Generation: gen, Reference: attachment.Reference}
@@ -151,8 +106,8 @@ func (m *ChatModel) fetchNextPreview(selection *toolImageSelection) tea.Cmd {
 			if err == nil {
 				msg.Preview, msg.transmit = prepareToolPreview(data, terminalGraphics(), width)
 			}
-			msg.Preview.width = width
-			msg.Preview.failed = msg.Preview.small == nil
+			msg.Preview.Width = width
+			msg.Preview.Failed = msg.Preview.Small == nil
 			return msg
 		}
 	}
@@ -163,7 +118,7 @@ func (m *ChatModel) acceptToolImage(msg toolImageLoadedMsg) (ChatModel, tea.Cmd)
 	if msg.SessionID != m.SessionID || msg.Generation != m.Generation || m.streamCtx == nil || m.streamCtx.Err() != nil {
 		return *m, nil
 	}
-	if preview, exists := m.Renderer.ToolImages[msg.Reference]; !exists || !preview.pending {
+	if preview, exists := m.Renderer.ToolImages[msg.Reference]; !exists || !preview.Pending {
 		return *m, nil
 	}
 	m.Renderer.ToolImages[msg.Reference] = msg.Preview
@@ -173,24 +128,24 @@ func (m *ChatModel) acceptToolImage(msg toolImageLoadedMsg) (ChatModel, tea.Cmd)
 	m.refreshViewportContent()
 	next := m.loadToolImage()
 	// Deleted/unretained previews must never be uploaded after cleanup.
-	if preview, retained := m.Renderer.ToolImages[msg.Reference]; retained && !preview.pending && msg.transmit != "" {
+	if preview, retained := m.Renderer.ToolImages[msg.Reference]; retained && !preview.Pending && msg.transmit != "" {
 		return *m, tea.Sequence(tea.Raw(msg.transmit), next)
 	}
 	return *m, next
 }
 
 // DecodeConfig bounds allocation before a full decode of untrusted tool bytes.
-func prepareToolPreview(data []byte, g graphics, width int) (toolImagePreview, string) {
+func prepareToolPreview(data []byte, g graphics, width int) (transcript.ImagePreview, string) {
 	if !g.supported || len(data) > daemon.MaxPreviewImageBytes {
-		return toolImagePreview{}, ""
+		return transcript.ImagePreview{}, ""
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxToolImagePixels/config.Height {
-		return toolImagePreview{}, ""
+		return transcript.ImagePreview{}, ""
 	}
 	decoded, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return toolImagePreview{}, ""
+		return transcript.ImagePreview{}, ""
 	}
 	decoded = shrink(decoded, 960)
 	var seq strings.Builder
@@ -206,11 +161,11 @@ func prepareToolPreview(data []byte, g graphics, width int) (toolImagePreview, s
 			options.ChunkFormatter = ansi.TmuxPassthrough
 		}
 		if err := kitty.EncodeGraphics(&seq, decoded, options); err != nil {
-			return toolImagePreview{}, ""
+			return transcript.ImagePreview{}, ""
 		}
 		thumbs[i] = thumb
 	}
-	return toolImagePreview{small: &thumbs[0], large: &thumbs[1]}, seq.String()
+	return transcript.ImagePreview{Small: &thumbs[0], Large: &thumbs[1]}, seq.String()
 }
 
 func toolImageCells(width, height, cols, rows int) (int, int) {
@@ -224,13 +179,13 @@ func toolImageCells(width, height, cols, rows int) (int, int) {
 	return max(1, min(cols, (2*rows*width+height/2)/height)), rows
 }
 
-func deleteToolPreview(preview toolImagePreview, g graphics) string {
+func deleteToolPreview(preview transcript.ImagePreview, g graphics) string {
 	var seq strings.Builder
-	for _, thumb := range []*thumbnail{preview.small, preview.large} {
+	for _, thumb := range []transcript.Thumb{preview.Small, preview.Large} {
 		if thumb == nil {
 			continue
 		}
-		erase := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2;\x1b\\", thumb.id)
+		erase := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2;\x1b\\", thumb.ID())
 		if g.wrapped {
 			erase = ansi.TmuxPassthrough(erase)
 		}
@@ -242,7 +197,7 @@ func deleteToolPreview(preview toolImagePreview, g graphics) string {
 // Selection is independent of preview completion and width. Keep it until
 // history or fold state changes, including replacement and bounded eviction.
 type toolImageSelection struct {
-	history  *BoundedHistory
+	history  *transcript.BoundedHistory
 	revision uint64
 	open     map[string]bool
 	wanted   map[string]daemon.ImageMetadata
@@ -250,14 +205,14 @@ type toolImageSelection struct {
 }
 
 func (m *ChatModel) selectToolImages() *toolImageSelection {
-	if cached := m.toolImageSelection; cached != nil && cached.history == m.History && cached.revision == m.History.revision && maps.Equal(cached.open, m.Renderer.Open) {
+	if cached := m.toolImageSelection; cached != nil && cached.history == m.History && cached.revision == m.History.Revision() && maps.Equal(cached.open, m.Renderer.OpenKeys()) {
 		return cached
 	}
-	selection := &toolImageSelection{history: m.History, revision: m.History.revision, open: maps.Clone(m.Renderer.Open), wanted: make(map[string]daemon.ImageMetadata)}
+	selection := &toolImageSelection{history: m.History, revision: m.History.Revision(), open: maps.Clone(m.Renderer.OpenKeys()), wanted: make(map[string]daemon.ImageMetadata)}
 	entries := m.History.Entries()
 	// Open entries first, newest first, then every other entry.
 	for i := len(entries) - 1; i >= 0 && len(selection.wanted) < maxToolImagePreviews; i-- {
-		if len(entries[i].Images) > 0 && m.Renderer.Open[entryKey(entries[i])] {
+		if len(entries[i].Images) > 0 && m.Renderer.Expanded(transcript.EntryKey(entries[i])) {
 			selection.add(entries[i])
 		}
 	}
@@ -269,8 +224,8 @@ func (m *ChatModel) selectToolImages() *toolImageSelection {
 }
 
 // add takes a tool or user entry's images, up to the preview limit, once each.
-func (s *toolImageSelection) add(entry HistoryEntry) {
-	if entry.Kind != EntryTool && entry.Kind != EntryUser {
+func (s *toolImageSelection) add(entry transcript.Entry) {
+	if entry.Kind != transcript.EntryTool && entry.Kind != transcript.EntryUser {
 		return
 	}
 	for _, attachment := range entry.Images {
@@ -292,7 +247,7 @@ func (s *toolImageSelection) add(entry HistoryEntry) {
 type toolPreviewState struct {
 	generation int64
 	stream     context.Context
-	images     map[string]toolImagePreview
+	images     map[string]transcript.ImagePreview
 }
 
 func (m *ChatModel) toolPreviews() toolPreviewState {

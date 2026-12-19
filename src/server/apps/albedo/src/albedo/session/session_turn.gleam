@@ -98,6 +98,7 @@ type Opening {
   Opening(
     kernel: runtime.Prepared,
     client: extension.Upstream,
+    driver: session_run.Driver,
     run_id: String,
     submissions: List(Submission),
     accepted: List(types.Input),
@@ -290,6 +291,16 @@ fn prepare_turn_pipeline(
     session_shared.prepare_submission(state)
     |> result.map_error(fn(err) { #(state, err) }),
   )
+  // A profile that names an agent it cannot launch refuses the turn here,
+  // with its inputs still waiting.
+  use driver <- result.try(
+    session_provider.configured_agent(state.host, state.home, state.info)
+    |> result.map(fn(agent) {
+      option.map(agent, session_run.Agent)
+      |> option.unwrap(session_run.ModelLoop)
+    })
+    |> result.map_error(fn(err) { #(state, err) }),
+  )
   // `turn_ready` holds the turn for a kernel when calls need recovering.
   let recovered = case state.kernel {
     Some(_) if state.results_settled -> []
@@ -355,6 +366,7 @@ fn prepare_turn_pipeline(
     Opening(
       kernel,
       client,
+      driver,
       run_id,
       submissions,
       accepted,
@@ -370,13 +382,15 @@ fn start_turn(
   opening: Opening,
   hooks: TurnHooks(message),
 ) -> State(message) {
-  let Opening(kernel, client, run_id, submissions, accepted, commit) = opening
+  let Opening(kernel, client, driver, run_id, submissions, accepted, commit) =
+    opening
   session_shared.start_worker(
     state,
     kernel,
     client,
     session_run.ThroughOpening,
     turn.Turn(None),
+    driver,
     run_id,
     hooks.signals,
   )
@@ -1033,18 +1047,28 @@ pub fn start_background(
   case turn.running(state.activity) {
     Some(_) -> refused(state, "the session is busy")
     None ->
-      case session_provider.configured_client(state) {
-        Ok(#(primed, client)) ->
-          session_run.start_background(
-            primed,
-            client,
-            request,
-            prefix,
-            reply,
-            hooks.on_background_finished,
+      // The request repeats one a model was sent, and an agent's turns send
+      // none: its prompt cache is the agent's own.
+      case session_provider.runs_agent(state.host, state.home, state.info) {
+        True ->
+          refused(
+            state,
+            "this session's turns run through an external agent, which takes no background call",
           )
-          |> session_state.announce
-        Error(error) -> refused(state, error)
+        False ->
+          case session_provider.configured_client(state) {
+            Ok(#(primed, client)) ->
+              session_run.start_background(
+                primed,
+                client,
+                request,
+                prefix,
+                reply,
+                hooks.on_background_finished,
+              )
+              |> session_state.announce
+            Error(error) -> refused(state, error)
+          }
       }
   }
 }

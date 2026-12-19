@@ -20,14 +20,28 @@ import gleam/order
 import gleam/result
 import gleam/string
 
+/// `limited_at` is when the limit was recorded, 0 when unknown.
 pub type Entry(account) {
-  Entry(value: account, identity: String, selected: Bool, limited_until: Int)
+  Entry(
+    value: account,
+    identity: String,
+    selected: Bool,
+    limited_until: Int,
+    limited_at: Int,
+  )
 }
 
+/// How long a recorded limit is trusted before the account is tried again
+/// ahead of its reset. A provider can lift a limit early, and the only way to
+/// learn that is a request: a limited account whose mark is at least this old
+/// is due, and comes before the other limited accounts.
+pub const probe_interval = 600_000
+
 /// Order available accounts with selected entries first, then other available
-/// entries, then limited entries by earliest expiry. Within the available group,
-/// prefer `sticky` identity or rotate deterministically by `session`.
-/// `now` and `limited_until` must use the same clock and unit. No I/O occurs.
+/// entries, then limited entries: due ones first, each group by earliest
+/// expiry. Within the available group, prefer `sticky` identity or rotate
+/// deterministically by `session`. `now`, `limited_until` and `limited_at`
+/// must use the same clock and unit. No I/O occurs.
 pub fn order(
   entries: List(Entry(account)),
   session: String,
@@ -39,11 +53,41 @@ pub fn order(
   let #(selected, rest) =
     list.partition(spread(open, session, sticky), fn(entry) { entry.selected })
   let limited =
-    list.sort(limited, fn(first, second) {
-      int.compare(first.limited_until, second.limited_until)
-    })
+    probe_order(
+      limited,
+      fn(entry) { entry.limited_until },
+      fn(entry) { entry.limited_at },
+      now,
+    )
   list.append(selected, list.append(rest, limited))
   |> list.map(fn(entry) { entry.value })
+}
+
+/// Limited entries in the order rotation tries them: due ones first, then
+/// the rest, each soonest reset first.
+fn probe_order(
+  limited: List(entry),
+  until: fn(entry) -> Int,
+  at: fn(entry) -> Int,
+  now: Int,
+) -> List(entry) {
+  list.sort(limited, fn(first, second) {
+    case due(at(first), now), due(at(second), now) {
+      True, False -> order.Lt
+      False, True -> order.Gt
+      _, _ -> int.compare(until(first), until(second))
+    }
+  })
+}
+
+fn due(limited_at: Int, now: Int) -> Bool {
+  now - limited_at >= probe_interval
+}
+
+/// Whether rotation may send to a raw account for `meter` at `now`: it is
+/// not limited, or its limit is due for another try.
+pub fn ready(value: Dynamic, meter: Option(String), now: Int) -> Bool {
+  until_of(value, meter) <= now || due(limited_at(value), now)
 }
 
 fn spread(
@@ -161,7 +205,7 @@ fn automatic_order(
         Some(_) if until <= now -> identity(value)
         _ -> ""
       }
-      Entry(value, id, flag(fields, "selected"), until)
+      Entry(value, id, flag(fields, "selected"), until, limited_at(fields))
     })
   order(entries, session, sticky, now)
 }
@@ -177,7 +221,10 @@ fn listed(
   now: Int,
 ) -> List(account) {
   let timed =
-    list.map(values, fn(value) { #(value, until_of(raw(value), meter)) })
+    list.map(values, fn(value) {
+      let fields = raw(value)
+      #(value, until_of(fields, meter), limited_at(fields))
+    })
   let #(limited, open) = list.partition(timed, fn(entry) { entry.1 > now })
   let open = list.map(open, fn(entry) { entry.0 })
   let #(hit, others) = case sticky {
@@ -187,7 +234,7 @@ fn listed(
   }
   let others = order_unpinned(rotation, others, scope, identity)
   let limited =
-    list.sort(limited, fn(first, second) { int.compare(first.1, second.1) })
+    probe_order(limited, fn(entry) { entry.1 }, fn(entry) { entry.2 }, now)
     |> list.map(fn(entry) { entry.0 })
   list.flatten([hit, others, limited])
 }
@@ -342,6 +389,29 @@ pub fn until_of(value: Dynamic, meter: Option(String)) -> Int {
   }
 }
 
+/// When a raw account's latest limit was recorded, in Unix milliseconds, or
+/// 0 when no mark says.
+fn limited_at(value: Dynamic) -> Int {
+  integer(value, "limitedAt") |> result.unwrap(0)
+}
+
+/// A limit as a snapshot saw it: when it ends and when it was recorded, 0
+/// when the mark did not say. A provider can name the same reset twice, so
+/// only both together tell one mark from a newer one.
+pub type Mark {
+  Mark(until: Int, at: Int)
+}
+
+/// The limit a raw account carries for `meter`.
+pub fn mark_of(value: Dynamic, meter: Option(String)) -> Mark {
+  Mark(until_of(value, meter), limited_at(value))
+}
+
+/// The account's fields without any limit mark, as if never limited.
+pub fn without_limits(fields: Dict(String, Dynamic)) -> Dict(String, Dynamic) {
+  dict.drop(fields, ["limitedUntil", "limitedMeters", "limitedAt"])
+}
+
 fn meters(value: Dynamic) -> Result(Dict(String, Dynamic), Nil) {
   decode.run(
     value,
@@ -362,7 +432,8 @@ fn flag(value: Dynamic, field: String) -> Bool {
 /// Record `until` on the creds.json accounts under `key` that `hit` matches,
 /// under the settings lock, and return every account there, updated. A
 /// single stored object stays single. A `meter` mark keeps only the account's
-/// other per-meter marks that have not ended.
+/// other per-meter marks that have not ended. The mark also records when it
+/// was made, as `limitedAt`.
 pub fn mark_exact(
   path: String,
   key: String,
@@ -370,21 +441,84 @@ pub fn mark_exact(
   until: Int,
   meter: Option(String),
 ) -> Result(List(Dynamic), String) {
+  edit_exact(
+    path,
+    key,
+    hit,
+    fn(value, now) { update_mark(value, until, meter, now) },
+    "could not record the account limit",
+  )
+}
+
+/// Lift the limit for `meter` on the creds.json accounts under `key` that
+/// `hit` matches, after a request on one succeeded, while that limit is
+/// still `mark`. A mark recorded since stays, even for the same reset.
+/// Lifting a meter also drops the account-wide `limitedUntil`.
+pub fn lift_exact(
+  path: String,
+  key: String,
+  hit: fn(Dynamic) -> Bool,
+  mark: Mark,
+  meter: Option(String),
+) -> Result(Nil, String) {
+  edit_exact(
+    path,
+    key,
+    hit,
+    fn(value, _) {
+      use <- bool.guard(when: mark_of(value, meter) != mark, return: Ok(value))
+      decode.run(value, decode.dict(decode.string, decode.dynamic))
+      |> result.map(fn(fields) {
+        settings_store.to_dynamic(lift_mark(fields, meter))
+      })
+      |> result.replace_error("credential limit state is invalid")
+    },
+    "could not lift the account limit",
+  )
+  |> result.replace(Nil)
+}
+
+fn lift_mark(
+  fields: Dict(String, Dynamic),
+  meter: Option(String),
+) -> Dict(String, Dynamic) {
+  let rest = case meter, meters(settings_store.to_dynamic(fields)) {
+    Some(meter), Ok(marks) -> dict.delete(marks, meter)
+    _, _ -> dict.new()
+  }
+  case dict.is_empty(rest) {
+    True -> without_limits(fields)
+    False ->
+      fields
+      |> dict.delete("limitedUntil")
+      |> dict.insert("limitedMeters", settings_store.to_dynamic(rest))
+  }
+}
+
+/// Apply `change` to the creds.json accounts under `key` that `hit` matches,
+/// under the settings lock, and return every account there, updated.
+fn edit_exact(
+  path: String,
+  key: String,
+  hit: fn(Dynamic) -> Bool,
+  change: fn(Dynamic, Int) -> Result(Dynamic, String),
+  failure: String,
+) -> Result(List(Dynamic), String) {
   settings_store.lock(
     albedo_file.dirname(path),
-    fn() { mark_exact_locked(path, key, hit, until, meter) },
+    fn() { edit_exact_locked(path, key, hit, change, failure) },
     fn(failure) {
       Error(settings_store.reason(failure, busy: "credential store is busy"))
     },
   )
 }
 
-fn mark_exact_locked(
+fn edit_exact_locked(
   path: String,
   key: String,
   hit: fn(Dynamic) -> Bool,
-  until: Int,
-  meter: Option(String),
+  change: fn(Dynamic, Int) -> Result(Dynamic, String),
+  failure: String,
 ) -> Result(List(Dynamic), String) {
   use data <- result.try(
     credential_store.accounts(path)
@@ -393,7 +527,7 @@ fn mark_exact_locked(
   let #(values, single) = stored_values(dict.get(data, key))
   let now = albedo_clock.system_ms()
   use hits <- result.try(
-    list.try_map(values, fn(value) { mark_value(value, hit, until, meter, now) }),
+    list.try_map(values, fn(value) { change_value(value, hit, change, now) }),
   )
   let updated = list.map(hits, fn(entry) { entry.0 })
   use <- bool.guard(
@@ -408,10 +542,7 @@ fn mark_exact_locked(
     updated == values
     || credential_store.put_accounts(path, dict.insert(data, key, kept))
     == Ok(Nil)
-  use <- bool.guard(
-    when: !saved,
-    return: Error("could not record the account limit"),
-  )
+  use <- bool.guard(when: !saved, return: Error(failure))
   Ok(list.filter(updated, is_object))
 }
 
@@ -426,18 +557,17 @@ fn stored_values(stored: Result(Dynamic, Nil)) -> #(List(Dynamic), Bool) {
   }
 }
 
-fn mark_value(
+fn change_value(
   value: Dynamic,
   hit: fn(Dynamic) -> Bool,
-  until: Int,
-  meter: Option(String),
+  change: fn(Dynamic, Int) -> Result(Dynamic, String),
   now: Int,
 ) -> Result(#(Dynamic, Bool), String) {
   use <- bool.guard(
     when: !is_object(value) || !hit(value),
     return: Ok(#(value, False)),
   )
-  update_mark(value, until, meter, now)
+  change(value, now)
   |> result.map(fn(updated) { #(updated, True) })
 }
 
@@ -459,6 +589,7 @@ fn update_mark(
     decode.run(value, decode.dict(decode.string, decode.dynamic))
     |> result.replace_error(invalid),
   )
+  let fields = dict.insert(fields, "limitedAt", settings_store.to_dynamic(now))
   case meter {
     None ->
       Ok(
@@ -494,9 +625,9 @@ fn update_mark(
 /// limits that have ended.
 pub fn note(scope: String, id: String, until: Int) -> Nil {
   let now = albedo_clock.system_ms()
-  registry.register(limits(), #(scope, id), until)
+  registry.register(limits(), #(scope, id), #(until, now))
   let ended = #(
-    #(atom.create("_"), atom.create("$1")),
+    #(atom.create("_"), #(atom.create("$1"), atom.create("_"))),
     [
       #(atom.create("=<"), atom.create("$1"), now),
     ],
@@ -509,12 +640,37 @@ pub fn note(scope: String, id: String, until: Int) -> Nil {
 /// The limit `note` recorded for this account, or 0.
 pub fn noted(scope: String, id: String) -> Int {
   registry.lookup(limits(), #(scope, id))
+  |> result.map(fn(limit) { limit.0 })
   |> result.unwrap(0)
 }
 
+/// When `note` recorded this account's limit, or 0.
+pub fn noted_at(scope: String, id: String) -> Int {
+  registry.lookup(limits(), #(scope, id))
+  |> result.map(fn(limit) { limit.1 })
+  |> result.unwrap(0)
+}
+
+/// Drop the limit `note` recorded for this account while it is still `mark`,
+/// after a request on the account succeeded.
+pub fn lift_note(scope: String, id: String, mark: Mark) -> Nil {
+  let noted = #(#(#(scope, id), #(mark.until, mark.at)), [], [True])
+  use <- bool.guard(when: !table_exists(limits_table()), return: Nil)
+  let _deleted = select_delete(limits_table(), [noted])
+  Nil
+}
+
+/// Drop the limit `note` recorded for this account, whatever it is.
+pub fn forget_note(scope: String, id: String) -> Nil {
+  use <- bool.guard(when: !table_exists(limits_table()), return: Nil)
+  let noted = #(#(#(scope, id), atom.create("_")), [], [True])
+  let _deleted = select_delete(limits_table(), [noted])
+  Nil
+}
+
 /// The table `albedo_account_limits`, from scope and account id to when the
-/// limit ends.
-fn limits() -> Registry(#(String, String), Int) {
+/// limit ends and when it was recorded.
+fn limits() -> Registry(#(String, String), #(Int, Int)) {
   registry.new(limits_table())
 }
 
@@ -557,7 +713,4 @@ fn pad(number: Int, width: Int) -> String {
 }
 
 @external(erlang, "ets", "select_delete")
-fn select_delete(
-  table: Atom,
-  spec: List(#(#(Atom, Atom), List(#(Atom, Atom, Int)), List(Bool))),
-) -> Int
+fn select_delete(table: Atom, spec: List(spec)) -> Int

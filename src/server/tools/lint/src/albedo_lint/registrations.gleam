@@ -86,6 +86,10 @@ const app = "apps/albedo/src/albedo/"
 
 const acp_attachments = "apps/albedo/src/albedo/acp/acp_attachments.gleam"
 
+const acp_bridge = "apps/albedo/src/albedo/acp_client/bridge.gleam"
+
+const acp_enquiry = "apps/albedo/src/albedo/acp_client/enquiry.gleam"
+
 const terminals = "apps/albedo/src/albedo/commands/terminals.gleam"
 
 const kernel_driver = "apps/albedo/src/albedo/kernel/driver.gleam"
@@ -371,6 +375,42 @@ const reviewed = [
     "ets:whereis",
     Facility,
     "probes whether a named ETS facility table already exists before create",
+  ),
+  Allowed(
+    acp_bridge,
+    "albedo_process/registry.register",
+    DaemonService,
+    "registers the running turn that serves an agent conversation's python calls in albedo_acp_client_bridge",
+  ),
+  Allowed(
+    acp_bridge,
+    "albedo_process/registry.forget",
+    DaemonService,
+    "forgets a finished turn from albedo_acp_client_bridge",
+  ),
+  Allowed(
+    acp_bridge,
+    "albedo_process/registry.call_with",
+    DaemonService,
+    "runs a python call from the agent MCP route in the turn registered in albedo_acp_client_bridge",
+  ),
+  Allowed(
+    acp_enquiry,
+    "albedo_process/registry.register",
+    DaemonService,
+    "records how far asking a profile's agent what it offers got in albedo_acp_client_enquiries, for the setup form that follows it",
+  ),
+  Allowed(
+    acp_enquiry,
+    "albedo_process/registry.lookup",
+    DaemonService,
+    "reads an agent enquiry's progress and its asking process from albedo_acp_client_enquiries",
+  ),
+  Allowed(
+    acp_enquiry,
+    "ets:tab2list",
+    DaemonService,
+    "counts the agent enquiries still running in albedo_acp_client_enquiries to bound them",
   ),
   Allowed(
     acp_attachments,

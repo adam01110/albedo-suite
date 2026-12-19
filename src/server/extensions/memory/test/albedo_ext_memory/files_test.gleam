@@ -1214,3 +1214,70 @@ pub fn a_pending_receipt_must_hold_utf8_payloads_test() -> Nil {
   assert albedo_file.read(memory) == Ok(<<"old":utf8>>)
   assert albedo_file.read(memory <> ".imports") == Ok(receipt)
 }
+
+pub fn revisions_guard_save_edit_and_restore_test() -> Nil {
+  use _home <- with_home("albedo-mem-revisions")
+  let workspace = "/ws/revisions"
+  let assert Ok(first) = files.save_checked(workspace, "first", None)
+  assert first.revision == files.revision_of("first")
+  assert first.previous == files.revision_of("")
+  let assert Ok(#(text, revision)) = files.read_versioned(workspace)
+  assert text == "first"
+  assert revision == first.revision
+
+  // A stale revision refuses the write and leaves the file alone.
+  let assert Error(stale) =
+    files.save_checked(workspace, "second", Some("0000000000000000"))
+  assert string.contains(stale, "memory changed since revision")
+  assert files.read(workspace) == Ok("first")
+
+  // A matching revision saves and keeps the old revision restorable.
+  let assert Ok(second) =
+    files.save_checked(workspace, "second", Some(first.revision))
+  assert second.revision == files.revision_of("second")
+  assert second.previous == first.revision
+  assert files.read(workspace) == Ok("second")
+  let assert Ok(restored) = files.restore(workspace, first.revision)
+  assert restored.revision == first.revision
+  assert restored.previous == second.revision
+  assert files.read(workspace) == Ok("first")
+
+  let assert Ok(edited) =
+    files.edit(workspace, "first", "edited", Some(first.revision))
+  assert edited.revision == files.revision_of("edited")
+  assert edited.previous == first.revision
+  assert files.read(workspace) == Ok("edited")
+  let assert Error(missing) = files.edit(workspace, "nope", "x", None)
+  assert string.contains(missing, "not found")
+  let assert Error(ambiguous) = files.edit(workspace, "e", "x", None)
+  assert string.contains(ambiguous, "matches 2 times")
+  let assert Error(invalid) = files.restore(workspace, "../../etc/passwd")
+  assert string.contains(invalid, "invalid memory revision")
+  assert files.read(workspace) == Ok("edited")
+}
+
+pub fn append_keeps_revisions_and_truncated_markers_are_refused_test() -> Nil {
+  use _home <- with_home("albedo-mem-marker")
+  let workspace = "/ws/marker"
+  let assert Ok(first) = files.save_checked(workspace, "real", None)
+  let assert Ok(appended) = files.append_versioned(workspace, "note")
+  assert appended.previous == first.revision
+  assert files.read(workspace) == Ok("real\nnote\n")
+  let assert Ok(restored) = files.restore(workspace, first.revision)
+  assert restored.revision == first.revision
+  assert files.read(workspace) == Ok("real")
+
+  let assert Error(marker) =
+    files.save(workspace, "real\n[truncated; raise max_chars to read more]")
+  assert string.contains(marker, "truncated memory.read()")
+  assert files.read(workspace) == Ok("real")
+  let assert Error(edit_marker) =
+    files.edit(
+      workspace,
+      "real",
+      "[truncated; raise max_chars to read more]",
+      None,
+    )
+  assert string.contains(edit_marker, "truncated memory.read()")
+  assert files.read(workspace) == Ok("real")
+}

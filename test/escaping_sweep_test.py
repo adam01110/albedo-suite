@@ -31,6 +31,7 @@ cases = hypothesis_profiles().cases
 # Appended, so a PYTHONPATH tree under test wins over this checkout's sources.
 sys.path.append(str(PYTHON_SOURCE))
 
+import albedo_api  # noqa: E402, F401  # puts upstream's runtime/ and bindings/ roots on the path
 import albedo_fff_search as search  # noqa: E402  # imports from the tree put on sys.path above
 import albedo_plugins.files as files_module  # noqa: E402  # imports from the tree put on sys.path above
 

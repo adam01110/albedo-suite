@@ -292,6 +292,46 @@ fn profile_value(profile: Profile) -> Dynamic {
     #("project", profile.project),
     #("location", profile.location),
     #("has_key", dynamic.bool(profile.has_key)),
+    #("agent", case profile.saved.agent {
+      None -> view.null()
+      Some(agent) -> agent_value(agent)
+    }),
+  ])
+}
+
+/// An agent as the API names it: every field present, and each variable of
+/// its environment a literal or a reference by `source`.
+fn agent_value(agent: configuration.Agent) -> Dynamic {
+  let text = fn(value) {
+    option.map(value, dynamic.string) |> option.unwrap(view.null())
+  }
+  view.object([
+    #("command", dynamic.list(list.map(agent.command, dynamic.string))),
+    #(
+      "environment",
+      view.object(
+        list.map(agent.env, fn(variable) {
+          let #(source, value) = case variable.1 {
+            configuration.Literal(value) -> #("literal", value)
+            configuration.FromEnvironment(name) -> #("env", name)
+          }
+          #(
+            variable.0,
+            view.object([
+              #("source", dynamic.string(source)),
+              #("value", dynamic.string(value)),
+            ]),
+          )
+        }),
+      ),
+    ),
+    #("mode", text(agent.mode)),
+    #("flavor", case agent.flavor {
+      configuration.GenericAgent -> view.null()
+      configuration.Antigravity -> dynamic.string("antigravity")
+    }),
+    #("models", dynamic.list(list.map(agent.models, dynamic.string))),
+    #("fallback", text(agent.fallback)),
   ])
 }
 

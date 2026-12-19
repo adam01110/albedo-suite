@@ -47,8 +47,9 @@ the exact totals. Upstream's window (`days`, `lines`, `scopes`) still refuses
 with 503 when its own sums overflow, and then the profile is not sent either.
 
 Source: `apps/albedo/src/albedo/usage/usage_profile.gleam`, the
-`http/http_resources.gleam` overlay, `cli/internal/daemon/usage.go`,
-`cli/internal/tui/usage_profile.go` and the `usage.go`/`usage_view.go`
-overlays. Tests: `test/suite_usage_profile_test.gleam`,
+`http/http_resources.gleam` overlay, the `cli/internal/daemon/history.go`
+overlay with `usage_profile.go` beside it,
+`cli/internal/tui/screens/inspect/usage/profile.go` and the `model.go`/`view.go`
+overlays beside it. Tests: `test/suite_usage_profile_test.gleam`,
 `test/suite_usage_profile_overflow_test.gleam`,
 `test/usage_profile_e2e_test.py`, `TestUsage*` and `TestGetUsageDecodesTheProfile`.

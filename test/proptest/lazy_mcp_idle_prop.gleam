@@ -251,12 +251,15 @@ fn run_case(home: String, scope: storage.Storage, scenario: Case) -> Nil {
   }
   // Two short waits with a call between them: the call refreshes the last
   // use, so the server outlives its own timeout without a new client.
+  // nolint: albedo_test_sleep -- idle timeout fixture: waits part of the server timeout
   process.sleep(scenario.short_ms * 2 / 5)
   let refreshed = use_server(source, dropped, controls, short_name, Call)
+  // nolint: albedo_test_sleep -- idle timeout fixture: waits part of the server timeout
   process.sleep(scenario.short_ms * 2 / 5)
   observe(source, refreshed, controls)
   // Past the short timeout but not the long one: exactly the short server is
   // closed, its schemas and its history stay, and no listing redials.
+  // nolint: albedo_test_sleep -- idle timeout fixture: outlasts the short timeout only
   process.sleep(scenario.short_ms + 120)
   // The manager's own deadline wake-up ends the transport, before any request
   // from here could tick it.

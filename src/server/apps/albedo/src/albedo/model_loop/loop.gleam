@@ -4,19 +4,18 @@ import albedo_env/log
 import albedo_protect
 import albedo_sdk/session_info
 
+import albedo/context/preparation
+import albedo/context/provider_request.{type Pin, type Prompt, Pinned, Unpinned}
 import albedo/history/conversation
-import albedo/history/tool_count
 import albedo/kernel as python
-import albedo/kernel/journal
 import albedo/kernel/result_view as python_view
-import albedo/model_loop/compaction_hooks
 import albedo/model_loop/history_prefix
 import albedo/model_loop/measured
-import albedo/model_loop/model_request.{type Prompt}
+import albedo/model_loop/model_request
 import albedo/model_loop/repetition
+import albedo/model_loop/tool_step.{type Told, type ToolStep, ToolStep}
 import albedo/observation/events as view
 import albedo/observation/stream_trace
-import albedo/observation/tool_progress
 import albedo/runtime
 import albedo/runtime/clip_cost
 import albedo/runtime/state as runtime_state
@@ -33,16 +32,11 @@ import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/message_content
 import albedo_sdk/projection
-import albedo_sdk/python_repair
-import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/bool
-import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -188,16 +182,6 @@ fn call_context(state: Loop) -> CallContext {
   )
 }
 
-/// A live session keeps the system prompt it was cached with after its
-/// capabilities change; the change reaches the model as a transcript update
-/// instead. `head` is how many original inputs compaction had replaced when
-/// the pin was first used, so a new compaction, which invalidates the cache
-/// anyway, can drop the pin.
-pub type Pin {
-  Unpinned
-  Pinned(prompt: conversation.PinnedPrompt, head: Option(Int))
-}
-
 /// Why a run ended without finishing. `message` is what people read.
 pub type Failure {
   /// The provider refused or failed the model call.
@@ -333,9 +317,9 @@ fn restored_usage(
         state.host,
         state.prepared,
         state.model,
-        model_request.request_source(state.upstream, state.model),
+        provider_request.request_source(state.upstream, state.model),
         Some(state.upstream),
-        model_request.prompt_text(request_prompt(state)),
+        provider_request.prompt_text(request_prompt(state)),
         original,
         None,
         None,
@@ -362,7 +346,7 @@ fn rebuilt(
   inputs: List(transcript.Entry),
 ) -> Result(#(types.Request, requests.Prefix), String) {
   let rebuild = fn(inputs) {
-    rebuild(
+    provider_request.rebuild(
       state.host,
       state.prepared,
       state.model,
@@ -379,9 +363,9 @@ fn rebuilt(
         state.host,
         state.prepared,
         state.model,
-        model_request.request_source(state.upstream, state.model),
+        provider_request.request_source(state.upstream, state.model),
         Some(state.upstream),
-        model_request.prompt_text(request_prompt(state)),
+        provider_request.prompt_text(request_prompt(state)),
         list.map(list.reverse(inputs), fn(entry) { entry.input }),
         None,
         None,
@@ -421,33 +405,26 @@ fn respond(
   let original_entries = list.reverse(inputs)
   let original = list.map(original_entries, fn(entry) { entry.input })
   let history = prepared.inputs
-  let pinned = Loop(..state, pin: settled(state.pin, original, history))
-  let #(prefix_original, rendered) =
-    model_request.request_entries(
-      original_entries,
-      state.upstream.images,
-      state.rendered,
-    )
-  let #(history_entries, inputs_for_request) =
-    model_request.projected_history(
-      original_entries,
-      original,
-      history,
-      prefix_original,
-      state.upstream.images,
-      rendered,
-    )
-  let request =
-    model_request.rendered_request(
+  let provider_request.Built(
+    request:,
+    prefix:,
+    original_view: prefix_original,
+    sent: history_entries,
+    rendered:,
+  ) =
+    provider_request.build(
       state.model,
       state.effort,
       state.prepared,
       state.upstream.images,
-      request_prompt(pinned),
-      inputs_for_request,
+      provider_request.prompt_for(
+        provider_request.settled(state.pin, original, history),
+        state.prepared,
+      ),
+      original_entries,
+      prepared,
+      state.rendered,
     )
-  let prefix =
-    model_request.request_prefix(request, prefix_original, prepared.observation)
   use <- bool.lazy_guard(when: reaches_cut(state, prefix), return: fn() {
     use #(state, inputs) <- result.try(plain(read_whole(state, inputs)))
     respond(state, id, inputs, step, prepared)
@@ -507,7 +484,7 @@ fn respond(
       ),
     )),
   )
-  let replay_entries = model_request.stamped_entries(replay, Some(replay_ts))
+  let replay_entries = provider_request.stamped_entries(replay, Some(replay_ts))
   let speechless_turn =
     model_request.speechless(turn) && !state.allow_empty_reply()
   let state =
@@ -528,7 +505,8 @@ fn respond(
           Error(RunFailed(model_request.speechless_message(state.model)))
         types.Complete -> {
           use #(steer_ts, steering) <- result.try(plain(state.drain_steering()))
-          let steering = model_request.stamped_entries(steering, Some(steer_ts))
+          let steering =
+            provider_request.stamped_entries(steering, Some(steer_ts))
           stop_or_continue(
             state,
             id,
@@ -580,7 +558,7 @@ fn turn_answer(
   )
   fn(request: types.Request) {
     let prefix =
-      model_request.request_prefix(request, prefix_original, observation)
+      provider_request.request_prefix(request, prefix_original, observation)
     call(
       call_context(state),
       requests.Turn,
@@ -704,7 +682,7 @@ fn run_tool_calls(
   let state = Loop(..state, repeats:)
   use added <- result.try(plain(commit_hooked(state, added, session_info.Tool)))
   use #(steer_ts, steering) <- result.try(plain(state.drain_steering()))
-  let steering = model_request.stamped_entries(steering, Some(steer_ts))
+  let steering = provider_request.stamped_entries(steering, Some(steer_ts))
   use _ <- result.try(
     plain(state.commit(
       [],
@@ -717,11 +695,11 @@ fn run_tool_calls(
   let call_replay =
     list.map(replay, fn(input) {
       case input {
-        types.Replay(item) -> types.Replay(replay_repair(item))
+        types.Replay(item) -> types.Replay(preparation.replay_repair(item))
         other -> other
       }
     })
-    |> model_request.stamped_entries(Some(replay_ts))
+    |> provider_request.stamped_entries(Some(replay_ts))
   case state.quieted() {
     False ->
       run(
@@ -790,8 +768,8 @@ fn run_tool_step(
     ),
   )
   let room = limits.clip_budget - held
-  use item <- result.map(run_tool(
-    state,
+  use item <- result.map(tool_step.run(
+    tool_step_of(state),
     id,
     step,
     attempt,
@@ -898,7 +876,7 @@ fn force_compact(
   }
   state.report_pin(Some(evicted))
   let prompt = case changed {
-    True -> model_request.kernel_prompt(state.prepared)
+    True -> provider_request.kernel_prompt(state.prepared)
     False -> request_prompt(state)
   }
   // A forced compaction keeps the default options; an ordinary turn sets effort.
@@ -906,7 +884,7 @@ fn force_compact(
     request(
       state,
       prompt,
-      model_request.match_entries(original_entries, history),
+      provider_request.match_entries(original_entries, history),
     )
   state.record_context(
     state.profile,
@@ -936,24 +914,38 @@ pub fn summarize_branch(
   summarize(
     state,
     chronological,
-    compaction.SummaryRequest(
+    branch_request(
       state.model,
-      None,
       list.map(chronological, fn(entry) { entry.input }),
-      4096,
-      case extra {
-        Some(wish) ->
-          compaction.branch_summary_instructions
-          <> " The user also asks: "
-          <> wish
-        None -> compaction.branch_summary_instructions
-      },
-      None,
-      compaction.BranchSummary,
+      extra,
     ),
   )
   |> result.map(fn(summary) { summary.text })
   |> result.map_error(fn(error) { error.reason })
+}
+
+/// The summary request for `inputs`, oldest first, which a rewind removes.
+/// `extra` is the user's own wish for what it should keep.
+pub fn branch_request(
+  model: String,
+  inputs: List(types.Input),
+  extra: Option(String),
+) -> compaction.SummaryRequest {
+  compaction.SummaryRequest(
+    model,
+    None,
+    inputs,
+    4096,
+    case extra {
+      Some(wish) ->
+        compaction.branch_summary_instructions
+        <> " The user also asks: "
+        <> wish
+      None -> compaction.branch_summary_instructions
+    },
+    None,
+    compaction.BranchSummary,
+  )
 }
 
 /// One background call: `request` sent exactly as given — never rebuilt
@@ -1029,178 +1021,24 @@ fn auxiliary_turn(
   |> result.map_error(model_request.describe(state.upstream, request.model, _))
 }
 
-/// Start a tool only after its running projection is acknowledged. Remove
-/// that projection before committing and publishing the tool result. Hooks
-/// may refuse the call or rewrite its arguments; what they add for the model
-/// comes back beside the result, and so does the cell a python call ran.
-fn run_tool(
-  state: Loop,
-  run_id: String,
-  step: Int,
-  attempt: Int,
-  output_index: Int,
-  call: types.ToolCall,
-  clip_room: Int,
-) -> Result(
-  #(transcript.Entry, List(Told), Result(repetition.Cell, Nil)),
-  String,
-) {
-  let progress_id =
-    tool_progress.progress_id(
-      generation: state.generation,
-      run_id: run_id,
-      step: step,
-      attempt: attempt,
-      output_index: output_index,
-    )
-  case state.progress_running(step, attempt, output_index, call.id, call.name) {
-    False -> Error("cancelled before tool execution")
-    True -> {
-      let invoked = invoke(state, call, clip_room)
-      // Drop the running projection before committing the result. A reset
-      // racing with that commit must not snapshot the just-finished call.
-      state.progress_finish(progress_id)
-      use Invoked(call, output, failed, added, halt) <- result.try(invoked)
-      use #(timestamp, position) <- result.try(state.commit(
-        [output],
-        session_info.Tool,
-        None,
-        Some(conversation.ToolIdentity(
-          progress_id,
-          tool_progress.call_title(call),
-          failed,
-        )),
-        conversation.no_follow,
-      ))
-      let saved = saved_trace(state, output)
-      publish_tool_output(state, call, output, progress_id, position, failed)
-      case halt {
-        Some(reason) -> Error("stopped by a hook: " <> reason)
-        None ->
-          Ok(#(
-            transcript.Entry(
-              output,
-              Some(timestamp),
-              None,
-              None,
-              None,
-              None,
-              True,
-            ),
-            added,
-            model_request.ran_cell(call, saved),
-          ))
-      }
-    }
-  }
-}
-
-/// The trace the kernel saved for the cell a tool result names.
-fn saved_trace(state: Loop, output: types.Input) -> Option(Dynamic) {
-  case output {
-    types.ToolOutput(_, body, _) ->
-      json.parse(body, decode.field("cell_id", decode.string, decode.success))
-      |> option.from_result
-      |> option.then(journal.saved_trace(
-        storage.host(runtime.ledger(state.host)),
-        _,
-      ))
-    _ -> None
-  }
-}
-
-/// What the model is told in a note: the input it reads and the kind of row
-/// that records it.
-type Told =
-  #(types.Input, transcript.Kind)
-
-/// A tool call as its hooks left it: the call that ran (or was refused), its
-/// output, what the hooks added for the model, and a hook's request to end
-/// the turn once the result is committed.
-type Invoked {
-  Invoked(
-    call: types.ToolCall,
-    output: types.Input,
-    failed: Bool,
-    added: List(Told),
-    halt: Option(String),
+/// What a tool call takes from this turn.
+fn tool_step_of(state: Loop) -> ToolStep {
+  ToolStep(
+    host: state.host,
+    prepared: state.prepared,
+    acquire: state.acquire,
+    images: state.upstream.images,
+    generation: state.generation,
+    run_id: state.run_id,
+    progress_running: state.progress_running,
+    progress_finish: state.progress_finish,
+    commit: state.commit,
+    publish: state.publish,
   )
 }
 
-fn invoke(
-  state: Loop,
-  call: types.ToolCall,
-  clip_room: Int,
-) -> Result(Invoked, String) {
-  // Before the hooks, so they judge the cell that runs.
-  let call = runtime.as_cell(state.prepared, call)
-  let asked = hook.Call(call.id, call.name, call.arguments, None)
-  let started = requests.now()
-  use hook.Answer(calling, _, calling_context) <- result.try(hooked(
-    state,
-    hook.Calling(asked),
-  ))
-  let call =
-    types.ToolCall(
-      ..call,
-      arguments: option.unwrap(calling.arguments, call.arguments),
-    )
-  use #(output, failed) <- result.try(case calling.block {
-    Some(reason) ->
-      Ok(#(model_request.refused(call, "blocked by a hook: " <> reason), True))
-    None ->
-      case state.acquire() {
-        // The model hears why and may go on; a cancelled turn stops at its
-        // next checkpoint.
-        Error(why) -> Ok(#(model_request.refused(call, why), True))
-        Ok(kernel) ->
-          runtime.invoke(
-            state.host,
-            kernel,
-            call,
-            state.upstream.images,
-            clip_room,
-          )
-      }
-  })
-  let body = case output {
-    types.ToolOutput(_, body, _) -> body
-    _ -> ""
-  }
-  let hook.Answer(called, by, called_context) =
-    runtime.hook(
-      state.prepared,
-      hook.Called(
-        hook.Call(..asked, arguments: call.arguments),
-        body,
-        started,
-        requests.now(),
-      ),
-    )
-  note(state, called)
-  // A block after the call cannot undo it: its reason is context.
-  let added =
-    list.flatten([
-      calling_context,
-      option.values([option.map(called.block, hook.Given(by, _))]),
-      called_context,
-    ])
-  Ok(Invoked(call, output, failed, list.map(added, given_told), called.halt))
-}
-
-/// Asks the session's hooks, shows the user their notes, and ends the turn
-/// if one of them asked to.
 fn hooked(state: Loop, event: hook.Event) -> Result(hook.Answer, String) {
-  let answer = runtime.hook(state.prepared, event)
-  note(state, answer.verdict)
-  case answer.verdict.halt {
-    Some(reason) -> Error("stopped by a hook: " <> reason)
-    None -> Ok(answer)
-  }
-}
-
-fn note(state: Loop, verdict: hook.Verdict) -> Nil {
-  list.each(verdict.notes, fn(text) { state.publish(view.note("hook", text)) })
+  tool_step.hooked(state.prepared, state.publish, event)
 }
 
 fn commit_hooked(
@@ -1221,14 +1059,10 @@ fn commit_hooked(
         conversation.Follow(..conversation.no_follow, kinds:),
       )
       |> result.map(fn(committed) {
-        model_request.stamped_entries(inputs, Some(committed.0))
+        provider_request.stamped_entries(inputs, Some(committed.0))
       })
     }
   }
-}
-
-fn given_told(given: hook.Given) -> Told {
-  transcript.note_row(given.by, given.text)
 }
 
 /// Asks the hooks about a turn's newest user message before its first model
@@ -1244,30 +1078,33 @@ fn prompted(
     0, [transcript.Entry(input: types.User(text), ..), ..]
     | 0, [transcript.Entry(input: types.UserImage(text, _), ..), ..]
     -> {
-      use hook.Answer(verdict, _, given) <- result.try(hooked(
-        state,
-        hook.Prompted(text, state.human_prompt),
-      ))
-      case verdict.block {
-        Some(reason) -> {
-          state.publish(view.note(
-            "hook",
-            "prompt blocked by a hook: " <> reason,
-          ))
-          Ok(None)
-        }
-        None -> {
-          let added = list.map(given, given_told)
-          use added <- result.try(commit_hooked(
-            state,
-            added,
-            session_info.Model,
-          ))
-          Ok(Some(model_request.unshift(inputs, [added])))
-        }
-      }
+      use added <- result.map(prompt_hooks(state, text))
+      option.map(added, fn(added) { model_request.unshift(inputs, [added]) })
     }
     _, _ -> Ok(Some(inputs))
+  }
+}
+
+/// Asks the `Prompted` hooks about `text`, a turn's newest user message,
+/// and commits the context they give: the rows to read after it. None when
+/// a hook blocked the prompt, once the user was told why.
+pub fn prompt_hooks(
+  state: Loop,
+  text: String,
+) -> Result(Option(List(transcript.Entry)), String) {
+  use hook.Answer(verdict, _, given) <- result.try(hooked(
+    state,
+    hook.Prompted(text, state.human_prompt),
+  ))
+  case verdict.block {
+    Some(reason) -> {
+      state.publish(view.note("hook", "prompt blocked by a hook: " <> reason))
+      Ok(None)
+    }
+    None ->
+      list.map(given, tool_step.given_told)
+      |> commit_hooked(state, _, session_info.Model)
+      |> result.map(Some)
   }
 }
 
@@ -1278,12 +1115,21 @@ fn stopping(
   state: Loop,
   output: List(types.ReplayItem),
 ) -> Result(List(transcript.Entry), String) {
+  output
+  |> list.map(message_content.output_text)
+  |> list.filter(fn(text) { text != "" })
+  |> string.join("\n\n")
+  |> stop_hooks(state, _)
+}
+
+/// Asks the `Stopping` hooks as a turn ends with `reply`, and commits what
+/// they add: rows that keep the turn going. `state.held` is how often they
+/// already held this turn, and after `max_held` times they are not asked.
+pub fn stop_hooks(
+  state: Loop,
+  reply: String,
+) -> Result(List(transcript.Entry), String) {
   use <- bool.guard(when: state.held >= max_held, return: Ok([]))
-  let reply =
-    output
-    |> list.map(message_content.output_text)
-    |> list.filter(fn(text) { text != "" })
-    |> string.join("\n\n")
   let awaiting = case
     runtime.observe_loaded(state.host, state.session, waiting: 5000)
   {
@@ -1296,52 +1142,12 @@ fn stopping(
     hook.Stopping(reply, state.held, state.quieted(), awaiting),
   ))
   let block = option.map(verdict.block, hook.Given(by, _))
-  let held = list.map(list.append(option.values([block]), given), given_told)
+  let held =
+    list.map(list.append(option.values([block]), given), tool_step.given_told)
   commit_hooked(state, held, session_info.Model)
 }
 
-fn publish_tool_output(
-  state: Loop,
-  call: types.ToolCall,
-  output: types.Input,
-  progress_id: String,
-  position: Option(Int),
-  failed: Bool,
-) -> Nil {
-  let _published = case output {
-    types.ToolOutput(_, body, _) -> {
-      case position {
-        Some(position) ->
-          state.publish(view.CountedTool(
-            call,
-            body,
-            progress_id,
-            position,
-            failed,
-            tool_count.running_total(runtime.ledger(state.host), state.session),
-          ))
-        None ->
-          state.publish(view.Failure(
-            Some(state.run_id),
-            view.ToolPublicationFailed,
-            "committed tool result identity could not be observed",
-          ))
-      }
-    }
-    _ -> True
-  }
-  Nil
-}
-
 const max_held = 8
-
-/// The repair the host applies to each replay item before a model sees it:
-/// the items it projects from a transcript and the calls a turn sends back.
-/// Every session runs the python tool, so it is the python tool's
-/// (`sdk/python_repair`).
-pub fn replay_repair(item: types.ReplayItem) -> types.ReplayItem {
-  python_repair.replay_item(item)
-}
 
 /// A checkpoint event a client may refuse; a refusal ends the turn cancelled.
 fn checkpoint(state: Loop) -> Result(Nil, String) {
@@ -1372,48 +1178,25 @@ fn prepare(
   original_entries: List(transcript.Entry),
   trigger: hook.CompactionTrigger,
 ) -> Result(compaction.Prepared, String) {
-  let original = list.map(original_entries, fn(entry) { entry.input })
-  runtime.prepare_view_scoped(
-    state.host,
-    state.prepared,
-    state.model,
-    model_request.request_source(state.upstream, state.model),
-    Some(state.upstream),
-    model_request.prompt_text(request_prompt(state)),
-    summarize(state, original_entries, _),
-    original,
-    trigger != hook.Automatic,
-    state.report_compacting,
-    fn(rows) {
-      rows
-      |> list.reverse
-      |> list.map(fn(row: transcript.SourcedEntry) {
-        transcript.Entry(..row.entry, source: Some(row.source))
-      })
-      |> projection.entries_for_model(
-        state.profile,
-        state.upstream.protocol,
-        replay_repair,
-      )
-      // The projection answers newest first, as the session keeps history.
-      |> result.map(fn(entries) {
-        model_request.sizing_history(list.reverse(entries))
-      })
-    },
-    fn() { cached(state) },
-    Some(sizing(state, original_entries)),
-    compaction_hooks.lifecycle(
-      compaction_hooks.Session(
-        state.prepared,
-        state.publish,
-        state.report_compacting,
-      ),
-      trigger,
-      list.length(original),
-      fn(folding, question) {
+  preparation.prepare(
+    preparation.Preparation(
+      host: state.host,
+      kernel: state.prepared,
+      model: state.model,
+      profile: state.profile,
+      upstream: state.upstream,
+      instructions: provider_request.prompt_text(request_prompt(state)),
+      summarize: summarize(state, original_entries, _),
+      cached: fn() { cached(state) },
+      sizing: sizing(state, original_entries),
+      publish: state.publish,
+      report: state.report_compacting,
+      ask: fn(folding, question) {
         ask_before_fold(state, original_entries, folding, question)
       },
     ),
+    original_entries,
+    trigger,
   )
 }
 
@@ -1506,7 +1289,7 @@ fn sizing(
     rows: fn(rows) {
       row_sizes(runtime.ledger(state.host), state.session, route, rows)
     },
-    history: fn() { model_request.sizing_history(original_entries) },
+    history: fn() { preparation.sizing_history(original_entries) },
     image: fn(width, height) { size.estimate_image(route, width, height) },
   )
 }
@@ -1861,7 +1644,7 @@ fn matched_entries(
     list.reverse(original_entries),
     kept,
   ))
-  model_request.match_entries(list.reverse(inputs), kept)
+  provider_request.match_entries(list.reverse(inputs), kept)
 }
 
 /// The seqs of this session's transcript rows a request carried.
@@ -1889,7 +1672,7 @@ fn go_on(
     Answered(value) -> answered(value)
     Restarted -> {
       use #(timestamp, steering) <- result.try(plain(state.drain_steering()))
-      let steering = model_request.stamped_entries(steering, Some(timestamp))
+      let steering = provider_request.stamped_entries(steering, Some(timestamp))
       use _ <- result.try(plain(checkpoint(state)))
       converse(state, id, model_request.unshift(inputs, [steering]), step)
     }
@@ -1897,11 +1680,11 @@ fn go_on(
       use kept <- result.try(
         kept
         |> list.reverse
-        |> model_request.stamped_entries(Some(timestamp))
+        |> provider_request.stamped_entries(Some(timestamp))
         |> projection.entries_for_model(
           state.profile,
           state.upstream.protocol,
-          replay_repair,
+          preparation.replay_repair,
         )
         |> plain,
       )
@@ -2028,17 +1811,7 @@ pub fn backoff(delay_ms: Int) -> Nil {
 }
 
 fn request_prompt(state: Loop) -> Prompt {
-  prompt_for(state.pin, state.prepared)
-}
-
-/// The prompt a request carries: the pinned one while a pin holds, else the
-/// kernel's current one.
-fn prompt_for(pin: Pin, kernel: runtime.Prepared) -> Prompt {
-  case pin {
-    Pinned(prompt, _) ->
-      model_request.prompt_of(prompt.instructions, prompt.context)
-    Unpinned -> model_request.kernel_prompt(kernel)
-  }
+  provider_request.prompt_for(state.pin, state.prepared)
 }
 
 /// The request this loop state implies for one prepared history: its model,
@@ -2048,7 +1821,7 @@ fn request(
   prompt: Prompt,
   history: List(transcript.Entry),
 ) -> types.Request {
-  model_request.request_for(
+  provider_request.request_for(
     state.model,
     state.effort,
     state.prepared,
@@ -2067,152 +1840,13 @@ fn settle_pin(
   original: List(types.Input),
   history: List(types.Input),
 ) -> #(Loop, List(types.Input)) {
-  let pin = settled(state.pin, original, history)
+  let pin = provider_request.settled(state.pin, original, history)
   case state.pin, pin {
     Pinned(_, None), Pinned(_, head) -> state.report_pin(head)
     Pinned(_, Some(_)), Unpinned -> state.report_pin(None)
     _, _ -> Nil
   }
   #(Loop(..state, pin:), history)
-}
-
-/// The pin a request for `history`, projected from `original`, is sent
-/// under. Strategies may rebuild recap text every request, but the count of
-/// original inputs they stand in for only grows when compaction runs, so a
-/// pin's first request records that count and a later, larger one drops it.
-fn settled(
-  pin: Pin,
-  original: List(types.Input),
-  history: List(types.Input),
-) -> Pin {
-  case pin {
-    Unpinned -> Unpinned
-    Pinned(prompt, baseline) -> {
-      let head =
-        list.length(original) - compaction.common_suffix(original, history)
-      case baseline {
-        None -> Pinned(prompt, Some(head))
-        Some(previous) if previous == head -> pin
-        Some(_) -> Unpinned
-      }
-    }
-  }
-}
-
-/// The request a turn call sends for `original`, the chronological history,
-/// and its prefix identity, built as `run` builds it but projected under the
-/// strategy's saved state without ever compacting: building it writes
-/// nothing and calls no model. Whether it is the request an earlier call
-/// sent is for the caller to judge, by comparing their prefix identities.
-pub fn rebuild(
-  host: runtime.Runtime,
-  kernel: runtime.Prepared,
-  model: String,
-  effort: Option(types.Effort),
-  pin: Pin,
-  upstream: extension.Upstream,
-  original: List(transcript.Entry),
-) -> Result(#(types.Request, requests.Prefix), String) {
-  rebuild_observed(
-    host,
-    kernel,
-    model,
-    effort,
-    pin,
-    upstream,
-    original,
-    None,
-    None,
-  )
-  |> result.map(fn(rebuilt) { #(rebuilt.0, rebuilt.1) })
-}
-
-/// `rebuild` with what the strategy observed preparing the request, which an
-/// inspector shows beside it. `reported` is the input the provider reported
-/// for the request being rebuilt, when the caller knows it: the observation
-/// then sizes it by that number instead of an estimate.
-pub fn rebuild_observed(
-  host: runtime.Runtime,
-  kernel: runtime.Prepared,
-  model: String,
-  effort: Option(types.Effort),
-  pin: Pin,
-  upstream: extension.Upstream,
-  original_entries: List(transcript.Entry),
-  reported: Option(Int),
-  history_upper: Option(Int),
-) -> Result(
-  #(types.Request, requests.Prefix, Option(compaction.Observation)),
-  String,
-) {
-  let original = list.map(original_entries, fn(entry) { entry.input })
-  let project = fn(sizing) {
-    runtime.project_view_scoped(
-      host,
-      kernel,
-      model,
-      model_request.request_source(upstream, model),
-      Some(upstream),
-      model_request.prompt_text(prompt_for(pin, kernel)),
-      original,
-      sizing,
-      history_upper,
-    )
-  }
-  use prepared <- result.try(project(None))
-  // The reported input measured the projection that call sent, and nothing
-  // else a strategy sizes while projecting (the prompt alone, a candidate
-  // fold): those stay estimated, so projecting again sizes them apart.
-  use prepared <- result.map(case reported {
-    None -> Ok(prepared)
-    Some(tokens) -> {
-      let estimated =
-        compaction.estimated_sizing(
-          clip_cost.route(upstream.endpoint, model, upstream.images),
-          model_request.prompt_text(prompt_for(pin, kernel)),
-          runtime.tools(kernel),
-        )
-      project(Some(
-        compaction.Sizing(..estimated, request: fn(inputs) {
-          case inputs == prepared.inputs {
-            True -> size.total([size.Measured(tokens, size.ReportedUsage)])
-            False -> estimated.request(inputs)
-          }
-        }),
-      ))
-    }
-  })
-  let history = prepared.inputs
-  let prompt = prompt_for(settled(pin, original, history), kernel)
-  let #(prefix_original, rendered) =
-    model_request.request_entries(
-      original_entries,
-      upstream.images,
-      python_view.fresh(),
-    )
-  let #(_, view) =
-    model_request.projected_history(
-      original_entries,
-      original,
-      history,
-      prefix_original,
-      upstream.images,
-      rendered,
-    )
-  let request =
-    model_request.rendered_request(
-      model,
-      effort,
-      kernel,
-      upstream.images,
-      prompt,
-      view,
-    )
-  #(
-    request,
-    model_request.request_prefix(request, prefix_original, prepared.observation),
-    prepared.observation,
-  )
 }
 
 fn summarize(

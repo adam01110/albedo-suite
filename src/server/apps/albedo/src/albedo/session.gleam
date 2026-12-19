@@ -1,5 +1,6 @@
 //// One coordinator per session. Workers own model/tool loops; clients never own workers.
 
+import albedo/context/provider_request
 import albedo/lifecycle/lifecycle
 import albedo_sdk/family as families
 import albedo_sdk/hosts
@@ -454,7 +455,8 @@ pub type Message {
   RefreshRequested(String)
   DrainSteering(
     String,
-    Subject(Result(#(Int, List(types.Input)), String)),
+    Bool,
+    Subject(Result(turn.Joined, String)),
     Subject(Nil),
   )
   ReadContext(Subject(context_snapshot.Snapshot))
@@ -564,7 +566,7 @@ pub type Message {
     acp.Digest,
     Int,
     Option(acp_session.Candidate),
-    Subject(Result(Nil, acp_session.Failure)),
+    Subject(Result(List(String), acp_session.Failure)),
   )
 }
 
@@ -618,12 +620,20 @@ pub fn start(
   })
 }
 
+/// Registers the session and answers whether what it was doing when the
+/// daemon stopped is interrupted for good: a compaction, or, for `foreign`,
+/// a turn an external agent ran.
 fn register_session(
   host: runtime.Runtime,
   id: String,
   self: Session,
+  foreign: Bool,
 ) -> Result(Bool, String) {
   store.query(runtime.ledger(host), fn(db) {
+    use _ <- result.try(case foreign {
+      True -> conversation.interrupt_turn_in(db, id)
+      False -> Ok(Nil)
+    })
     use active <- result.try(operations.active_compaction_in(db, id))
     use _ <- result.try(
       family.open_in(db, id) |> result.map_error(refusal.explain),
@@ -634,7 +644,7 @@ fn register_session(
       session: id,
     ))
     use _ <- result.try(operations.interrupt_compactions_in(db, id))
-    Ok(active)
+    Ok(active || foreign)
   })
 }
 
@@ -752,7 +762,12 @@ fn initialise_session(
   albedo_process.label(atom.create("albedo_session"), info.id)
   // The one write a start waits for: registration is ordered with deletion
   // claims on the writer. Orphaned shell commands end in the same turn.
-  use interrupted <- result.try(register_session(host, info.id, self))
+  // Read before the write: a profile is settings, which the writer must not
+  // wait on.
+  let foreign =
+    conversation.resumable(info.stage)
+    && session_provider.runs_agent(host, home, info)
+  use interrupted <- result.try(register_session(host, info.id, self, foreign))
   let info = case interrupted {
     True -> session_info.Info(..info, stage: session_info.Interrupted)
     False -> info
@@ -856,6 +871,7 @@ fn initialise_session(
       admitting: 0,
       finishing: False,
       pending_agent_close: None,
+      agent: None,
       active_submissions: [],
       sequence: 0,
       events: event_buffer.new(),
@@ -863,8 +879,8 @@ fn initialise_session(
       notice: None,
       context: session_state.unprepared(),
       pin: case pinned {
-        Some(#(prompt, head)) -> loop.Pinned(prompt, Some(head))
-        None -> loop.Unpinned
+        Some(#(prompt, head)) -> provider_request.Pinned(prompt, Some(head))
+        None -> provider_request.Unpinned
       },
       prepared_head: prepared_head,
       last_touch: albedo_clock.monotonic_ms(),
@@ -1518,12 +1534,14 @@ fn admitted(
   }
 }
 
+/// Installs the editor's overlay at the session's idle boundary: the warnings
+/// of the reload it made, empty when there was none to make.
 pub fn publish_acp_overlay(
   worker: Session,
   digest: acp.Digest,
   generation: Int,
   candidate: Option(acp_session.Candidate),
-) -> Result(Nil, acp_session.Failure) {
+) -> Result(List(String), acp_session.Failure) {
   actor_call.try_call(worker, 15_000, PublishACPOverlay(
     digest,
     generation,
@@ -2507,8 +2525,8 @@ fn handle(
     Landed(continue) -> handle_landed(state, continue)
     // The running turn takes what steers it from the inbox at each step; what
     // waits for the turn to end stays there and starts the next one.
-    DrainSteering(id, answer, ack) ->
-      session_worker.handle_drain_steering(state, id, answer, ack)
+    DrainSteering(id, riders, answer, ack) ->
+      session_worker.handle_drain_steering(state, id, riders, answer, ack)
     ReportPin(id, head, reply) ->
       session_worker.handle_report_pin(state, id, head, reply)
     ReportPrefix(id, prefix, reply) ->

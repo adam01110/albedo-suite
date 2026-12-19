@@ -16,13 +16,18 @@
     ;
 
   cfg = config.programs.albedo;
+  albedoPackages = {
+    albedo = suitePackages.albedo-patched;
+    # The suite does not build the web client that Albedo Desktop wraps.
+    albedo-desktop = throw "albedo-suite does not package Albedo Desktop; set programs.albedo.desktop.package";
+  };
   validEnvironment = environment:
     lib.all (name: builtins.match "[A-Za-z_][A-Za-z0-9_]*" name != null)
     (builtins.attrNames environment);
 in {
   imports = [
     # keep-sorted start
-    (import ../src/server/nix/home-manager/module.nix {albedoPackage = suitePackages.albedo-patched;})
+    (import ../src/server/nix/home-manager/module.nix {inherit albedoPackages;})
     (import ./home-manager/runtime.nix {inherit suitePackages;})
     ./home-manager/formatter.nix
     ./home-manager/icons.nix

@@ -3,9 +3,9 @@
 //// one. The session actor owns the two messages that report back, through
 //// `Hooks`.
 
+import albedo/context/provider_request
 import albedo/history/conversation
 import albedo/kernel as python
-import albedo/model_loop/loop
 import albedo/observation/context_snapshot
 import albedo/observation/events as view
 import albedo/runtime
@@ -124,7 +124,7 @@ fn preview_context(
         Error(reason) -> unsent(reason)
         Ok(#(state, upstream)) ->
           case
-            loop.rebuild_observed(
+            provider_request.rebuild_observed(
               state.host,
               composition,
               state.info.model,

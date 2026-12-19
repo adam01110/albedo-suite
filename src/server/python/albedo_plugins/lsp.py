@@ -48,7 +48,7 @@ async def finish(
 # functions are the tracker the protocol describes.
 # A module loaded outside sys.modules, as by a test, registers nothing.
 if (tracker := sys.modules.get(__name__)) is not None:
-    albedo_check.CHECKERS.diagnostics = cast("albedo_check.Reader", tracker)  # noqa: AL027
+    albedo_check.CHECKERS.diagnostics = cast("albedo_check.Reader", tracker)  # noqa: AL027 -- the loaded module is the protocol's tracker.
 
 
 async def setup(api: PythonApi) -> dict[str, object]:

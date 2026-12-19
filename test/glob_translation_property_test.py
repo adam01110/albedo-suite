@@ -1,6 +1,7 @@
 """Property tests for the FFF compatibility glob translation in files.py.
 
-The documented contract, quoted from ``src/server/python/albedo_plugins/files.py``:
+The documented contract, quoted from the overlaid
+``python/bindings/execution/albedo_plugins/files.py``:
 
 - ``path_regex``: "Segment-aware root-relative globs; ** crosses directory
   boundaries."
@@ -61,16 +62,18 @@ cases = hypothesis_profiles().cases
 
 
 SOURCE = (
-    Path(os.environ["ALBEDO_FFF_SOURCE"]) / "albedo_plugins/files.py"
+    Path(os.environ["ALBEDO_FFF_SOURCE"]) / "bindings/execution/albedo_plugins/files.py"
     if os.environ.get("ALBEDO_FFF_SOURCE")
     else Path(__file__).resolve().parents[1]
-    / "src/server/python/albedo_plugins/files.py"
+    / "src/server/python/bindings/execution/albedo_plugins/files.py"
 )
 CORE = os.environ.get("ALBEDO_PYTHON_SOURCE")
 if CORE:
     sys.path.insert(0, CORE)
 # The suite's kernel modules beside the tested files.py, after CORE.
-sys.path.append(str(SOURCE.parents[1]))
+sys.path.append(str(SOURCE.parents[3]))
+import albedo_api  # noqa: E402, F401  # puts upstream's runtime/ and bindings/ roots on the path
+
 spec = importlib.util.spec_from_file_location("glob_files_tested", SOURCE)
 assert spec is not None and spec.loader is not None
 module = importlib.util.module_from_spec(spec)

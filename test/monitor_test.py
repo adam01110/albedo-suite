@@ -543,10 +543,6 @@ class MonitorTest(unittest.TestCase):
                         "_albedo_account_id": "codex",
                         "email": "User@Example.com",
                     },
-                    "google-antigravity": {
-                        "_albedo_account_id": "google",
-                        "email": "google-email",
-                    },
                     "opencode-go": {
                         "_albedo_account_id": "go",
                         "email": "go-email",
@@ -561,7 +557,6 @@ class MonitorTest(unittest.TestCase):
             index,
             {
                 ("openai-codex", "codex"): "user@example.com",
-                ("google-antigravity", "google"): "google-email",
                 ("opencode-go", "go"): "go-email · org",
             },
         )

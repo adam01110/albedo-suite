@@ -47,6 +47,8 @@ from suite_paths import hypothesis_profiles
 
 cases = hypothesis_profiles().cases
 sys.path.insert(0, os.environ["ALBEDO_FORMATTER_SOURCE"])
+import albedo_api  # noqa: E402, F401  # puts upstream's runtime/ and bindings/ roots on the path
+
 formatter = importlib.import_module("albedo_formatter")
 # Importing the plugin is what enables the formatting stage in Files.check().
 importlib.import_module("albedo_plugins.formatter")

@@ -6,6 +6,7 @@
 //// See README.md for snapshot transfer, receipts, and recovery.
 
 import albedo_bytes/digest
+import albedo_bytes/scalars
 import albedo_bytes/term_codec
 import albedo_clock
 import albedo_ext_memory/legacy
@@ -18,13 +19,22 @@ import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/int
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/result
 import gleam/set
 import gleam/string
 
 const max_file = 1_048_576
+
+/// Revision names are the first 16 hex characters of the content's SHA-256.
+const revision_length = 16
+
+/// Directory under a workspace's memory root holding past memory.md revisions.
+const revisions_dir = "revisions"
+
+/// Marker the kernel adds to a capped memory.read(); never written back.
+const truncated_marker = "[truncated; raise max_chars to read more]"
 
 /// Bytes one `.imports` receipt may hold: a pending receipt carries the file
 /// before and after its import, each at most `max_file`, and the rest is room
@@ -48,6 +58,11 @@ const documents_budget = 16_777_216
 /// A source workspace label and its relative UTF-8 memory and journal files.
 pub type Snapshot {
   Snapshot(workspace: String, files: List(#(String, String)))
+}
+
+/// A memory write's path, its new revision, and the revision it replaced.
+pub type Written {
+  Written(path: String, revision: String, previous: String)
 }
 
 type Info {
@@ -217,37 +232,201 @@ fn text(path: String) -> Result(String, String) {
   }
 }
 
+/// The content revision name of memory `text`.
+pub fn revision_of(text: String) -> String {
+  digest.sha256(<<text:utf8>>) |> digest.hex |> scalars.take(revision_length)
+}
+
 pub fn read(workspace: String) -> Result(String, String) {
+  read_versioned(workspace) |> result.map(fn(pair) { pair.0 })
+}
+
+/// This workspace's memory and the revision of its full content.
+pub fn read_versioned(workspace: String) -> Result(#(String, String), String) {
   use dir <- legacy.reading(workspace)
   let path = legacy.join([dir, "memory.md"])
   use _ <- result.try(recover_import(path))
-  text(path)
+  use current <- result.try(text(path))
+  Ok(#(current, revision_of(current)))
 }
 
 /// Replaces the curated memory atomically.
 pub fn save(workspace: String, text: String) -> Result(String, String) {
+  save_checked(workspace, text, None)
+  |> result.map(fn(written) { written.path })
+}
+
+/// Replaces memory when `expected` matches the current revision, keeping both
+/// revisions. A truncated read marker is refused so read-back text can never
+/// overwrite the file.
+pub fn save_checked(
+  workspace: String,
+  content: String,
+  expected: Option(String),
+) -> Result(Written, String) {
   use <- bool.guard(
-    when: string.code_unit_size(text) > max_file,
+    when: string.code_unit_size(content) > max_file,
     return: Error("memory.md cannot exceed 1 MiB"),
+  )
+  use <- bool.guard(
+    when: string.contains(content, truncated_marker),
+    return: Error(
+      "refusing to save a truncated memory.read() result; use memory.edit or read with a larger max_chars",
+    ),
   )
   let path = legacy.join([root(workspace), "memory.md"])
   locked(workspace, fn() {
     use _ <- result.try(recover_import(path))
-    write_atomically(path, <<text:utf8>>)
+    use current <- result.try(text(path))
+    use _ <- result.try(check_revision(current, expected))
+    let before = revision_of(current)
+    use _ <- result.try(remember_revision(workspace, current))
+    use _ <- result.try(atomic_write(path, <<content:utf8>>))
+    use _ <- result.try(remember_revision(workspace, content))
+    Ok(Written(path, revision_of(content), before))
+  })
+}
+
+/// Replaces one unique occurrence of `old` in memory, keeping both revisions.
+pub fn edit(
+  workspace: String,
+  old: String,
+  new: String,
+  expected: Option(String),
+) -> Result(Written, String) {
+  use <- bool.guard(
+    when: old == "",
+    return: Error("old text must not be empty"),
+  )
+  use <- bool.guard(
+    when: string.contains(new, truncated_marker),
+    return: Error(
+      "refusing to write a truncated memory.read() marker into memory",
+    ),
+  )
+  let path = legacy.join([root(workspace), "memory.md"])
+  locked(workspace, fn() {
+    use _ <- result.try(recover_import(path))
+    use current <- result.try(text(path))
+    use _ <- result.try(check_revision(current, expected))
+    let matches = list.length(string.split(current, old)) - 1
+    case matches {
+      0 -> Error("old text not found in memory")
+      1 -> {
+        let updated = string.replace(current, old, new)
+        use <- bool.guard(
+          when: string.code_unit_size(updated) > max_file,
+          return: Error("memory.md cannot exceed 1 MiB"),
+        )
+        let before = revision_of(current)
+        use _ <- result.try(remember_revision(workspace, current))
+        use _ <- result.try(atomic_write(path, <<updated:utf8>>))
+        use _ <- result.try(remember_revision(workspace, updated))
+        Ok(Written(path, revision_of(updated), before))
+      }
+      count ->
+        Error(
+          "old text matches "
+          <> int.to_string(count)
+          <> " times; make it unique",
+        )
+    }
+  })
+}
+
+/// Restores a past memory revision atomically, keeping the replaced revision.
+pub fn restore(workspace: String, revision: String) -> Result(Written, String) {
+  use <- bool.guard(
+    when: !revision_shaped(revision),
+    return: Error("invalid memory revision: " <> revision),
+  )
+  let path = legacy.join([root(workspace), "memory.md"])
+  locked(workspace, fn() {
+    use _ <- result.try(recover_import(path))
+    use restored <- result.try(history_text(workspace, revision))
+    use current <- result.try(text(path))
+    let before = revision_of(current)
+    use _ <- result.try(remember_revision(workspace, current))
+    use _ <- result.try(atomic_write(path, <<restored:utf8>>))
+    Ok(Written(path, revision_of(restored), before))
   })
 }
 
 pub fn append(workspace: String, note: String) -> Result(String, String) {
-  append_with_fallback(
-    workspace,
-    "memory.md",
-    "memory.md cannot exceed 1 MiB",
-    fn(path) {
-      use before <- result.map(text(path))
-      string.code_unit_size(before)
-    },
-    note,
-  )
+  append_versioned(workspace, note)
+  |> result.map(fn(written) { written.path })
+}
+
+pub fn append_versioned(
+  workspace: String,
+  note: String,
+) -> Result(Written, String) {
+  let path = legacy.join([root(workspace), "memory.md"])
+  locked(workspace, fn() {
+    use _ <- result.try(recover_import(path))
+    use before_text <- result.try(text(path))
+    let added = entry(string.code_unit_size(before_text), note)
+    use <- bool.guard(
+      when: string.code_unit_size(before_text) + string.code_unit_size(added)
+        > max_file,
+      return: Error("memory.md cannot exceed 1 MiB"),
+    )
+    let before = revision_of(before_text)
+    use _ <- result.try(remember_revision(workspace, before_text))
+    use _ <- result.try(write(path, added))
+    let after = before_text <> added
+    use _ <- result.try(remember_revision(workspace, after))
+    Ok(Written(path, revision_of(after), before))
+  })
+}
+
+fn check_revision(
+  current: String,
+  expected: Option(String),
+) -> Result(Nil, String) {
+  case expected {
+    None -> Ok(Nil)
+    Some(revision) ->
+      case revision_of(current) == revision {
+        True -> Ok(Nil)
+        False ->
+          Error(
+            "memory changed since revision "
+            <> revision
+            <> "; read it again before writing",
+          )
+      }
+  }
+}
+
+fn remember_revision(workspace: String, text: String) -> Result(Nil, String) {
+  let dir = legacy.join([root(workspace), revisions_dir])
+  use _ <- result.try(legacy.ensure_path(dir))
+  let path = legacy.join([dir, revision_of(text) <> ".md"])
+  case info(path) {
+    Found(True, _) -> Ok(Nil)
+    Missing -> atomic_write(path, <<text:utf8>>)
+    Found(False, _) -> Error("memory revision path is not a regular file")
+    InfoFailed(reason) -> Error(reason)
+  }
+}
+
+fn history_text(workspace: String, revision: String) -> Result(String, String) {
+  let path = legacy.join([root(workspace), revisions_dir, revision <> ".md"])
+  case info(path) {
+    Found(True, size) if size <= max_file -> text(path)
+    Found(True, _) -> Error("memory revision is too large")
+    Found(False, _) -> Error("memory revision is not a regular file")
+    Missing -> Error("no memory revision " <> revision)
+    InfoFailed(reason) -> Error(reason)
+  }
+}
+
+fn revision_shaped(revision: String) -> Bool {
+  scalars.length(revision) == revision_length
+  && list.all(string.to_graphemes(revision), fn(char) {
+    string.contains("0123456789abcdef", char)
+  })
 }
 
 pub fn journal(

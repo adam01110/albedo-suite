@@ -24,10 +24,10 @@ elif mode == "verbose_failure":
     sys.stdout.write("x" * 1000000)
     sys.exit(3)
 elif mode == "timeout":
-    time.sleep(20)
+    time.sleep(20)  # noqa: AL030 -- fixture outlasts the formatter timeout
 elif mode == "blocked":
     Path(state["started"]).write_text(str(os.getpid()))
-    time.sleep(20)
+    time.sleep(20)  # noqa: AL030 -- fixture blocks until the batch is cancelled
     target.write_text("late")
 elif mode == "project":
     Path(state["log"]).write_text(json.dumps(sys.argv[2:]))
@@ -35,7 +35,7 @@ elif mode == "project":
 elif mode == "slow":
     # A named file publishes at once; the rest hang until the batch timeout.
     if target.name != state.get("fast"):
-        time.sleep(state.get("seconds", 0.65))
+        time.sleep(state.get("seconds", 0.65))  # noqa: AL030 -- fixture delays non-fast files past the batch timeout
     target.write_text("done")
 else:
     raise ValueError(f"Unknown fixture mode: {mode}")

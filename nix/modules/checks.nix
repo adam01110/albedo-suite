@@ -151,7 +151,7 @@
         cp -r --no-preserve=mode ${suiteTests} source/apps/albedo/test/suite
         cd source
         set -o pipefail
-        bash test/gleam-lint.sh 2>&1 | tee lint.log
+        bash test/checks/gleam-lint.sh 2>&1 | tee lint.log
         # glinter skips a file it cannot parse and still reports no issues.
         if grep -q "Failed to parse" lint.log; then exit 1; fi
         touch $out

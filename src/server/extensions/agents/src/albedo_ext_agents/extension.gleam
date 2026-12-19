@@ -346,14 +346,21 @@ fn verify_child(db: storage.Storage, session: String) -> Result(Nil, String) {
 }
 
 /// Runs a verifier command in `cwd`, in its own process group, through
-/// priv/python/albedo_verifier.py: it passes on exit 0, and otherwise fails
+/// priv/python/runtime/process/albedo_verifier.py: it passes on exit 0, and otherwise fails
 /// with the helper's bounded detail. The helper stops the command after its
 /// own 300 s; the wait here only covers a helper that outlives that.
 fn run_verifier(cwd: String, command: String) -> Result(Nil, String) {
   let request =
     json.object([#("cwd", json.string(cwd)), #("command", json.string(command))])
     |> json.to_string
-  case helper.run("albedo_verifier.py", "verifier", request, 305_000) {
+  case
+    helper.run(
+      "runtime/process/albedo_verifier.py",
+      "verifier",
+      request,
+      305_000,
+    )
+  {
     helper.Exited(0, _) -> Ok(Nil)
     helper.Exited(_, output) -> Error(string.trim(output))
     helper.Overflowed(_) -> Error("verifier helper wrote more than it may")

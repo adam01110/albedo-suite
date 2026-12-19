@@ -47,4 +47,4 @@ if mode == "fail":
     print("configuration error", file=sys.stderr)
     sys.exit(2)
 if mode == "sleep":
-    time.sleep(30)
+    time.sleep(30)  # noqa: AL030 -- fixture outlasts the linter timeout

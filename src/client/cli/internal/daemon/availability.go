@@ -5,8 +5,8 @@ import (
 	"io"
 	"net/http"
 
-	"albedo/cli/internal/config"
 	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/platform/config"
 )
 
 // Provider and account availability (albedo-suite): saved profiles and

@@ -9,6 +9,66 @@ import gleam/dynamic/decode
 import gleam/json
 import gleam/option
 
+/// The `ACPMCPSignInRequest` schema.
+pub type ACPMCPSignInRequest {
+  ACPMCPSignInRequest(
+    server: String,
+    flow: option.Option(ACPMCPSignInRequestFlow),
+  )
+}
+
+pub fn acpmcp_sign_in_request_decoder() -> decode.Decoder(ACPMCPSignInRequest) {
+  albedo_wire.closed(["server", "flow"], {
+    use server_ <- decode.field(
+      "server",
+      albedo_wire.text(
+        min_length: 1,
+        max_length: option.Some(1024),
+        min_bytes: 0,
+        max_bytes: option.None,
+      ),
+    )
+    use flow <- decode.optional_field(
+      "flow",
+      option.None,
+      decode.map(acpmcp_sign_in_request_flow_decoder(), option.Some),
+    )
+    decode.success(ACPMCPSignInRequest(server: server_, flow: flow))
+  })
+}
+
+pub type ACPMCPSignInRequestFlow {
+  ACPMCPSignInRequestFlowBrowser
+}
+
+pub fn acpmcp_sign_in_request_flow_to_string(
+  value: ACPMCPSignInRequestFlow,
+) -> String {
+  case value {
+    ACPMCPSignInRequestFlowBrowser -> "browser"
+  }
+}
+
+pub fn acpmcp_sign_in_request_flow_from_string(
+  value: String,
+) -> Result(ACPMCPSignInRequestFlow, Nil) {
+  case value {
+    "browser" -> Ok(ACPMCPSignInRequestFlowBrowser)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn acpmcp_sign_in_request_flow_decoder() -> decode.Decoder(
+  ACPMCPSignInRequestFlow,
+) {
+  use value <- decode.then(decode.string)
+  case acpmcp_sign_in_request_flow_from_string(value) {
+    Ok(found) -> decode.success(found)
+    Error(Nil) ->
+      decode.failure(ACPMCPSignInRequestFlowBrowser, "ACPMCPSignInRequestFlow")
+  }
+}
+
 /// The `Account` schema.
 pub type Account {
   Account(
@@ -317,7 +377,7 @@ pub fn encode_auth(value: Auth) -> json.Json {
   ])
 }
 
-/// Flow defaults to the provider preferred flow. Form names, types and required values are checked against that provider declaration. Values are write-only.
+/// Flow defaults to the provider preferred flow, and a flow the provider does not list is refused. Form names, types and required values are checked against that provider declaration. Values are write-only.
 ///
 /// The `LoginRequest` schema.
 pub type LoginRequest {

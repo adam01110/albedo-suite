@@ -372,7 +372,7 @@ class _Client:
         except asyncio.CancelledError:
             raise
         # Every transport failure is terminal.
-        except Exception as error:  # noqa: BLE001
+        except Exception as error:  # noqa: BLE001 -- every transport failure is terminal.
             if self.failure is None:
                 self.failure = f"LSP transport failed: {error}"
             for future in self.pending.values():

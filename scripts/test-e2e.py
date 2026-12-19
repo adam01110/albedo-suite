@@ -27,12 +27,21 @@ UNSUPPORTED = {
     "photon_test.py": "the suite does not ship the iMessage bridge",
 }
 
+# Upstream scenario tests a packaged run cannot pass, inside files that
+# otherwise run.
+SCENARIO_UNSUPPORTED = {
+    "extensions/mcp/e2e/mcp_editor_subscriptions_test.py::"
+    "test_an_older_build_keeps_an_editors_subscriptions_for_this_one": (
+        "builds a reference daemon from a git checkout"
+    ),
+}
+
 # Upstream harness tests that contradict an intentional suite change, or that
 # a packaged run on this interpreter or host cannot pass.
 SEARCHES = "searches need the daemon's FFF worker; the suite has no rg fallback"
 HARNESS_UNSUPPORTED = {
     **{
-        f"test/harness/files_plugin_test.py::{name}": SEARCHES
+        f"test/harness/plugins/files_plugin_test.py::{name}": SEARCHES
         for name in (
             "test_a_clipped_search_returns_truncated_rows",
             "test_an_empty_find_says_what_was_searched_and_skipped",
@@ -44,25 +53,25 @@ HARNESS_UNSUPPORTED = {
             "test_reads_and_searches_refuse_the_secret_store",
         )
     },
-    "test/harness/fx_plugins_test.py::"
+    "test/harness/plugins/fx_plugins_test.py::"
     "test_find_and_paths_accept_path_and_pathlike_in_kernel": SEARCHES,
-    "test/harness/plugin_rpc_contract_test.py::"
+    "test/harness/kernel/plugin_rpc_contract_test.py::"
     "test_find_reports_status_two_even_with_clipped_output": SEARCHES,
-    "test/harness/remote_kernel_test.py::"
+    "test/harness/remote/remote_kernel_test.py::"
     "test_typed_composites_carry_a_reference_and_their_value": SEARCHES,
-    "test/harness/run_environment_test.py::"
+    "test/harness/jobs/run_environment_test.py::"
     "test_cargo_runs_through_mbx_without_what_keeps_builds_apart": (
         "the suite runs cargo build through RTK, which condenses its output"
     ),
-    "test/harness/kernel_link_test.py::"
+    "test/harness/kernel/kernel_link_test.py::"
     "test_a_frame_nested_past_the_reader_is_refused_as_invalid": (
         "Python 3.15's JSON reader no longer recurses on deep nesting"
     ),
-    "test/harness/restart_web_test.py::"
+    "test/harness/daemon/restart_web_test.py::"
     "test_only_active_units_of_this_package_restart": (
         "reads /usr/bin/albedo-web, which NixOS envfs resolves to the installed one"
     ),
-    "test/harness/storage_maintenance_test.py::"
+    "test/harness/daemon/storage_maintenance_test.py::"
     "test_death_or_eof_during_delete_and_vacuum_releases_ownership": (
         "starts albedo@@main, which a packaged shipment does not have"
     ),
@@ -104,13 +113,13 @@ def prepare_source(upstream: Path, destination: Path, suite: Path) -> None:
 
     cases_directory = destination / "e2e"
     synchronize_typed_response_fixtures(
-        cases_directory,
+        destination,
         json.loads((suite / "test/fixtures/typed-response-fixtures.json").read_text()),
     )
     # Upstream's editable-daemon fixtures start a source build's albedo@@main;
     # the packaged shipment starts albedo:main() instead.
     synchronize_typed_response_fixtures(
-        cases_directory,
+        destination,
         json.loads((suite / "test/fixtures/shipment-fixtures.json").read_text()),
     )
     manifest = json.loads((suite / "test/manifest.json").read_text())
@@ -136,7 +145,10 @@ def link_cli(source: Path, package: Path) -> None:
 def scenarios(source: Path) -> dict[str, str]:
     """Every scenario file by basename: upstream's core and extension
     scenarios, and the suite cases copied beside the core ones."""
-    found = [*source.glob("e2e/*_test.py"), *source.glob("extensions/*/e2e/*_test.py")]
+    found = [
+        *source.glob("e2e/**/*_test.py"),
+        *source.glob("extensions/*/e2e/**/*_test.py"),
+    ]
     return {path.name: path.relative_to(source).as_posix() for path in sorted(found)}
 
 
@@ -265,7 +277,9 @@ def main() -> int:
         ]
         if not paths:
             parser.error("no E2E cases selected")
-        return run_retried(source, environment, paths, args)
+        return run_retried(
+            source, environment, paths, args, deselect=SCENARIO_UNSUPPORTED
+        )
 
 
 if __name__ == "__main__":

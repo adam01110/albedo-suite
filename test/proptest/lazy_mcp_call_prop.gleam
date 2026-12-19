@@ -624,6 +624,7 @@ fn await_calls(control: String, target: Int, deadline: Int) -> Nil {
     False -> {
       assert albedo_clock.monotonic_ms() < deadline
         as "the slow MCP call never reached its server"
+      // nolint: albedo_test_sleep -- polls until the server sees the call, under a deadline
       process.sleep(5)
       await_calls(control, target, deadline)
     }
@@ -665,6 +666,7 @@ fn dead_caller_property(home: String, scope: storage.Storage) -> Nil {
         process.spawn_unlinked(fn() {
           let _ = lazy.call(fixture.source, tool_b, "{\"message\":\"dead\"}")
         })
+      // nolint: albedo_test_sleep -- lets the doomed call queue before its caller dies
       process.sleep(30)
       mcp_owner_support.kill_wait(caller)
       let assert Ok(slow_answer) = process.receive(slow, 60_000)
@@ -712,6 +714,7 @@ fn reconnect_ownership_property(home: String, scope: storage.Storage) -> Nil {
         process.spawn_unlinked(fn() {
           let _ = lazy.call(fixture.source, tool, "{\"message\":\"doomed\"}")
         })
+      // nolint: albedo_test_sleep -- kills the caller partway through the idle reconnect
       process.sleep(delay_ms / 3)
       mcp_owner_support.kill_wait(caller)
       // The reconnect still finishes and keeps its catalogue.
@@ -735,6 +738,7 @@ fn await_initialize(control: String, target: Int, deadline: Int) -> Nil {
     False -> {
       assert albedo_clock.monotonic_ms() < deadline
         as "the idle reconnect never completed"
+      // nolint: albedo_test_sleep -- polls until the reconnect initializes, under a deadline
       process.sleep(10)
       await_initialize(control, target, deadline)
     }
@@ -791,6 +795,7 @@ fn read_loop(
     True -> reads
     False -> {
       assert definitions(source) == expected
+      // nolint: albedo_test_sleep -- paces repeated reads until the deadline
       process.sleep(15)
       read_loop(source, expected, reads + 1, deadline)
     }

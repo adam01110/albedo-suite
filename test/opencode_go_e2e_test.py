@@ -279,7 +279,7 @@ class OpenCodeGoE2ETests(unittest.TestCase):
                 snapshot = json.load(response)
             if snapshot["status"]["blocking_reason"]:
                 break
-            time.sleep(0.05)
+            time.sleep(0.05)  # noqa: AL030 -- bounded polling for the blocking status
         self.assertIn(
             "OpenCode Go is not authenticated",
             json.dumps(snapshot["status"]["blocking_reason"]),

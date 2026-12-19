@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 func TestActivityStreamShutdownAndResume(t *testing.T) {
@@ -107,7 +108,7 @@ func TestActivityOlderHistoryAndReplayPreserveLatest(t *testing.T) {
 		t.Fatalf("older paging: %#v count %d", rows, m.activityCount())
 	}
 	for _, status := range []string{"interrupted", "cancelled"} {
-		state, tone := activityResult(HistoryEntry{ToolName: "python", ToolResult: `{"status":"` + status + `"}`})
+		state, tone := activityResult(transcript.Entry{ToolName: "python", ToolResult: `{"status":"` + status + `"}`})
 		if state != "interrupted" || tone != ToneWarning {
 			t.Fatalf("%s: %s %s", status, state, tone)
 		}

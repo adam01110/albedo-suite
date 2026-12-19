@@ -81,7 +81,7 @@ test main as its own VM at once; the other Gleam and Erlang files in `test/`
 are helpers. The packages do not wait for it. The `python` check runs the
 overlaid `python/` tree of the source, and `package-layout` diffs that tree
 against the installed one. The client's own check runs whole Go packages
-(`internal/{app,cli,config,currency,daemon,tui,tui/chrome,webui}`) besides
+(`internal/{app,cli,currency,daemon,platform,terminal,terminalclient,tui,webui}/...`) besides
 upstream's `cmd` tests, reusing the build's `-trimpath` objects;
 `clientTestSkips` in `nix/modules/packages.nix` names any upstream test the
 suite's changes break, with the reason. The client does not wait for the built
@@ -117,7 +117,7 @@ forms, agents and transcript navigation use the upstream keyboard controls.
 ## Quota sparkline
 
 `/quota` shows the share used, as upstream does. The suite's
-`cli/internal/tui/quota_view.go` only clamps sparkline readings to 0-100%, so
+`cli/internal/tui/screens/inspect/quota/view.go` only clamps sparkline readings to 0-100%, so
 a provider reporting more than its limit cannot crash the history graph.
 
 ## Daemon tests
@@ -143,12 +143,15 @@ writable copy of the package's compiled applications as the daemon snapshot.
 `HARNESS_UNSUPPORTED` deselects the tests that contradict a suite change (file
 searches need the daemon's FFF worker and the suite has no rg fallback; RTK
 condenses `cargo build` output) or that a packaged run cannot pass (Python 3.15's
-non-recursive JSON reader, NixOS envfs, `albedo@@main`), each with its reason.
+non-recursive JSON reader, NixOS envfs, `albedo@@main`), each with its reason;
+`SCENARIO_UNSUPPORTED` does the same for single scenario tests, such as one
+that builds a reference daemon from a git checkout.
 
 Tests use fake providers, temporary homes and local servers. They do not
 activate your configuration, read your credentials or contact live providers.
-The runner adapts the text extraction of upstream's `harness.py` and
-`kernel_detach_test.py` to the suite's typed Responses content parts,
+The runner adapts the text extraction of upstream's `harness.py`,
+`kernel_detach_test.py` and `mcp_editor_subscriptions_test.py` to the suite's
+typed Responses content parts,
 preserving their assertions, and makes `kernel_support.py` start the packaged
 shipment's `albedo:main()` rather than a source build's `albedo@@main`. These
 upstream fixtures are checksum-guarded (`test/fixtures/*-fixtures.json`) and

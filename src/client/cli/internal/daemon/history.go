@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"albedo/cli/internal/daemon/protocol"
@@ -556,4 +559,696 @@ func expandReference(part historyPart, fields map[string][]byte) (historyPart, e
 		}
 		return historyPart{Kind: "json", Field: part.Reference.Field, Value: content}, nil
 	}
+}
+
+type ContextSection struct {
+	ID, Label, Kind, Source, Preview string
+	ItemCount, ByteCount, Pages      int
+}
+type CompactionState struct {
+	TriggerTokens, InputLimitTokens, ProviderInputTokens, ProviderCachedInputTokens, BeforeItems, AfterItems *int
+	Strategy, Source                                                                                         string
+	Status                                                                                                   CompactionStatus
+	// Size is how big the prepared request is, nil while its strategy has no size for it.
+	Size *Size
+}
+
+// Size is how many tokens something takes, in the two parts the daemon keeps
+// apart: what a provider measured and what was estimated for the rest.
+type Size struct {
+	Tokens    int
+	Measured  *MeasuredSize
+	Estimated *EstimatedSize
+}
+
+// MeasuredSize is a provider's number: counted for this very request by its
+// count endpoint (Counted), or taken from the usage it reported for earlier
+// calls.
+type MeasuredSize struct {
+	Tokens  int
+	Counted bool
+}
+
+// EstimatedSize is albedo's estimate from lengths, with the correction it
+// learned from the route's reported usage, nil when it had none.
+type EstimatedSize struct {
+	Tokens     int
+	Correction *SizeCorrection
+}
+
+// SizeCorrection is provider tokens per thousand estimated ones. A
+// provisional one rests on Reports reports; a calibrated one is a moving
+// average over the route's reports.
+type SizeCorrection struct {
+	PerMille   int
+	Calibrated bool
+	Reports    int
+}
+
+// CompactionStatus is whether the session's compaction has applied.
+type CompactionStatus string
+
+const (
+	CompactionNotConfigured CompactionStatus = "not_configured"
+	CompactionNotNeeded     CompactionStatus = "not_needed"
+	CompactionApplied       CompactionStatus = "compacted"
+	CompactionUnknown       CompactionStatus = "unknown"
+)
+
+type ContextSnapshot struct {
+	SnapshotID                               string
+	Compaction                               CompactionState
+	CapturedAt                               *int64
+	ContextWindowTokens                      *int // the window compaction measures against
+	Window                                   CompactAtResult
+	State, Reason, Provider, Model, Protocol string
+	Sections                                 []ContextSection
+}
+type ContextPage struct {
+	SnapshotID, Section, Content, Omitted string
+	Page, Pages                           int
+}
+
+func GetContextSnapshot(ctx context.Context, conn *Connection, id string) (ContextSnapshot, error) {
+	var result ContextSnapshot
+	err := executeRead(ctx, conn, operation{Capability: "context", Name: "read prepared context", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetContextRequest(base, id)
+	}, Policy: readRecovery}, func(data []byte) error {
+		var w protocol.ContextSummary
+		if err := decodeRequired(data, &w); err != nil {
+			return err
+		}
+		if w.State != "ready" && w.State != "pending" {
+			return fieldError("context state")
+		}
+		if w.State == "ready" && value(w.SnapshotID) == "" {
+			return fieldError("context snapshot ID")
+		}
+		c := w.Compaction
+		switch CompactionStatus(c.Status) {
+		case CompactionNotConfigured, CompactionNotNeeded, CompactionApplied, CompactionUnknown:
+		default:
+			return fieldError("compaction status")
+		}
+		result = ContextSnapshot{SnapshotID: value(w.SnapshotID), CapturedAt: timestampMilliseconds(value(w.CapturedAt)), ContextWindowTokens: intPointer(w.Window.EffectiveContextTokens), Window: CompactAtResult{ContextWindow: w.Window.ContextWindow, Message: w.Window.Message}, State: w.State, Provider: value(w.Provider), Model: value(w.Model), Protocol: value(w.Protocol), Compaction: CompactionState{TriggerTokens: intPointer(c.TriggerTokens), InputLimitTokens: intPointer(c.InputLimitTokens), ProviderInputTokens: intPointer(c.ProviderInputTokens), ProviderCachedInputTokens: intPointer(c.ProviderCachedInputTokens), BeforeItems: intPointer(c.BeforeItems), AfterItems: intPointer(c.AfterItems), Strategy: value(c.Strategy), Status: CompactionStatus(c.Status), Source: value(c.Source)}}
+		if c.Size != nil {
+			size, err := sizeOf(*c.Size)
+			if err != nil {
+				return err
+			}
+			result.Compaction.Size = &size
+		}
+		if w.Reason != nil {
+			result.Reason = w.Reason.Detail
+		}
+		for _, section := range w.Sections {
+			result.Sections = append(result.Sections, ContextSection{ID: section.ID, Label: section.Label, Kind: section.Kind, Source: value(section.Source), Preview: section.Preview.Text, ItemCount: int(section.ItemCount), ByteCount: int(section.UTF8Bytes), Pages: int(section.PageCount)})
+		}
+		return nil
+	})
+	return result, err
+}
+
+// sizeOf reads a size from the wire, refusing a source or correction state it
+// does not know rather than showing it as something else.
+func sizeOf(w protocol.Size) (Size, error) {
+	size := Size{Tokens: int(w.Tokens)}
+	if m := w.Measured; m != nil {
+		if m.Source != "count_endpoint" && m.Source != "reported_usage" {
+			return Size{}, fieldError("size source")
+		}
+		size.Measured = &MeasuredSize{Tokens: int(m.Tokens), Counted: m.Source == "count_endpoint"}
+	}
+	if e := w.Estimated; e != nil {
+		size.Estimated = &EstimatedSize{Tokens: int(e.Tokens)}
+		if c := e.Correction; c != nil {
+			if c.State != "provisional" && c.State != "calibrated" {
+				return Size{}, fieldError("size correction")
+			}
+			size.Estimated.Correction = &SizeCorrection{PerMille: int(c.PerMille), Calibrated: c.State == "calibrated", Reports: int(value(c.Reports))}
+		}
+	}
+	return size, nil
+}
+
+func GetContextPage(ctx context.Context, conn *Connection, id, snapshotID, section string, page int) (ContextPage, error) {
+	if snapshotID == "" {
+		return ContextPage{}, fieldError("context snapshot ID")
+	}
+	params := protocol.GetContextSectionParams{Page: int64(page)}
+	var result ContextPage
+	err := executeRead(ctx, conn, operation{Capability: "context", Name: "read prepared context section", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetContextSectionRequest(base, id, snapshotID, section, &params)
+	}, Policy: readRecovery}, func(data []byte) error {
+		var w protocol.ContextSectionPage
+		if err := decodeRequired(data, &w); err != nil {
+			return err
+		}
+		if w.SnapshotID != snapshotID || w.SectionID != section || w.Page != int64(page) || len(w.Text) > 32768 || w.PageCount < 1 || w.Page >= w.PageCount {
+			return fieldError("context section")
+		}
+		result = ContextPage{SnapshotID: w.SnapshotID, Section: w.SectionID, Content: w.Text, Omitted: value(w.Omitted), Page: int(w.Page), Pages: int(w.PageCount)}
+		return nil
+	})
+	return result, err
+}
+
+func (c *ChatClient) ContextWindow(ctx context.Context) (*int, error) {
+	snapshot, err := GetContextSnapshot(ctx, c.conn, c.agentID)
+	return snapshot.ContextWindowTokens, err
+}
+
+type (
+	CachePolicyPage  = protocol.CachePolicyPage
+	CachePolicyQuery struct {
+		Extension, Host, Model, Next string
+		Limit                        int
+	}
+)
+
+type (
+	RequestRecordPage = protocol.RequestRecordPage
+	QuotaPage         = protocol.QuotaPage
+	QuotaObservation  = protocol.QuotaObservation
+)
+
+func GetCachePolicy(ctx context.Context, conn *Connection, query CachePolicyQuery) (CachePolicyPage, error) {
+	params := protocol.ListModelsParams{View: new("cache-policy"), Limit: new(int64(min(200, max(1, query.Limit))))}
+	if query.Extension != "" {
+		params.Extension = &query.Extension
+	}
+	if query.Host != "" {
+		params.Host = &query.Host
+	}
+	if query.Model != "" {
+		params.Model = &query.Model
+	}
+	if query.Next != "" {
+		params.Next = &query.Next
+	}
+	var result protocol.CachePolicyPage
+	err := executeRead(ctx, conn, operation{Name: "inspect cache policy", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewListModelsRequest(base, &params)
+	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
+	return result, err
+}
+
+func GetRequestRecords(ctx context.Context, conn *Connection, session, next string, limit int) (RequestRecordPage, error) {
+	params := protocol.GetSessionRequestsParams{Limit: new(int64(min(200, max(1, limit))))}
+	if next != "" {
+		params.Next = &next
+	}
+	var result protocol.RequestRecordPage
+	err := executeRead(ctx, conn, operation{Capability: "context", Name: "inspect provider requests", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetSessionRequestsRequest(base, session, &params)
+	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
+	return result, err
+}
+
+// GetLatestQuota is the newest reading of every limit of every account.
+func GetLatestQuota(ctx context.Context, conn *Connection) ([]QuotaObservation, error) {
+	var result protocol.QuotaLatest
+	err := executeRead(ctx, conn, operation{Name: "read latest quota", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetQuotaRequest(base)
+	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
+	return result.Items, err
+}
+
+// QuotaTrailQuery names one limit of one account, and optionally how far back to read.
+type QuotaTrailQuery struct {
+	Provider string
+	Account  string
+	Limit    string
+	Since    time.Time
+}
+
+// GetQuotaTrail is a limit's readings, oldest first. It reads at most five
+// pages of 200, newest first, so a limit with more than that since the bound
+// comes back without its oldest readings: a trail is for drawing, not for audit.
+func GetQuotaTrail(ctx context.Context, conn *Connection, q QuotaTrailQuery) ([]QuotaObservation, error) {
+	observations := []QuotaObservation{}
+	next := ""
+	seen := map[string]bool{}
+	for range 5 {
+		params := protocol.GetQuotaHistoryParams{
+			Limit:         new(int64(200)),
+			QuotaProvider: &q.Provider,
+			QuotaAccount:  &q.Account,
+			QuotaLimit:    &q.Limit,
+		}
+		if !q.Since.IsZero() {
+			formatted := q.Since.UTC().Format(time.RFC3339Nano)
+			params.QuotaSince = &formatted
+		}
+		if next != "" {
+			params.Next = &next
+		}
+		var result protocol.QuotaPage
+		err := executeRead(ctx, conn, operation{Name: "inspect quota trail", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+			return protocol.NewGetQuotaHistoryRequest(base, &params)
+		}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
+		if err != nil {
+			return nil, err
+		}
+		observations = append(observations, result.Items...)
+		next = value(result.Next)
+		if next == "" {
+			break
+		}
+		if seen[next] {
+			return nil, fieldError("quota trail page cursor")
+		}
+		seen[next] = true
+	}
+	slices.Reverse(observations)
+	return observations, nil
+}
+
+// Platform inspectors are rendered locally from typed facts. Their domain APIs
+// remain usable by clients that do not display terminal pages.
+func loadPlatformInspector(ctx context.Context, conn *Connection, snapshot Session, command string) (*PageDocument, error) {
+	doc := &PageDocument{Title: strings.TrimPrefix(command, "/"), Rows: []PageRow{}, Actions: []PageAction{}, Session: &snapshot}
+	var err error
+	switch command {
+	case "/ttl":
+		err = loadCachePolicyInspector(ctx, conn, doc)
+	case "/requests":
+		err = loadRequestRecordsInspector(ctx, conn, snapshot, doc)
+	default:
+		return nil, fmt.Errorf("unknown platform inspector %s", command)
+	}
+	if err != nil {
+		return nil, err
+	}
+	doc.Summary = strings.TrimSpace(doc.Summary)
+	doc.Empty = "No observations yet."
+	return doc, nil
+}
+
+func loadCachePolicyInspector(ctx context.Context, conn *Connection, doc *PageDocument) error {
+	next := ""
+	seen := map[string]bool{}
+	for {
+		page, err := GetCachePolicy(ctx, conn, CachePolicyQuery{Limit: 200, Next: next})
+		if err != nil {
+			return err
+		}
+		if next == "" {
+			doc.Summary += formatCachePolicyLayers(page.Layers)
+		}
+		for _, entry := range page.Entries {
+			if err := appendInspectorRow(doc, entry.ID, entry.ID, entry.Policy, entry); err != nil {
+				return err
+			}
+		}
+		next = value(page.Next)
+		if next == "" {
+			return nil
+		}
+		if seen[next] {
+			return fieldError("inspector page cursor")
+		}
+		seen[next] = true
+	}
+}
+
+func formatCachePolicyLayers(layers []protocol.CachePolicyLayer) string {
+	var summary strings.Builder
+	for _, layer := range layers {
+		state := "loaded"
+		if !layer.Loaded {
+			state = "not loaded"
+		}
+		if layer.Error != nil {
+			state = layer.Error.Detail
+		}
+		fmt.Fprintf(&summary, "%s: %s · %s\n", layer.Name, state, layer.Path)
+	}
+	return summary.String()
+}
+
+func loadRequestRecordsInspector(ctx context.Context, conn *Connection, snapshot Session, doc *PageDocument) error {
+	next := ""
+	seen := map[string]bool{}
+	var calls int
+	for {
+		page, err := GetRequestRecords(ctx, conn, snapshot.ID, next, 200)
+		if err != nil {
+			return err
+		}
+		for _, entry := range page.Items {
+			calls++
+			if err := appendInspectorRow(doc, strconv.FormatInt(entry.Sequence, 10), entry.ProviderProfile+" · "+entry.Model, entry.Outcome, entry); err != nil {
+				return err
+			}
+		}
+		doc.Summary = formatRequestRecordsSummary(calls, snapshot.wire.Usage.Spent)
+		next = value(page.Next)
+		if next == "" {
+			return nil
+		}
+		if seen[next] {
+			return fieldError("inspector page cursor")
+		}
+		seen[next] = true
+	}
+}
+
+func formatRequestRecordsSummary(calls int, spent *protocol.Cost) string {
+	summary := fmt.Sprintf("%d calls", calls)
+	if spent != nil {
+		summary += " · spent " + spent.Basis + " " + FormatCharge(spent.Usd)
+	}
+	return summary
+}
+
+func appendInspectorRow(doc *PageDocument, id, text, badge string, details any) error {
+	encoded, err := json.MarshalIndent(details, "", "  ")
+	if err != nil {
+		return err
+	}
+	doc.Rows = append(doc.Rows, PageRow{ID: id, Text: text, Badge: badge, Detail: string(encoded), Tone: TonePlain})
+	return nil
+}
+
+// The window `GET /usage` counts, and the clock it accepts: a day is the
+// client's own, so its offset is bounded to the offsets real clocks keep.
+const (
+	usageDefaultDays      = 7
+	usageMaxDays          = 371
+	usageMinOffsetMinutes = -12 * 60
+	usageMaxOffsetMinutes = 14 * 60
+)
+
+// UsageTotals are what the provider calls used, as the providers reported
+// them. CachedInputTokens is part of InputTokens, so the two are never summed.
+type UsageTotals struct {
+	Calls               int64
+	Errors              int64
+	InputTokens         int64
+	CachedInputTokens   int64
+	CacheCreationTokens int64
+	OutputTokens        int64
+	ReasoningTokens     int64
+}
+
+// UsageDay is one day of the client's, beginning at Start.
+type UsageDay struct {
+	UsageTotals
+
+	Start time.Time
+}
+
+// UsageLine is what one profile, account and model used over the whole window.
+// Account is empty for a provider without an account pool.
+type UsageLine struct {
+	UsageTotals
+
+	Profile  string
+	Provider string
+	Account  string
+	Model    string
+}
+
+// UsageScope is one provider and account the window's calls were made under,
+// named as the lines name them. Account is empty for a provider without an
+// account pool.
+type UsageScope struct {
+	Provider string
+	Account  string
+}
+
+type UsageSummary struct {
+	GeneratedAt time.Time
+	// Days has one entry for each day asked for, oldest first.
+	Days []UsageDay
+	// Lines are the most used first, the busiest hundred of what matched.
+	Lines []UsageLine
+	// Scopes are every provider and account with use in the window, before the
+	// query narrowed the days and lines: what a screen can offer to show.
+	Scopes []UsageScope
+	// UTCOffsetMinutes is the clock those days were counted on: how far ahead
+	// of UTC the client's own clock ran.
+	UTCOffsetMinutes int
+	// LinesTruncated says more lines matched than Lines lists.
+	LinesTruncated bool
+	// ScopesTruncated says more scopes used the window than Scopes lists.
+	ScopesTruncated bool
+	// Profile is every call ever recorded, whatever the query narrowed; nil
+	// when the daemon does not report one.
+	Profile *UsageProfile
+}
+
+// UsageQuery is what a usage read counts: the window, the clock that decides
+// where its days begin, and optionally one provider and account of it.
+type UsageQuery struct {
+	// Account counts only this account of Provider, matched exactly. Nil
+	// counts every account, and the empty string the rows of a provider that
+	// had no account. An account needs its provider, because two providers can
+	// label accounts the same way.
+	Account *string
+	// Provider counts only this provider's rows, named as the lines name it;
+	// empty counts every provider.
+	Provider string
+	// Days is how many days the window covers, the current one included: 1 to
+	// 90, and 7 when zero.
+	Days int
+	// UTCOffsetMinutes is how far ahead of UTC the clock that decides where
+	// the days begin runs.
+	UTCOffsetMinutes int
+}
+
+// GetUsage reads what the provider calls used over the query's days, the
+// current one included.
+func GetUsage(ctx context.Context, conn *Connection, query UsageQuery) (UsageSummary, error) {
+	if query.Account != nil && query.Provider == "" {
+		return UsageSummary{}, errors.New("a usage account filter needs its provider")
+	}
+	days := query.Days
+	if days == 0 {
+		days = usageDefaultDays
+	}
+	days = min(usageMaxDays, max(1, days))
+	offset := min(usageMaxOffsetMinutes, max(usageMinOffsetMinutes, query.UTCOffsetMinutes))
+	params := protocol.GetUsageParams{Days: new(int64(days)), UtcOffsetMinutes: new(int64(offset))}
+	if query.Provider != "" {
+		params.Provider = &query.Provider
+	}
+	if query.Account != nil {
+		account := *query.Account
+		params.Account = &account
+	}
+	var w protocol.UsageSummary
+	err := executeRead(ctx, conn, operation{Capability: "usage_summary", Name: "read usage", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetUsageRequest(base, &params)
+	}, Policy: readRecovery}, func(data []byte) error {
+		return decodeRequired(data, &w)
+	})
+	if err != nil {
+		return UsageSummary{}, err
+	}
+	summary, err := usageSummary(w)
+	if err != nil {
+		return UsageSummary{}, err
+	}
+	return summary, nil
+}
+
+// usageSummary is the wire summary with its stamps read: the days and the lines
+// the screen draws.
+func usageSummary(w protocol.UsageSummary) (UsageSummary, error) {
+	generated, err := time.Parse(time.RFC3339, w.GeneratedAt)
+	if err != nil {
+		return UsageSummary{}, err
+	}
+	summary := UsageSummary{
+		GeneratedAt:      generated,
+		UTCOffsetMinutes: int(w.UtcOffsetMinutes),
+		Days:             make([]UsageDay, 0, len(w.Days)),
+		Lines:            make([]UsageLine, 0, len(w.Lines)),
+		Scopes:           make([]UsageScope, 0, len(w.Scopes)),
+		LinesTruncated:   w.LinesTruncated,
+		ScopesTruncated:  w.ScopesTruncated,
+	}
+	for _, day := range w.Days {
+		start, err := time.Parse(time.RFC3339, day.Start)
+		if err != nil {
+			return UsageSummary{}, err
+		}
+		summary.Days = append(summary.Days, UsageDay{Start: start, UsageTotals: UsageTotals{day.Calls, day.Errors, day.InputTokens, day.CachedInputTokens, day.CacheCreationTokens, day.OutputTokens, day.ReasoningTokens}})
+	}
+	for _, line := range w.Lines {
+		account := ""
+		if line.Account != nil {
+			account = *line.Account
+		}
+		summary.Lines = append(summary.Lines, UsageLine{Profile: line.Profile, Provider: line.Provider, Account: account, Model: line.Model, UsageTotals: UsageTotals{line.Calls, line.Errors, line.InputTokens, line.CachedInputTokens, line.CacheCreationTokens, line.OutputTokens, line.ReasoningTokens}})
+	}
+	for _, scope := range w.Scopes {
+		account := ""
+		if scope.Account != nil {
+			account = *scope.Account
+		}
+		summary.Scopes = append(summary.Scopes, UsageScope{Provider: scope.Provider, Account: account})
+	}
+	if err := decodeUsageProfile(w.Profile, &summary); err != nil {
+		return UsageSummary{}, err
+	}
+	return summary, nil
+}
+
+// GetArtifact reads an artifact and its version history for opening a page.
+func GetArtifact(ctx context.Context, conn *Connection, id string) (protocol.ArtifactDetail, error) {
+	var result protocol.ArtifactDetail
+	err := executeRead(ctx, conn, operation{Name: "read artifact", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
+		return protocol.NewGetArtifactRequest(base, id)
+	}, Policy: readRecovery}, func(data []byte) error {
+		return decodeRequired(data, &result)
+	})
+	return result, err
+}
+
+type ImageMimeType string
+
+const (
+	ImagePNG  ImageMimeType = "image/png"
+	ImageJPEG ImageMimeType = "image/jpeg"
+	ImageWEBP ImageMimeType = "image/webp"
+)
+
+type ImageMetadata struct {
+	MimeType ImageMimeType `json:"mime_type"`
+	Width    int           `json:"width"`
+	Height   int           `json:"height"`
+	Bytes    int           `json:"bytes"`
+
+	// Reference is the history resource holding the image (albedo-suite).
+	Reference string `json:"-"`
+}
+
+type ImageAttachment struct {
+	ImageMetadata
+
+	Data string `json:"data"`
+}
+
+type StorageFile struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
+
+type StorageSession struct {
+	ID    string `json:"id"`
+	Bytes int64  `json:"bytes"`
+}
+
+type StorageDatabase struct {
+	Sessions  []StorageSession `json:"sessions"`
+	Images    int64            `json:"images"`
+	FreePages int64            `json:"free_pages"`
+	PageSize  int64            `json:"page_size"`
+}
+
+type StorageReport struct {
+	OldKernels        []StorageFile   `json:"old_kernels"`
+	OldBackups        []StorageFile   `json:"old_backups"`
+	DB                StorageDatabase `json:"db"`
+	Database          int64           `json:"database"`
+	WAL               int64           `json:"wal"`
+	Kernels           int64           `json:"kernels"`
+	Backups           int64           `json:"backups"`
+	Other             int64           `json:"other"`
+	ShellOutput       int64           `json:"shell_output"`
+	RecentBackups     int64           `json:"recent_backups"`
+	RecentBackupCount int             `json:"recent_backup_count"`
+}
+
+func GetStorageReport(ctx context.Context, conn *Connection) (StorageReport, error) {
+	result := StorageReport{OldKernels: []StorageFile{}, OldBackups: []StorageFile{}, DB: StorageDatabase{Sessions: []StorageSession{}}}
+	params := protocol.GetStorageParams{Limit: new(int64(200))}
+	seenSessions, seenFiles := map[string]bool{}, map[string]bool{}
+	seenTokens := map[[2]string]bool{}
+	for {
+		page, err := fetchStorageReportPage(ctx, conn, &params)
+		if err != nil {
+			return result, err
+		}
+		mergeStorageReportPage(&result, page, seenSessions, seenFiles)
+		hasMore, err := advanceStorageCursor(&params, page, seenTokens)
+		if err != nil {
+			return result, err
+		}
+		if !hasMore {
+			return result, nil
+		}
+	}
+}
+
+func fetchStorageReportPage(ctx context.Context, conn *Connection, params *protocol.GetStorageParams) (protocol.StorageReport, error) {
+	var page protocol.StorageReport
+	err := executeRead(ctx, conn, operation{Capability: "storage_report", Name: "read storage", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetStorageRequest(base, params)
+	}, Policy: readRecovery}, func(data []byte) error {
+		return decodeRequired(data, &page)
+	})
+	return page, err
+}
+
+func mergeStorageReportPage(result *StorageReport, page protocol.StorageReport, seenSessions, seenFiles map[string]bool) {
+	result.Database = page.Database.MainFileBytes
+	result.WAL = page.Database.WalBytes
+	result.DB.Images = page.Images.Bytes
+	result.DB.FreePages = page.Database.FreePageCount
+	result.DB.PageSize = page.Database.PageSizeBytes
+	result.Kernels = page.Files.Totals.KernelBytes
+	result.Backups = page.Files.Totals.BackupBytes
+	result.Other = page.Files.Totals.OtherBytes
+	result.ShellOutput = page.Files.Totals.ShellOutputBytes
+	result.RecentBackups = page.Files.Totals.RecentBackupBytes
+	result.RecentBackupCount = int(page.Files.Totals.RecentBackupCount)
+	for _, row := range page.Sessions.Items {
+		if seenSessions[row.ID] {
+			continue
+		}
+		seenSessions[row.ID] = true
+		result.DB.Sessions = append(result.DB.Sessions, StorageSession{ID: row.ID, Bytes: row.EstimatedContentBytes})
+	}
+	mergeStorageFiles(result, page.Files, seenFiles)
+}
+
+func mergeStorageFiles(result *StorageReport, page protocol.StorageFilePage, seenFiles map[string]bool) {
+	for _, row := range page.Items {
+		if seenFiles[row.Path] {
+			continue
+		}
+		seenFiles[row.Path] = true
+		if !row.CleanupCandidate {
+			continue
+		}
+		file := StorageFile{Path: row.Path, Bytes: row.Bytes}
+		switch row.Category {
+		case "kernel":
+			result.OldKernels = append(result.OldKernels, file)
+		case "backup":
+			result.OldBackups = append(result.OldBackups, file)
+		}
+	}
+}
+
+func advanceStorageCursor(params *protocol.GetStorageParams, page protocol.StorageReport, seenTokens map[[2]string]bool) (bool, error) {
+	if page.Sessions.Next == nil && page.Files.Next == nil {
+		return false, nil
+	}
+	if page.Sessions.Next != nil {
+		params.SessionsNext = page.Sessions.Next
+	}
+	if page.Files.Next != nil {
+		params.FilesNext = page.Files.Next
+	}
+	key := [2]string{value(params.SessionsNext), value(params.FilesNext)}
+	if seenTokens[key] {
+		return false, fieldError("storage page cursor")
+	}
+	seenTokens[key] = true
+	return true, nil
 }

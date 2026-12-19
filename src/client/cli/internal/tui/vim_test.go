@@ -9,8 +9,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"albedo/cli/internal/daemon"
-
-	"albedo/cli/internal/tui/chrome"
+	"albedo/cli/internal/terminalclient/chrome"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 func vimKeys(m *ChatModel, keys ...string) {
@@ -190,7 +190,7 @@ func TestVimFooter(t *testing.T) {
 	// A shell entry swaps the hints without dropping the mode label.
 	m := newTestChatModel(t, &daemon.Session{ID: "s"})
 	m.SetSize(40, 24)
-	m.History.Append(HistoryEntry{Kind: EntryShell})
+	m.History.Append(transcript.Entry{Kind: transcript.EntryShell})
 	for _, normal := range []bool{false, true} {
 		m.vim.normal = normal
 		footer := ansi.Strip(m.footerLine(chrome.FooterLine))
@@ -293,7 +293,7 @@ func TestVimTerminalKeysAndShortcuts(t *testing.T) {
 	}
 	// Modified keys reach the app from NORMAL mode, so image paste still works.
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
-	if m.terminalClipboard.id == "" {
+	if !m.terminalClipboard.Active() {
 		t.Fatal("Ctrl+V did not start the clipboard probe from NORMAL mode")
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'A', Text: "A", Mod: tea.ModShift})

@@ -8,10 +8,11 @@ import (
 	"testing/quick"
 	"time"
 
-	"albedo/cli/internal/daemon"
-
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 // Turn notifications cross a trust boundary: session names, replies and errors
@@ -26,7 +27,7 @@ type notifyCase struct {
 	name  string
 	reply string
 	err   string
-	end   HistoryEntry
+	end   transcript.Entry
 	mode  notifyMode
 }
 
@@ -53,12 +54,12 @@ func notificationFor(t *testing.T, c notifyCase) string {
 	m := activityChat(t)
 	m.notifyMode = c.mode
 	m.notifyTitle = func() string { return c.name }
-	m.History.Append(HistoryEntry{Kind: EntryUser, Speaker: "You", Text: "go"})
+	m.History.Append(transcript.Entry{Kind: transcript.EntryUser, Speaker: "You", Text: "go"})
 	if c.reply != "" {
-		m.History.Append(HistoryEntry{Kind: EntryAssistant, Text: c.reply})
+		m.History.Append(transcript.Entry{Kind: transcript.EntryAssistant, Text: c.reply})
 	}
-	if c.err != "" && c.end.Mood == moodFailed {
-		m.History.Append(HistoryEntry{Kind: EntryError, Text: c.err})
+	if c.err != "" && c.end.Mood == transcript.MoodFailed {
+		m.History.Append(transcript.Entry{Kind: transcript.EntryError, Text: c.err})
 	}
 	m.History.Append(c.end)
 	return m.turnNotification(c.end)
@@ -100,9 +101,9 @@ func TestPropTurnNotificationWellFormed(t *testing.T) {
 			name:  genString(b, 60),
 			reply: genString(b[len(b)/2:], 120),
 			err:   genString(b[len(b)/3:], 120),
-			end: HistoryEntry{
-				Kind: EntryTurnEnd, ElapsedMs: int64(len(b)) * 1000, Tools: len(b) % 4,
-				Mood: []mood{moodDone, moodFailed, moodStopped}[len(b)%3],
+			end: transcript.Entry{
+				Kind: transcript.EntryTurnEnd, ElapsedMs: int64(len(b)) * 1000, Tools: len(b) % 4,
+				Mood: []transcript.Mood{transcript.MoodDone, transcript.MoodFailed, transcript.MoodStopped}[len(b)%3],
 			},
 			mode: notifyMode(len(b) % 2),
 		}
@@ -175,7 +176,7 @@ func TestPropTurnNotificationContent(t *testing.T) {
 		c := notifyCase{
 			name:  name,
 			reply: sb.String(),
-			end:   HistoryEntry{Kind: EntryTurnEnd, Mood: moodDone, ElapsedMs: int64(len(b)) * 1000},
+			end:   transcript.Entry{Kind: transcript.EntryTurnEnd, Mood: transcript.MoodDone, ElapsedMs: int64(len(b)) * 1000},
 			mode:  notifyOn,
 		}
 		title, body, ok := notificationFields(t, notificationFor(t, c))

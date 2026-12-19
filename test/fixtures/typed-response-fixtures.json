@@ -1,36 +1,53 @@
 {
- "harness.py": {
-  "sha256": "198e966841f080de7c58ae5f937da7ba8ca215c13857f2cbeb34d8327b8df562",
-  "replacements": [
-   [
-    "def prompt_text(request: dict[str, Any]) -> str:",
-    "def message_text(item: dict[str, Any]) -> str:\n    content = item.get(\"content\", \"\")\n    if isinstance(content, str):\n        return content\n    return \"\".join(part.get(\"text\", \"\") for part in content)\n\n\ndef prompt_text(request: dict[str, Any]) -> str:"
-   ],
-   [
-    "str(item.get(\"content\", \"\"))",
-    "message_text(item)"
-   ],
-   [
-    "strip_timestamp(item.get(\"content\", \"\"))",
-    "strip_timestamp(message_text(item))"
-   ],
-   [
-    "        return content if isinstance(content, str) else \"\"",
-    "        return message_text(first)"
-   ],
-   [
-    "            if \"albedo@@main\" in command:",
-    "            if \"albedo@@main\" in command or \"albedo:main()\" in command:"
-   ]
-  ]
- },
- "kernel_detach_test.py": {
-  "sha256": "ea75f1dde902db19fa451ab1dd96003eb1a57d9116c5725e6520b6dec62a7415",
-  "replacements": [
-   [
-    "item[\"content\"] for item in request[\"input\"] if item.get(\"role\") == \"user\"",
-    "harness.message_text(item) for item in request[\"input\"] if item.get(\"role\") == \"user\""
-   ]
-  ]
- }
+  "e2e/harness.py": {
+    "sha256": "4a346548152229a5897f68a27e200f5fb36a1cbab1c839c4d987f4f4d9e9dca5",
+    "replacements": [
+      [
+        "def prompt_text(request: dict[str, Any]) -> str:",
+        "def message_text(item: dict[str, Any]) -> str:\n    content = item.get(\"content\", \"\")\n    if isinstance(content, str):\n        return content\n    return \"\".join(part.get(\"text\", \"\") for part in content)\n\n\ndef prompt_text(request: dict[str, Any]) -> str:"
+      ],
+      [
+        "str(item.get(\"content\", \"\"))",
+        "message_text(item)"
+      ],
+      [
+        "strip_timestamp(item.get(\"content\", \"\"))",
+        "strip_timestamp(message_text(item))"
+      ],
+      [
+        "        return content if isinstance(content, str) else \"\"",
+        "        return message_text(first)"
+      ],
+      [
+        "            if \"albedo@@main\" in command:",
+        "            if \"albedo@@main\" in command or \"albedo:main()\" in command:"
+      ]
+    ]
+  },
+  "e2e/scenarios/runtime/kernel_detach_test.py": {
+    "sha256": "cd973190e0fd69572aab42a9e7b068417130b3a3daa169d78b1671b352111866",
+    "replacements": [
+      [
+        "item[\"content\"] for item in request[\"input\"] if item.get(\"role\") == \"user\"",
+        "harness.message_text(item) for item in request[\"input\"] if item.get(\"role\") == \"user\""
+      ]
+    ]
+  },
+  "extensions/mcp/e2e/mcp_editor_subscriptions_test.py": {
+    "sha256": "978dae581162d7a3d9e31f5924780e4fd0d947140f93c5ff4eb363389e0ea92b",
+    "replacements": [
+      [
+        "from harness import Albedo, Provider, Reply, cell_output, python, text, wait_until",
+        "from harness import (\n    Albedo,\n    Provider,\n    Reply,\n    cell_output,\n    message_text,\n    python,\n    text,\n    wait_until,\n)"
+      ],
+      [
+        "                item[\"content\"]\n                for entry in provider.requests[before:]",
+        "                message_text(item)\n                for entry in provider.requests[before:]"
+      ],
+      [
+        "                and isinstance(item.get(\"content\"), str)\n                and \"<event\" in item[\"content\"]",
+        "                and \"<event\" in message_text(item)"
+      ]
+    ]
+  }
 }

@@ -247,7 +247,16 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
       )
       let call_indices =
         list.index_map(calls, fn(call, index) { #(call.id, index) })
-      types.Turn(None, [item], calls, state.usage, finish, None, call_indices)
+      types.Turn(
+        None,
+        [item],
+        calls,
+        state.usage,
+        finish,
+        None,
+        call_indices,
+        None,
+      )
     }
   }
 }
@@ -521,7 +530,7 @@ fn part_decoder() -> decode.Decoder(Part) {
 }
 
 /// Decode a Gemini function call with the argument shape accepted by its endpoint.
-pub fn function_call(
+fn function_call(
   arguments: decode.Decoder(dynamic.Dynamic),
 ) -> decode.Decoder(#(String, String, dynamic.Dynamic)) {
   use id <- decode.optional_field("id", "", decode.string)
@@ -553,7 +562,7 @@ fn usage_decoder() -> decode.Decoder(types.Usage) {
 }
 
 /// Gemini reports candidate and thinking token counts separately.
-pub fn to_usage(
+fn to_usage(
   prompt: Int,
   candidates: Int,
   cached: Option(Int),

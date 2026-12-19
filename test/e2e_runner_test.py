@@ -31,6 +31,7 @@ class RunnerTests(unittest.TestCase):
             for name, spec in specifications.items():
                 source = "\n".join(old for old, _ in spec["replacements"])
                 source += "\nassert original_checks\n"
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(source)
                 spec["sha256"] = hashlib.sha256(source.encode()).hexdigest()
             runner.synchronize_typed_response_fixtures(root, specifications)
@@ -39,7 +40,8 @@ class RunnerTests(unittest.TestCase):
                 all("assert original_checks" in text for text in snapshots.values())
             )
             self.assertIn(
-                "harness.message_text(item)", snapshots["kernel_detach_test.py"]
+                "harness.message_text(item)",
+                snapshots["e2e/scenarios/runtime/kernel_detach_test.py"],
             )
             with self.assertRaisesRegex(RuntimeError, "fixture changed"):
                 runner.synchronize_typed_response_fixtures(root, specifications)
@@ -53,7 +55,7 @@ class RunnerTests(unittest.TestCase):
         specifications = json.loads(
             (FIXTURES / "typed-response-fixtures.json").read_text()
         )
-        old, source = specifications["harness.py"]["replacements"][0]
+        old, source = specifications["e2e/harness.py"]["replacements"][0]
         namespace = {}
         exec(source.removesuffix(old), namespace)  # noqa: S102  # loads the runner's own source under test
         message_text = namespace["message_text"]

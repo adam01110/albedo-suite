@@ -3,13 +3,15 @@ package tui
 import (
 	"os"
 	"slices"
+	"strconv"
 	"strings"
-
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/tui/chrome"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalclient/chrome"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 // A turn that ends while the terminal is unfocused raises a desktop
@@ -49,12 +51,12 @@ const (
 
 // queueTurnNotification remembers the notification for the first live turn
 // signoff among entries, which the caller has already appended to History.
-func (m *ChatModel) queueTurnNotification(entries []HistoryEntry) {
+func (m *ChatModel) queueTurnNotification(entries []transcript.Entry) {
 	if !m.blurred || m.notifyMode == notifyOff {
 		return
 	}
 	for _, entry := range entries {
-		if entry.Kind == EntryTurnEnd && entry.ElapsedMs >= notifyMinElapsedMs {
+		if entry.Kind == transcript.EntryTurnEnd && entry.ElapsedMs >= notifyMinElapsedMs {
 			m.notifyPending = m.turnNotification(entry)
 			return
 		}
@@ -63,7 +65,7 @@ func (m *ChatModel) queueTurnNotification(entries []HistoryEntry) {
 
 // notifyTurnEnd queues the notification for a stream event that ends a turn.
 // Only a live ending notifies; a user message closing a stale turn does not.
-func (m *ChatModel) notifyTurnEnd(evt daemon.StreamEvent, entries []HistoryEntry) {
+func (m *ChatModel) notifyTurnEnd(evt daemon.StreamEvent, entries []transcript.Entry) {
 	switch {
 	case evt.Replayed:
 	case evt.Type == daemon.EventTurnCompleted, evt.Type == daemon.EventError, evt.Type == daemon.EventInterrupted:
@@ -81,28 +83,27 @@ func (m *ChatModel) takeTurnNotification() tea.Cmd {
 	return tea.Raw(seq)
 }
 
-func (m *ChatModel) turnNotification(end HistoryEntry) string {
+func (m *ChatModel) turnNotification(end transcript.Entry) string {
 	title := "albedo"
 	if m.notifyTitle != nil {
 		if name := notifyText(m.notifyTitle(), notifyTitleLimit); name != "" {
 			title += " · " + name
 		}
 	}
-	elapsed := formatElapsed(end.ElapsedMs)
+	elapsed := transcript.FormatElapsed(end.ElapsedMs)
 	var status string
 	switch end.Mood {
-	case moodFailed:
+	case transcript.MoodFailed:
 		status = "Failed after " + elapsed
-	case moodStopped:
+	case transcript.MoodStopped:
 		status = "Interrupted after " + elapsed
-	case moodPreparing, moodThinking, moodResponding, moodWorking, moodCompacting, moodStopping, moodConnecting,
-		moodDone, moodQuick, moodLong, moodTired:
+	default:
 		status = "Done in " + elapsed
 	}
 	if end.Tools == 1 {
 		status += " · 1 tool"
 	} else if end.Tools > 1 {
-		status += " · " + formatCount(end.Tools) + " tools"
+		status += " · " + strconv.Itoa(end.Tools) + " tools"
 	}
 	body := status
 	if detail := m.turnDetail(end.Mood); detail != "" {
@@ -114,8 +115,8 @@ func (m *ChatModel) turnNotification(end HistoryEntry) string {
 // turnDetail is the error that failed the turn, or the first line of its
 // final reply unless the mode is brief. It reads back from the signoff to the
 // message that opened the turn.
-func (m *ChatModel) turnDetail(end mood) string {
-	if end == moodStopped || m.History == nil {
+func (m *ChatModel) turnDetail(end transcript.Mood) string {
+	if end == transcript.MoodStopped || m.History == nil {
 		return ""
 	}
 	entries := m.History.Entries()
@@ -124,22 +125,22 @@ func (m *ChatModel) turnDetail(end mood) string {
 	signoff := true
 	for _, e := range slices.Backward(entries) {
 		switch e.Kind {
-		case EntryUser:
+		case transcript.EntryUser:
 			return ""
-		case EntryTurnEnd:
+		case transcript.EntryTurnEnd:
 			if !signoff {
 				return ""
 			}
 			signoff = false
-		case EntryError:
-			if end == moodFailed {
+		case transcript.EntryError:
+			if end == transcript.MoodFailed {
 				return notifyText(e.Text, notifyPreviewLimit)
 			}
-		case EntryAssistant:
-			if end != moodFailed && m.notifyMode == notifyOn {
+		case transcript.EntryAssistant:
+			if end != transcript.MoodFailed && m.notifyMode == notifyOn {
 				return notifyText(replyPreview(e.Text), notifyPreviewLimit)
 			}
-		case EntryThinking, EntryTool, EntryShell, EntryNote, EntryCompacted:
+		case transcript.EntryThinking, transcript.EntryTool, transcript.EntryShell, transcript.EntryNote, transcript.EntryCompacted:
 		}
 	}
 	return ""
@@ -162,7 +163,7 @@ func replyPreview(text string) string {
 var notifyReplacer = strings.NewReplacer(";", ",", "&", "＆", "<", "‹", ">", "›")
 
 func notifyText(text string, limit int) string {
-	text = titleText(oneLine(ansi.Strip(text)), 0)
+	text = titleText(transcript.OneLine(ansi.Strip(text)), 0)
 	return ansi.Truncate(notifyReplacer.Replace(text), limit, "…")
 }
 

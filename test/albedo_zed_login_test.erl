@@ -68,7 +68,7 @@ install_transport() ->
 
 oauth_service() -> persistent_term:get(zed_login_oauth).
 start_identified(Home, Id, Provider, Login, Intent) ->
-    'albedo_sdk@oauth_flows':start_identified(oauth_service(), Home, Id, Provider, Login, none, Intent, fun() -> none end).
+    'albedo_sdk@oauth_flows':start_identified(oauth_service(), Home, Id, Provider, Provider, Login, none, Intent, browser, fun() -> none end).
 get_identified(Home, Id, Logins) ->
     'albedo_sdk@oauth_flows':get_identified(oauth_service(), Home, Id, Logins).
 input_identified(Home, Id, Match, Text, Logins) ->
@@ -805,7 +805,7 @@ home_cases() ->
     nil.
 
 login() -> {login, <<"zed">>, <<"Zed">>, <<"browser">>, model, <<"zed">>, {device, fun albedo_zed_auth:start/0},
-            fun(_) -> <<>> end, fun(_,_,_) -> {error,unused} end, fun albedo_zed_auth:account/1, none}.
+            fun(_) -> <<>> end, fun(_,_,_) -> {error,unused} end, fun albedo_zed_auth:account/1, none, none}.
 
 start(Home) -> start(Home, login()).
 

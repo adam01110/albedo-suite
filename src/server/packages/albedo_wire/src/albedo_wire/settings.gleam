@@ -71,6 +71,7 @@ pub type ProviderProfile {
     project: option.Option(String),
     location: option.Option(String),
     has_key: Bool,
+    agent: option.Option(ProviderAgent),
   )
 }
 
@@ -107,6 +108,7 @@ pub fn encode_provider_profile(value: ProviderProfile) -> json.Json {
     albedo_wire.required("project", json.nullable(value.project, json.string)),
     albedo_wire.required("location", json.nullable(value.location, json.string)),
     albedo_wire.required("has_key", json.bool(value.has_key)),
+    albedo_wire.optional("agent", value.agent, encode_provider_agent),
   ])
 }
 
@@ -199,6 +201,63 @@ pub fn encode_provider_profile_rotation(
   json.string(provider_profile_rotation_to_string(value))
 }
 
+/// How a profile starts the external agent that runs its turns, a program that speaks the Agent Client Protocol over its stdio. The agent signs in by itself, so no credential is kept for it.
+///
+/// The `ProviderAgent` schema.
+pub type ProviderAgent {
+  ProviderAgent(
+    command: List(String),
+    environment: dict.Dict(String, common.ValueSource),
+    mode: option.Option(String),
+    flavor: option.Option(ProviderAgentFlavor),
+    models: List(String),
+    fallback: option.Option(common.ID),
+  )
+}
+
+pub fn encode_provider_agent(value: ProviderAgent) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("command", json.array(value.command, json.string)),
+    albedo_wire.required(
+      "environment",
+      albedo_wire.encode_dict(value.environment, common.encode_value_source),
+    ),
+    albedo_wire.required("mode", json.nullable(value.mode, json.string)),
+    albedo_wire.required(
+      "flavor",
+      json.nullable(value.flavor, encode_provider_agent_flavor),
+    ),
+    albedo_wire.required("models", json.array(value.models, json.string)),
+    albedo_wire.required(
+      "fallback",
+      json.nullable(value.fallback, common.encode_id),
+    ),
+  ])
+}
+
+pub type ProviderAgentFlavor {
+  ProviderAgentFlavorAntigravity
+}
+
+pub fn provider_agent_flavor_to_string(value: ProviderAgentFlavor) -> String {
+  case value {
+    ProviderAgentFlavorAntigravity -> "antigravity"
+  }
+}
+
+pub fn provider_agent_flavor_from_string(
+  value: String,
+) -> Result(ProviderAgentFlavor, Nil) {
+  case value {
+    "antigravity" -> Ok(ProviderAgentFlavorAntigravity)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_provider_agent_flavor(value: ProviderAgentFlavor) -> json.Json {
+  json.string(provider_agent_flavor_to_string(value))
+}
+
 /// Partial existing profile; extension and model required when creating a new map entry.
 ///
 /// The `ProviderProfilePatch` schema.
@@ -218,6 +277,7 @@ pub type ProviderProfilePatch {
     project: albedo_wire.Patch(String),
     location: albedo_wire.Patch(String),
     api_key: albedo_wire.Patch(String),
+    agent: albedo_wire.Patch(common.ProviderAgentPatch),
   )
 }
 
@@ -238,6 +298,7 @@ pub fn provider_profile_patch_decoder() -> decode.Decoder(ProviderProfilePatch) 
       "project",
       "location",
       "api_key",
+      "agent",
     ],
     {
       use enabled <- decode.optional_field(
@@ -322,6 +383,11 @@ pub fn provider_profile_patch_decoder() -> decode.Decoder(ProviderProfilePatch) 
           max_bytes: option.None,
         )),
       )
+      use agent <- decode.optional_field(
+        "agent",
+        albedo_wire.Keep,
+        albedo_wire.patch_decoder(common.provider_agent_patch_decoder()),
+      )
       decode.success(ProviderProfilePatch(
         enabled: enabled,
         extension: extension,
@@ -337,6 +403,7 @@ pub fn provider_profile_patch_decoder() -> decode.Decoder(ProviderProfilePatch) 
         project: project,
         location: location,
         api_key: api_key,
+        agent: agent,
       ))
     },
   )
@@ -523,62 +590,6 @@ pub fn provider_settings_patch_decoder() -> decode.Decoder(
   })
 }
 
-/// For env, value is a daemon-host environment variable name.
-///
-/// The `ValueSource` schema.
-pub type ValueSource {
-  ValueSource(source: ValueSourceSource, value: String)
-}
-
-pub fn encode_value_source(value: ValueSource) -> json.Json {
-  albedo_wire.object([
-    albedo_wire.required("source", encode_value_source_source(value.source)),
-    albedo_wire.required("value", json.string(value.value)),
-  ])
-}
-
-pub fn value_source_decoder() -> decode.Decoder(ValueSource) {
-  albedo_wire.closed(["source", "value"], {
-    use source <- decode.field("source", value_source_source_decoder())
-    use value_ <- decode.field("value", albedo_wire.text_max(16_384))
-    decode.success(ValueSource(source: source, value: value_))
-  })
-}
-
-pub type ValueSourceSource {
-  ValueSourceSourceLiteral
-  ValueSourceSourceEnv
-}
-
-pub fn value_source_source_to_string(value: ValueSourceSource) -> String {
-  case value {
-    ValueSourceSourceLiteral -> "literal"
-    ValueSourceSourceEnv -> "env"
-  }
-}
-
-pub fn value_source_source_from_string(
-  value: String,
-) -> Result(ValueSourceSource, Nil) {
-  case value {
-    "literal" -> Ok(ValueSourceSourceLiteral)
-    "env" -> Ok(ValueSourceSourceEnv)
-    _ -> Error(Nil)
-  }
-}
-
-pub fn encode_value_source_source(value: ValueSourceSource) -> json.Json {
-  json.string(value_source_source_to_string(value))
-}
-
-pub fn value_source_source_decoder() -> decode.Decoder(ValueSourceSource) {
-  use value <- decode.then(decode.string)
-  case value_source_source_from_string(value) {
-    Ok(found) -> decode.success(found)
-    Error(Nil) -> decode.failure(ValueSourceSourceLiteral, "ValueSourceSource")
-  }
-}
-
 /// The `SecretPresence` schema.
 pub type SecretPresence {
   SecretPresence(
@@ -704,8 +715,8 @@ pub type MCPDefinition {
     arguments: List(String),
     cwd: option.Option(common.Workspace),
     url: option.Option(String),
-    environment: dict.Dict(String, ValueSource),
-    headers: dict.Dict(String, ValueSource),
+    environment: dict.Dict(String, common.ValueSource),
+    headers: dict.Dict(String, common.ValueSource),
     bearer_token_env_var: option.Option(String),
     oauth: Bool,
     enabled_tools: option.Option(List(String)),
@@ -737,11 +748,11 @@ pub fn encode_mcp_definition(value: MCPDefinition) -> json.Json {
     albedo_wire.required("url", json.nullable(value.url, json.string)),
     albedo_wire.required(
       "environment",
-      albedo_wire.encode_dict(value.environment, encode_value_source),
+      albedo_wire.encode_dict(value.environment, common.encode_value_source),
     ),
     albedo_wire.required(
       "headers",
-      albedo_wire.encode_dict(value.headers, encode_value_source),
+      albedo_wire.encode_dict(value.headers, common.encode_value_source),
     ),
     albedo_wire.required(
       "bearer_token_env_var",
@@ -971,9 +982,11 @@ pub type MCPDefinitionPatch {
     cwd: albedo_wire.Patch(common.Workspace),
     url: albedo_wire.Patch(String),
     environment: albedo_wire.Patch(
-      dict.Dict(String, option.Option(ValueSource)),
+      dict.Dict(String, option.Option(common.ValueSource)),
     ),
-    headers: albedo_wire.Patch(dict.Dict(String, option.Option(ValueSource))),
+    headers: albedo_wire.Patch(
+      dict.Dict(String, option.Option(common.ValueSource)),
+    ),
     bearer_token_env_var: albedo_wire.Patch(String),
     oauth: option.Option(Bool),
     enabled_tools: albedo_wire.Patch(List(String)),
@@ -1058,7 +1071,7 @@ pub fn mcp_definition_patch_decoder() -> decode.Decoder(MCPDefinitionPatch) {
         albedo_wire.Keep,
         albedo_wire.patch_decoder(decode.dict(
           decode.string,
-          decode.optional(value_source_decoder()),
+          decode.optional(common.value_source_decoder()),
         )),
       )
       use headers <- decode.optional_field(
@@ -1066,7 +1079,7 @@ pub fn mcp_definition_patch_decoder() -> decode.Decoder(MCPDefinitionPatch) {
         albedo_wire.Keep,
         albedo_wire.patch_decoder(decode.dict(
           decode.string,
-          decode.optional(value_source_decoder()),
+          decode.optional(common.value_source_decoder()),
         )),
       )
       use bearer_token_env_var <- decode.optional_field(
@@ -1255,7 +1268,7 @@ pub fn encode_mcp_settings(value: MCPSettings) -> json.Json {
   ])
 }
 
-/// Validate candidate connections before atomic commit unless explicitly disabled.
+/// Validate candidate connections before atomic commit unless explicitly disabled. A changed server that fails its check refuses the whole patch with 422.
 ///
 /// The `MCPSettingsPatch` schema.
 pub type MCPSettingsPatch {

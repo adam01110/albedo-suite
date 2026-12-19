@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"albedo/cli/internal/testwire"
+	"albedo/cli/internal/testutil/testwire"
 )
 
 func TestProviderAvailabilityToggleIsConditional(t *testing.T) {

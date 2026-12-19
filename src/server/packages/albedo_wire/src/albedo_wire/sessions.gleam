@@ -2195,7 +2195,7 @@ pub fn acpmcp_server_decoder() -> decode.Decoder(ACPMCPServer) {
           "url",
           albedo_wire.text(
             min_length: 1,
-            max_length: option.Some(4096),
+            max_length: option.Some(2048),
             min_bytes: 0,
             max_bytes: option.None,
           ),
@@ -2244,7 +2244,7 @@ pub fn acp_env_variable_decoder() -> decode.Decoder(ACPEnvVariable) {
   })
 }
 
-/// Creates an ACP-owned session. The overlay is prepared strictly before the creation decision commits (any server failure rejects the creation with 409 mcp_overlay_failed); the durable ACP marker, the initial attachment for the Albedo-Attachment-Token header and the overlay are installed before the first session preparation. Resending the identical request under the same session ID is the recovery path; see robot-docs/acp.md.
+/// Creates an ACP-owned session. The overlay is prepared strictly before the creation decision commits (an invalid server definition rejects the creation with 409 mcp_overlay_failed; a server that does not open joins the session offline and is warned about); the durable ACP marker, the initial attachment for the Albedo-Attachment-Token header and the overlay are installed before the first session preparation. Resending the identical request under the same session ID is the recovery path; see robot-docs/acp.md.
 ///
 /// The `ACPSessionRequest` schema.
 pub type ACPSessionRequest {
@@ -2273,7 +2273,10 @@ pub fn acp_session_request_decoder() -> decode.Decoder(ACPSessionRequest) {
 ///
 /// The `ACPState` schema.
 pub type ACPState {
-  ACPState(attachment: ACPStateAttachment)
+  ACPState(
+    attachment: ACPStateAttachment,
+    mcp_servers: option.Option(List(ACPMCPServerState)),
+  )
 }
 
 pub fn encode_acp_state(value: ACPState) -> json.Json {
@@ -2282,6 +2285,9 @@ pub fn encode_acp_state(value: ACPState) -> json.Json {
       "attachment",
       encode_acp_state_attachment(value.attachment),
     ),
+    albedo_wire.optional("mcp_servers", value.mcp_servers, fn(item) {
+      json.array(item, encode_acpmcp_server_state)
+    }),
   ])
 }
 
@@ -2309,6 +2315,229 @@ pub fn acp_state_attachment_from_string(
 
 pub fn encode_acp_state_attachment(value: ACPStateAttachment) -> json.Json {
   json.string(acp_state_attachment_to_string(value))
+}
+
+/// One MCP server an editor supplied. origin is an HTTP server's scheme, host and port, never its path, query or user information.
+///
+/// The `ACPMCPServerState` schema.
+pub type ACPMCPServerState {
+  ACPMCPServerState(
+    name: String,
+    kind: ACPMCPServerStateKind,
+    origin: option.Option(String),
+    auth: option.Option(ACPMCPServerAuth),
+    availability: ACPMCPServerAvailability,
+  )
+}
+
+pub fn encode_acpmcp_server_state(value: ACPMCPServerState) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("name", json.string(value.name)),
+    albedo_wire.required("kind", encode_acpmcp_server_state_kind(value.kind)),
+    albedo_wire.required("origin", json.nullable(value.origin, json.string)),
+    albedo_wire.required(
+      "auth",
+      json.nullable(value.auth, encode_acpmcp_server_auth),
+    ),
+    albedo_wire.required(
+      "availability",
+      encode_acpmcp_server_availability(value.availability),
+    ),
+  ])
+}
+
+pub type ACPMCPServerStateKind {
+  ACPMCPServerStateKindStdio
+  ACPMCPServerStateKindHttp
+}
+
+pub fn acpmcp_server_state_kind_to_string(
+  value: ACPMCPServerStateKind,
+) -> String {
+  case value {
+    ACPMCPServerStateKindStdio -> "stdio"
+    ACPMCPServerStateKindHttp -> "http"
+  }
+}
+
+pub fn acpmcp_server_state_kind_from_string(
+  value: String,
+) -> Result(ACPMCPServerStateKind, Nil) {
+  case value {
+    "stdio" -> Ok(ACPMCPServerStateKindStdio)
+    "http" -> Ok(ACPMCPServerStateKindHttp)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_acpmcp_server_state_kind(
+  value: ACPMCPServerStateKind,
+) -> json.Json {
+  json.string(acpmcp_server_state_kind_to_string(value))
+}
+
+/// none until the server asks for a sign-in, needs_sign_in when it asked and albedo has no usable token, signed_in, or unavailable when albedo does not sign in to it here, such as a plain-http server on another machine; reason says why. A sign-in belongs to a workspace and the server's URL. It serves every session of that workspace whose editor supplies the URL, and another workspace signs in for itself. Start one with PUT /sessions/{session_id}/acp-mcp-sign-ins/{login_id} and, while stored, end it with DELETE /sessions/{session_id}/acp-mcp-servers/{name}/sign-in. Tokens never appear.
+///
+/// The `ACPMCPServerAuth` schema.
+pub type ACPMCPServerAuth {
+  ACPMCPServerAuth(
+    state: ACPMCPServerAuthState,
+    issuer: option.Option(String),
+    reason: option.Option(String),
+    workspace: String,
+    stored: Bool,
+  )
+}
+
+pub fn encode_acpmcp_server_auth(value: ACPMCPServerAuth) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("state", encode_acpmcp_server_auth_state(value.state)),
+    albedo_wire.required("issuer", json.nullable(value.issuer, json.string)),
+    albedo_wire.required("reason", json.nullable(value.reason, json.string)),
+    albedo_wire.required("workspace", json.string(value.workspace)),
+    albedo_wire.required("stored", json.bool(value.stored)),
+  ])
+}
+
+pub type ACPMCPServerAuthState {
+  ACPMCPServerAuthStateNone
+  ACPMCPServerAuthStateNeedsSignIn
+  ACPMCPServerAuthStateSignedIn
+  ACPMCPServerAuthStateUnavailable
+}
+
+pub fn acpmcp_server_auth_state_to_string(
+  value: ACPMCPServerAuthState,
+) -> String {
+  case value {
+    ACPMCPServerAuthStateNone -> "none"
+    ACPMCPServerAuthStateNeedsSignIn -> "needs_sign_in"
+    ACPMCPServerAuthStateSignedIn -> "signed_in"
+    ACPMCPServerAuthStateUnavailable -> "unavailable"
+  }
+}
+
+pub fn acpmcp_server_auth_state_from_string(
+  value: String,
+) -> Result(ACPMCPServerAuthState, Nil) {
+  case value {
+    "none" -> Ok(ACPMCPServerAuthStateNone)
+    "needs_sign_in" -> Ok(ACPMCPServerAuthStateNeedsSignIn)
+    "signed_in" -> Ok(ACPMCPServerAuthStateSignedIn)
+    "unavailable" -> Ok(ACPMCPServerAuthStateUnavailable)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_acpmcp_server_auth_state(
+  value: ACPMCPServerAuthState,
+) -> json.Json {
+  json.string(acpmcp_server_auth_state_to_string(value))
+}
+
+/// Whether the server opened at the session's last preparation. unknown until the session prepares with the servers the editor supplied; unavailable names the kind of failure and the session warning's one-line reason, sign_in for a server waiting for a sign-in.
+///
+/// The `ACPMCPServerAvailability` schema.
+pub type ACPMCPServerAvailability {
+  ACPMCPServerAvailability(
+    state: ACPMCPServerAvailabilityState,
+    kind: option.Option(ACPMCPServerAvailabilityKind),
+    reason: option.Option(String),
+  )
+}
+
+pub fn encode_acpmcp_server_availability(
+  value: ACPMCPServerAvailability,
+) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required(
+      "state",
+      encode_acpmcp_server_availability_state(value.state),
+    ),
+    albedo_wire.required(
+      "kind",
+      json.nullable(value.kind, encode_acpmcp_server_availability_kind),
+    ),
+    albedo_wire.required("reason", json.nullable(value.reason, json.string)),
+  ])
+}
+
+pub type ACPMCPServerAvailabilityState {
+  ACPMCPServerAvailabilityStateUnknown
+  ACPMCPServerAvailabilityStateOpen
+  ACPMCPServerAvailabilityStateUnavailable
+}
+
+pub fn acpmcp_server_availability_state_to_string(
+  value: ACPMCPServerAvailabilityState,
+) -> String {
+  case value {
+    ACPMCPServerAvailabilityStateUnknown -> "unknown"
+    ACPMCPServerAvailabilityStateOpen -> "open"
+    ACPMCPServerAvailabilityStateUnavailable -> "unavailable"
+  }
+}
+
+pub fn acpmcp_server_availability_state_from_string(
+  value: String,
+) -> Result(ACPMCPServerAvailabilityState, Nil) {
+  case value {
+    "unknown" -> Ok(ACPMCPServerAvailabilityStateUnknown)
+    "open" -> Ok(ACPMCPServerAvailabilityStateOpen)
+    "unavailable" -> Ok(ACPMCPServerAvailabilityStateUnavailable)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_acpmcp_server_availability_state(
+  value: ACPMCPServerAvailabilityState,
+) -> json.Json {
+  json.string(acpmcp_server_availability_state_to_string(value))
+}
+
+pub type ACPMCPServerAvailabilityKind {
+  ACPMCPServerAvailabilityKindUnstartable
+  ACPMCPServerAvailabilityKindUnreachable
+  ACPMCPServerAvailabilityKindTimeout
+  ACPMCPServerAvailabilityKindRefused
+  ACPMCPServerAvailabilityKindMalformed
+  ACPMCPServerAvailabilityKindIncompatible
+  ACPMCPServerAvailabilityKindSignIn
+}
+
+pub fn acpmcp_server_availability_kind_to_string(
+  value: ACPMCPServerAvailabilityKind,
+) -> String {
+  case value {
+    ACPMCPServerAvailabilityKindUnstartable -> "unstartable"
+    ACPMCPServerAvailabilityKindUnreachable -> "unreachable"
+    ACPMCPServerAvailabilityKindTimeout -> "timeout"
+    ACPMCPServerAvailabilityKindRefused -> "refused"
+    ACPMCPServerAvailabilityKindMalformed -> "malformed"
+    ACPMCPServerAvailabilityKindIncompatible -> "incompatible"
+    ACPMCPServerAvailabilityKindSignIn -> "sign_in"
+  }
+}
+
+pub fn acpmcp_server_availability_kind_from_string(
+  value: String,
+) -> Result(ACPMCPServerAvailabilityKind, Nil) {
+  case value {
+    "unstartable" -> Ok(ACPMCPServerAvailabilityKindUnstartable)
+    "unreachable" -> Ok(ACPMCPServerAvailabilityKindUnreachable)
+    "timeout" -> Ok(ACPMCPServerAvailabilityKindTimeout)
+    "refused" -> Ok(ACPMCPServerAvailabilityKindRefused)
+    "malformed" -> Ok(ACPMCPServerAvailabilityKindMalformed)
+    "incompatible" -> Ok(ACPMCPServerAvailabilityKindIncompatible)
+    "sign_in" -> Ok(ACPMCPServerAvailabilityKindSignIn)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_acpmcp_server_availability_kind(
+  value: ACPMCPServerAvailabilityKind,
+) -> json.Json {
+  json.string(acpmcp_server_availability_kind_to_string(value))
 }
 
 /// The `ACPAttachRequest` schema.
@@ -2394,6 +2623,7 @@ pub type ACPAttachment {
     pending_input_ids: List(common.ID),
     output_boundaries: List(ACPOutputBoundary),
     history_cutoff: common.Counter,
+    warnings: List(String),
   )
 }
 
@@ -2418,6 +2648,7 @@ pub fn encode_acp_attachment(value: ACPAttachment) -> json.Json {
       "history_cutoff",
       common.encode_counter(value.history_cutoff),
     ),
+    albedo_wire.required("warnings", json.array(value.warnings, json.string)),
   ])
 }
 

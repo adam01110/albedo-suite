@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"testing"
 
-	"albedo/cli/internal/config"
 	"albedo/cli/internal/daemon/protocol"
-	"albedo/cli/internal/testwire"
+	"albedo/cli/internal/platform/config"
+	"albedo/cli/internal/testutil/testwire"
 )
 
 // toolEventExpectation is what an independently written test body computed for

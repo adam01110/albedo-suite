@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	"albedo/cli/internal/tui/chrome"
+	"albedo/cli/internal/terminalclient/chrome"
 
 	tea "charm.land/bubbletea/v2"
 )

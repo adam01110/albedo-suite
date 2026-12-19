@@ -51,7 +51,48 @@ pub type Provider {
     account_id: Option(String),
     account_ids: Option(List(String)),
     api: Option(String),
+    /// The external agent that runs this profile's turns, when it names one.
+    agent: Option(Agent),
   )
+}
+
+/// How a saved profile starts the external agent that runs its turns. It is
+/// the profile's `agent` object.
+pub type Agent {
+  Agent(
+    /// The program and its arguments. The first item is the executable, a
+    /// path or a name found on `PATH`.
+    command: List(String),
+    /// Variables added to the agent's environment, sorted by name.
+    env: List(#(String, AgentValue)),
+    /// The value of the agent's `mode` option. None keeps the agent's own.
+    mode: Option(String),
+    flavor: AgentFlavor,
+    /// The model ids the agent offers, in the saved order. Empty when the
+    /// profile lists none.
+    models: List(String),
+    /// Another saved profile, for model requests made outside a turn.
+    fallback: Option(String),
+  )
+}
+
+/// One value of an agent's environment.
+pub type AgentValue {
+  /// The value itself. `config.json` is not a secret store, so a secret is a
+  /// `FromEnvironment` reference instead.
+  Literal(value: String)
+  /// The value of the daemon's environment variable `name`, saved as
+  /// `{"env": name}`.
+  FromEnvironment(name: String)
+}
+
+/// Which agent a profile runs, for features only that agent has.
+pub type AgentFlavor {
+  /// Any agent that speaks the Agent Client Protocol. A profile with no
+  /// `flavor` is one.
+  GenericAgent
+  /// Google's `agy acp`, saved as `"antigravity"`.
+  Antigravity
 }
 
 /// Each saved profile decodes on its own, so one malformed entry makes only
@@ -152,6 +193,7 @@ fn configured(
     string.trim(name) == ""
     || string.trim(provider.extension) == ""
     || string.trim(provider.model) == ""
+    || falls_back_to_itself(name, provider.agent)
   {
     True -> Error(InvalidConfig)
     False -> Ok(Provider(..provider, name: name))
@@ -255,6 +297,11 @@ fn provider_decoder() -> decode.Decoder(Provider) {
     None,
     decode.string |> decode.map(Some),
   )
+  use agent <- decode.optional_field(
+    "agent",
+    None,
+    decode.optional(agent_decoder()),
+  )
   let provider =
     Provider(
       "",
@@ -266,6 +313,7 @@ fn provider_decoder() -> decode.Decoder(Provider) {
       account_id,
       account_ids,
       api,
+      agent,
     )
   case valid_api(provider_extension, api) {
     False -> decode.failure(provider, "Bedrock API mode messages or converse")
@@ -394,10 +442,14 @@ pub fn validate_profile(
   profile: Dynamic,
 ) -> Result(SavedProfile, String) {
   let invalid =
-    "invalid provider name, model, protocol, endpoint, API mode, or API key"
+    "invalid provider name, model, protocol, endpoint, API mode, API key, or agent"
   use profile <- result.try(
     decode.run(profile, saved_profile_decoder())
     |> result.replace_error(invalid),
+  )
+  use <- bool.guard(
+    when: falls_back_to_itself(name, profile.agent),
+    return: Error(invalid),
   )
   let model = string.trim(profile.model)
   let endpoint = string.trim(profile.endpoint)
@@ -438,6 +490,7 @@ pub type SavedProfile {
     account_id: Option(String),
     account_ids: Option(List(String)),
     api: Option(String),
+    agent: Option(Agent),
   )
 }
 
@@ -506,6 +559,10 @@ pub fn normalize_profile(
     None -> fields
     Some(api) -> dict.insert(fields, "api", dynamic.string(api))
   }
+  let fields = case profile.agent {
+    None -> fields
+    Some(agent) -> dict.insert(fields, "agent", saved_agent(agent))
+  }
   case profile.api_key {
     None -> fields
     Some(key) -> dict.insert(fields, "apiKey", dynamic.string(key))
@@ -573,6 +630,11 @@ fn saved_profile_decoder() -> decode.Decoder(SavedProfile) {
     None,
     decode.string |> decode.map(Some),
   )
+  use agent <- decode.optional_field(
+    "agent",
+    None,
+    decode.optional(agent_decoder()),
+  )
   decode.success(SavedProfile(
     extension,
     endpoint,
@@ -582,7 +644,211 @@ fn saved_profile_decoder() -> decode.Decoder(SavedProfile) {
     account_id,
     account_ids,
     api,
+    agent,
   ))
+}
+
+/// The fields an `agent` object may hold. Another field is refused, so a
+/// misspelt one is not silently ignored.
+const agent_fields = ["command", "env", "mode", "flavor", "models", "fallback"]
+
+/// The most items an agent's `command`, `env` or `models` may hold.
+const agent_items = 256
+
+/// The longest command item or environment value, in bytes.
+const agent_text_bytes = 4096
+
+fn agent_decoder() -> decode.Decoder(Agent) {
+  use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
+  case list.all(dict.keys(fields), list.contains(agent_fields, _)) {
+    True -> known_agent_decoder()
+    False ->
+      decode.failure(
+        Agent([], [], None, GenericAgent, [], None),
+        "agent fields",
+      )
+  }
+}
+
+fn known_agent_decoder() -> decode.Decoder(Agent) {
+  use command <- decode.field("command", decode.list(decode.string))
+  use env <- decode.optional_field(
+    "env",
+    dict.new(),
+    decode.dict(decode.string, agent_value_decoder()),
+  )
+  use mode <- decode.optional_field(
+    "mode",
+    None,
+    decode.optional(decode.string),
+  )
+  use flavor <- decode.optional_field(
+    "flavor",
+    GenericAgent,
+    agent_flavor_decoder(),
+  )
+  use models <- decode.optional_field("models", [], decode.list(decode.string))
+  use fallback <- decode.optional_field(
+    "fallback",
+    None,
+    decode.optional(decode.string),
+  )
+  let env =
+    dict.to_list(env)
+    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  let agent = Agent(command, env, mode, flavor, list.unique(models), fallback)
+  case valid_agent(agent) {
+    True -> decode.success(agent)
+    False -> decode.failure(agent, "agent")
+  }
+}
+
+fn agent_value_decoder() -> decode.Decoder(AgentValue) {
+  decode.one_of(decode.map(decode.string, Literal), [
+    {
+      use reference <- decode.then(decode.dict(decode.string, decode.string))
+      case dict.to_list(reference) {
+        [#("env", name)] -> decode.success(FromEnvironment(name))
+        _ -> decode.failure(FromEnvironment(""), "environment reference")
+      }
+    },
+  ])
+}
+
+fn agent_flavor_decoder() -> decode.Decoder(AgentFlavor) {
+  use flavor <- decode.then(decode.string)
+  case flavor {
+    "antigravity" -> decode.success(Antigravity)
+    _ -> decode.failure(GenericAgent, "agent flavor")
+  }
+}
+
+/// Whether an agent's fields are ones a launch can use. The profile's own
+/// name is not known here: see `falls_back_to_itself`.
+fn valid_agent(agent: Agent) -> Bool {
+  valid_agent_command(agent.command)
+  && valid_agent_environment(agent.env)
+  && absent_or(agent.mode, valid_agent_name)
+  && list.length(agent.models) <= agent_items
+  && list.all(agent.models, valid_agent_name)
+  && absent_or(agent.fallback, valid_provider_name)
+}
+
+fn absent_or(value: Option(String), valid: fn(String) -> Bool) -> Bool {
+  option.map(value, valid) |> option.unwrap(True)
+}
+
+fn valid_agent_command(command: List(String)) -> Bool {
+  case command {
+    [] -> False
+    [executable, ..] ->
+      string.trim(executable) != ""
+      && list.length(command) <= agent_items
+      && list.all(command, valid_agent_text)
+  }
+}
+
+fn valid_agent_environment(env: List(#(String, AgentValue))) -> Bool {
+  list.length(env) <= agent_items
+  && list.all(env, fn(entry) {
+    valid_variable_name(entry.0)
+    && case entry.1 {
+      Literal(value) -> valid_agent_text(value)
+      FromEnvironment(name) -> valid_variable_name(name)
+    }
+  })
+}
+
+/// Whether `value` can be a command item or an environment value.
+fn valid_agent_text(value: String) -> Bool {
+  string.code_unit_size(value) <= agent_text_bytes
+  && !string.contains(value, "\u{0}")
+}
+
+/// Whether `name` can be a mode or a model id: trimmed, up to 512 bytes, and
+/// free of control characters, as a profile's `model` is.
+fn valid_agent_name(name: String) -> Bool {
+  name != ""
+  && string.trim(name) == name
+  && string.code_unit_size(name) <= 512
+  && !has_control_characters(name, including_space: False)
+}
+
+/// Whether `name` is an environment variable's name: ASCII letters, digits
+/// and underscores, not starting with a digit.
+fn valid_variable_name(name: String) -> Bool {
+  case string.to_utf_codepoints(name) {
+    [] -> False
+    [first, ..rest] -> {
+      let first = string.utf_codepoint_to_int(first)
+      { ascii_alphanumeric(first) && first > 57 || first == 95 }
+      && string.code_unit_size(name) <= 256
+      && list.all(rest, fn(codepoint) {
+        let value = string.utf_codepoint_to_int(codepoint)
+        ascii_alphanumeric(value) || value == 95
+      })
+    }
+  }
+}
+
+/// Whether the profile named `name` names itself as its agent's fallback.
+fn falls_back_to_itself(name: String, agent: Option(Agent)) -> Bool {
+  case agent {
+    Some(Agent(fallback: Some(fallback), ..)) -> fallback == name
+    _ -> False
+  }
+}
+
+/// An agent as `config.json` saves it, absent fields left out.
+fn saved_agent(agent: Agent) -> Dynamic {
+  let optional = fn(fields, name, value) {
+    case value {
+      None -> fields
+      Some(value) -> [#(dynamic.string(name), dynamic.string(value)), ..fields]
+    }
+  }
+  let fields = [
+    #(
+      dynamic.string("command"),
+      dynamic.list(list.map(agent.command, dynamic.string)),
+    ),
+  ]
+  let fields = case agent.env {
+    [] -> fields
+    env -> [
+      #(
+        dynamic.string("env"),
+        dynamic.properties(
+          list.map(env, fn(entry) {
+            #(dynamic.string(entry.0), case entry.1 {
+              Literal(value) -> dynamic.string(value)
+              FromEnvironment(name) ->
+                dynamic.properties([
+                  #(dynamic.string("env"), dynamic.string(name)),
+                ])
+            })
+          }),
+        ),
+      ),
+      ..fields
+    ]
+  }
+  let fields = optional(fields, "mode", agent.mode)
+  let fields = case agent.flavor {
+    GenericAgent -> fields
+    Antigravity -> optional(fields, "flavor", Some("antigravity"))
+  }
+  let fields = case agent.models {
+    [] -> fields
+    models -> [
+      #(
+        dynamic.string("models"),
+        dynamic.list(list.map(models, dynamic.string)),
+      ),
+      ..fields
+    ]
+  }
+  dynamic.properties(optional(fields, "fallback", agent.fallback))
 }
 
 fn valid_api(extension: String, api: Option(String)) -> Bool {

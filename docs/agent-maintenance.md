@@ -148,7 +148,7 @@ Recheck `HARNESS_UNSUPPORTED` in `scripts/test-e2e.py` after each update: a
 deselected test that upstream fixed or renamed must leave the list. Overlay
 Python must stay clean under upstream's `ruff`, `ty`, `test/lint_types.py` and
 `vulture`; model-facing or test-read symbols go into the overlaid
-`test/vulture_whitelist.py` under `_suite_symbols`. The flake re-exports
+`test/checks/vulture_whitelist.py` under `_suite_symbols`. The flake re-exports
 upstream's checks over the overlaid tree, these among them, along with Go lint,
 each workspace package's tests and `upstream-treefmt`, which holds `src/**` to
 upstream's formatting; the suite's own treefmt excludes it. Inspect formatter

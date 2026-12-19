@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"math"
 
 	"albedo/cli/internal/daemon/protocol"
 )
@@ -43,4 +44,14 @@ func fillTotalCost(total **TotalCost, page protocol.SessionPage) error {
 		*total = &TotalCost{USD: reported.Usd, Partial: reported.Partial}
 	}
 	return nil
+}
+
+// FormatSessionCost formats a session cost, billed where the provider
+// reported it and estimated at catalog rates otherwise, as FormatCharge writes
+// charges; false means it is unknown.
+func FormatSessionCost(cost *float64) (string, bool) {
+	if cost == nil || *cost < 0 || math.IsNaN(*cost) || math.IsInf(*cost, 0) {
+		return "", false
+	}
+	return FormatCharge(*cost), true
 }

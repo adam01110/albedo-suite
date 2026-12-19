@@ -5,7 +5,6 @@ import os
 import sys
 import tempfile
 import unittest
-from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -108,20 +107,29 @@ class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
             host=None,
             watch_output=None,
             forget_output=None,
-            jobs={},
-            active={},
-            retained=OrderedDict(),
             owed={},
-            announcer=None,
         )
         state.start()
         self.addCleanup(state.stop)
+        # Upstream keeps the job book and announcer in `_STATE`; the module
+        # names alias the book's dicts.
+        fresh = plugin._State()  # isolates the plugin's state per test
+        book = patch.multiple(
+            plugin,
+            _STATE=fresh,
+            jobs=fresh.book.jobs,
+            active=fresh.book.active,
+            retained=fresh.book.retained,
+        )
+        book.start()
+        self.addCleanup(book.stop)
 
     async def asyncTearDown(self) -> None:
         await self.plugin.close()
-        if self.plugin.announcer is not None:
-            self.plugin.announcer.cancel()
-            await asyncio.gather(self.plugin.announcer, return_exceptions=True)
+        announcer = self.plugin._STATE.announcer  # the test's own state
+        if announcer is not None:
+            announcer.cancel()
+            await asyncio.gather(announcer, return_exceptions=True)
 
     async def partial_job(self, after: str) -> Any:
         job = self.plugin.start(
@@ -181,20 +189,29 @@ class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
             host=None,
             watch_output=None,
             forget_output=None,
-            jobs={},
-            active={},
-            retained=OrderedDict(),
             owed={},
-            announcer=None,
         )
         state.start()
         self.addCleanup(state.stop)
+        # Upstream keeps the job book and announcer in `_STATE`; the module
+        # names alias the book's dicts.
+        fresh = plugin._State()  # isolates the plugin's state per test
+        book = patch.multiple(
+            plugin,
+            _STATE=fresh,
+            jobs=fresh.book.jobs,
+            active=fresh.book.active,
+            retained=fresh.book.retained,
+        )
+        book.start()
+        self.addCleanup(book.stop)
 
     async def asyncTearDown(self) -> None:
         await self.plugin.close()
-        if self.plugin.announcer is not None:
-            self.plugin.announcer.cancel()
-            await asyncio.gather(self.plugin.announcer, return_exceptions=True)
+        announcer = self.plugin._STATE.announcer  # the test's own state
+        if announcer is not None:
+            announcer.cancel()
+            await asyncio.gather(announcer, return_exceptions=True)
 
     async def restored_job(self) -> Any:
         job = self.plugin.run(

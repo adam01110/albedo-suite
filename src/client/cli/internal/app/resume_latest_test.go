@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/testwire"
+	"albedo/cli/internal/testutil/testwire"
 )
 
 // Discovery suite: `resume` without an ID picks the session with the newest

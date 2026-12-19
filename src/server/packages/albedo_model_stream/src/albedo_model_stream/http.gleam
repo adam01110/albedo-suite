@@ -104,6 +104,42 @@ pub fn exchange_with_status(
   on_event: fn(types.Event) -> types.Control,
   response_status: fn(Int, List(#(String, String))) -> Int,
 ) -> Result(types.Turn, types.Error) {
+  use turn <- result.try(respond(
+    exchange,
+    transport,
+    wire,
+    reducer,
+    on_event,
+    None,
+    response_status,
+  ))
+  option.to_result(turn, types.UnexpectedEnd)
+}
+
+/// A selected 400 or 404 may be recovered by the caller. Return `None` after
+/// closing that exchange without publishing its events.
+pub fn exchange_with_recovery(
+  exchange: Exchange,
+  transport: Transport,
+  wire: Wire(parser, frame),
+  reducer: Reducer,
+  on_event: fn(types.Event) -> types.Control,
+  recover: Option(fn(Int, String) -> Bool),
+) -> Result(Option(types.Turn), types.Error) {
+  respond(exchange, transport, wire, reducer, on_event, recover, fn(status, _) {
+    status
+  })
+}
+
+fn respond(
+  exchange: Exchange,
+  transport: Transport,
+  wire: Wire(parser, frame),
+  reducer: Reducer,
+  on_event: fn(types.Event) -> types.Control,
+  recover: Option(fn(Int, String) -> Bool),
+  response_status: fn(Int, List(#(String, String))) -> Int,
+) -> Result(Option(types.Turn), types.Error) {
   let exchange = capped(exchange, transport.budget_cap)
   let sent = albedo_clock.monotonic_ms()
   let wait =
@@ -142,6 +178,7 @@ pub fn exchange_with_status(
         response_status(status, headers),
         headers,
         final,
+        recover,
       )
     _ -> Error(types.InvalidEvent("HTTP data arrived before headers"))
   }
@@ -158,7 +195,25 @@ fn handle_headers(
   status: Int,
   headers: List(#(String, String)),
   final: Bool,
-) -> Result(types.Turn, types.Error) {
+  recover: Option(fn(Int, String) -> Bool),
+) -> Result(Option(types.Turn), types.Error) {
+  use <- bool.lazy_guard(
+    when: option.is_some(recover) && { status == 400 || status == 404 },
+    return: fn() {
+      let body = read_error(connection, wait, final, [], 0)
+      let recovered = case body, recover {
+        Ok(body), Some(recover) -> recover(status, body)
+        _, _ -> False
+      }
+      use <- bool.guard(recovered, Ok(None))
+      use _ <- result.try(notify(
+        [types.Responded(status), types.RefusalHeaders(status, headers)],
+        on_event,
+      ))
+      use body <- result.try(body)
+      Error(exchange.refusal(status, body))
+    },
+  )
   use _ <- result.try(notify([types.Responded(status)], on_event))
   let failed = fn() {
     http_error(connection, wait, exchange.refusal, status, final, [], 0)
@@ -185,6 +240,7 @@ fn handle_headers(
         Thinking(0, sent, None),
         on_event,
       )
+      |> result.map(Some)
   }
 }
 
@@ -406,14 +462,24 @@ fn http_error(
   chunks: List(BitArray),
   size: Int,
 ) -> Result(a, types.Error) {
+  use body <- result.try(read_error(connection, wait, final, chunks, size))
+  Error(refusal(status, body))
+}
+
+fn read_error(
+  connection: albedo_http.Connection,
+  wait: Wait,
+  final: Bool,
+  chunks: List(BitArray),
+  size: Int,
+) -> Result(String, types.Error) {
   use <- bool.lazy_guard(when: final || size >= max_error_bytes, return: fn() {
-    let body =
-      chunks
-      |> list.reverse
-      |> bit_array.concat
-      |> bit_array.to_string
-      |> result.unwrap("<non-UTF-8 response body>")
-    Error(refusal(status, body))
+    chunks
+    |> list.reverse
+    |> bit_array.concat
+    |> bit_array.to_string
+    |> result.unwrap("<non-UTF-8 response body>")
+    |> Ok
   })
   use message <- result.try(receive(connection, wait, types.AwaitingFirstEvent))
   case message {
@@ -423,17 +489,15 @@ fn http_error(
         True -> bit_array.slice(bytes, 0, remaining) |> result.unwrap(<<>>)
         False -> bytes
       }
-      http_error(
+      read_error(
         connection,
         wait,
-        refusal,
-        status,
         final,
         [bytes, ..chunks],
         size + bit_array.byte_size(bytes),
       )
     }
-    _ -> Error(refusal(status, "unexpected response framing"))
+    _ -> Ok("unexpected response framing")
   }
 }
 

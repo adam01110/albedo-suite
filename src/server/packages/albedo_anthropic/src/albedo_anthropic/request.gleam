@@ -5,6 +5,7 @@
 
 import albedo_anthropic/content
 import albedo_anthropic/schema
+import albedo_anthropic/thread
 import albedo_model.{
   type Error, type Input, type Request, Assistant, InvalidRequest, Replay,
   ToolOutput, User, UserImage,
@@ -124,7 +125,8 @@ pub fn fields(
   ttl: Option(Int),
   detail_tag: Option(String),
 ) -> Result(List(#(String, Json)), Error) {
-  uploaded_fields(request, ttl, detail_tag, inline)
+  uploaded_prompt(request, ttl, detail_tag, inline, None)
+  |> result.map(fn(encoded) { encoded.1 })
 }
 
 /// The `source` of an image the provider already holds as an uploaded file,
@@ -137,21 +139,38 @@ pub fn inline(_data: types.ImageData) -> Result(Json, Nil) {
   Error(Nil)
 }
 
-/// `fields`, with each image `uploaded` answers sent by file id.
-pub fn uploaded_fields(
+/// Messages fields for a route that supports threads, and the mode encoded.
+pub fn threaded_fields(
   request: Request,
   ttl: Option(Int),
   detail_tag: Option(String),
   uploaded: Uploaded,
-) -> Result(List(#(String, Json)), Error) {
+) -> Result(#(Option(types.Thread), List(#(String, Json))), Error) {
+  uploaded_prompt(request, ttl, detail_tag, uploaded, request.options.thread)
+}
+
+fn uploaded_prompt(
+  request: Request,
+  ttl: Option(Int),
+  detail_tag: Option(String),
+  uploaded: Uploaded,
+  mode: Option(types.Thread),
+) -> Result(#(Option(types.Thread), List(#(String, Json))), Error) {
   use max_tokens <- result.try(types.required_output_limit(
     request,
     "Anthropic Messages",
   ))
-  prompt_fields(request, ttl, detail_tag, uploaded, [
-    #("max_tokens", json.int(max_tokens)),
-    #("stream", json.bool(True)),
-  ])
+  prompt_fields(
+    request,
+    ttl,
+    detail_tag,
+    uploaded,
+    [
+      #("max_tokens", json.int(max_tokens)),
+      #("stream", json.bool(True)),
+    ],
+    mode,
+  )
 }
 
 /// The fields `/messages/count_tokens` takes: what the model reads, without
@@ -160,7 +179,8 @@ pub fn count_fields(
   request: Request,
   detail_tag: Option(String),
 ) -> Result(List(#(String, Json)), Error) {
-  prompt_fields(request, None, detail_tag, inline, [])
+  prompt_fields(request, None, detail_tag, inline, [], None)
+  |> result.map(fn(encoded) { encoded.1 })
 }
 
 fn prompt_fields(
@@ -169,7 +189,8 @@ fn prompt_fields(
   detail_tag: Option(String),
   uploaded: Uploaded,
   generation: List(#(String, Json)),
-) -> Result(List(#(String, Json)), Error) {
+  mode: Option(types.Thread),
+) -> Result(#(Option(types.Thread), List(#(String, Json))), Error) {
   let ttl = case request.options.cache {
     True -> ttl
     False -> None
@@ -199,9 +220,10 @@ fn prompt_fields(
       },
     ),
   )
+  let #(mode, messages) =
+    thread.select(mode, messages, fn(message) { message.role == "assistant" })
   let messages =
     messages
-    |> list.reverse
     |> list.map(fn(message) {
       json.object([
         #("role", json.string(message.role)),
@@ -216,11 +238,29 @@ fn prompt_fields(
     #("messages", json.preprocessed_array(messages)),
     ..generation
   ]
+  let fields = case mode {
+    Some(types.ContinueThread(_)) -> fields
+    _ -> create_fields(request, ttl, fields)
+  }
+  let fields = case request.options.tool_choice {
+    Some(types.NoTool) -> [tool_choice("none", None), ..fields]
+    Some(types.AnyTool) -> [tool_choice("any", None), ..fields]
+    Some(types.NamedTool(name)) -> [tool_choice("tool", Some(name)), ..fields]
+    _ -> fields
+  }
+  Ok(#(mode, list.append(thread.fields(mode), fields)))
+}
+
+fn create_fields(
+  request: Request,
+  ttl: Option(Int),
+  fields: List(#(String, Json)),
+) -> List(#(String, Json)) {
   let fields = case system_field(request, ttl) {
     Some(system) -> [#("system", system), ..fields]
     None -> fields
   }
-  let fields = case request.tools {
+  case request.tools {
     [] -> fields
     tools -> [
       #(
@@ -237,13 +277,6 @@ fn prompt_fields(
       ..fields
     ]
   }
-  let fields = case request.options.tool_choice {
-    Some(types.NoTool) -> [tool_choice("none", None), ..fields]
-    Some(types.AnyTool) -> [tool_choice("any", None), ..fields]
-    Some(types.NamedTool(name)) -> [tool_choice("tool", Some(name)), ..fields]
-    _ -> fields
-  }
-  Ok(fields)
 }
 
 fn add(

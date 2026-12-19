@@ -445,7 +445,7 @@ fn text_part(text: String) -> Json {
   json.object([#("text", json.string(text))])
 }
 
-pub fn inline_part(image: types.Image) -> Json {
+fn inline_part(image: types.Image) -> Json {
   let #(mime_type, _, _, _) = types.image_meta(image)
   let sampling = case types.clip_fps(image) {
     Some(fps) -> [

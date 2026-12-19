@@ -1,7 +1,7 @@
 # Source attribution
 
 The files under `src/server/` and `src/client/` replace files from Albedo at
-revision `72d5b160113c5465859b5f5dafef554e67bf8fe2`,
+revision `3e8ba0b84e0e5a1370df6bb81994a8b27be2e494`,
 <https://tangled.org/okami.mom/albedo>. Albedo is copyright 2026 okami.mom,
 ptr.pet, aly.codes and the other contributors in its git history, licensed under
 the GNU Affero General Public License v3.0 only with the Classpath exception.
@@ -56,9 +56,10 @@ documentation. `upstream/server.sha256` and `upstream/client.sha256` record
 the upstream files the replacements under `src/server/` and `src/client/`
 derive from.
 `test/model_catalogs_e2e_test.py` builds on upstream's
-`e2e/model_catalogs_test.py` for provider model lists and endpoint-scoped
+`e2e/scenarios/providers/model_catalogs_test.py` for provider model lists and endpoint-scoped
 cache fixtures; upstream's case still runs unchanged. Guarded text adapters
-for native `harness.py` and `kernel_detach_test.py` accept typed Responses
+for native `harness.py`, `kernel_detach_test.py` and
+`mcp_editor_subscriptions_test.py` accept typed Responses
 content parts without removing their assertions, and a guarded adapter for
 `kernel_support.py` starts the packaged shipment's entry point instead of a
 source build's. Skill discovery uses upstream's native catalog filtering

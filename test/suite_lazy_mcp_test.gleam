@@ -384,6 +384,7 @@ fn dead_idle_transport_refuses_calls(
   mcp_fixture.await_dead(pid, 50, "the fake MCP server outlived its client")
   await_state(source, [#("a", True, False)], 50)
   // Outlast the idle deadline, so the manager's own cleanup has run.
+  // nolint: albedo_test_sleep -- negative settle window past the idle deadline
   process.sleep(400)
   assert mcp_fixture.listing(source) == [#("a", True, False)]
   // The call is refused rather than redialling the dead transport.
@@ -505,6 +506,7 @@ fn await_state(
     True, _ -> Nil
     False, 0 -> panic as "the lazy MCP manager never reached the expected state"
     False, _ -> {
+      // nolint: albedo_test_sleep -- bounded polling helper for the manager state
       process.sleep(100)
       await_state(source, expected, tries - 1)
     }

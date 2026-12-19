@@ -288,7 +288,7 @@ def credentials(draw: Callable[..., Any]) -> dict[str, dict[str, Any]]:
         }
 
     accounts = {}
-    for store in ("anthropic", "openai-codex", "google-antigravity", "opencode-go"):
+    for store in ("anthropic", "openai-codex", "opencode-go"):
         if draw(st.booleans()):
             accounts[store] = (
                 [credential() for _ in range(draw(st.integers(max_value=2)))]

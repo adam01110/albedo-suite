@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(0, os.environ["ALBEDO_FORMATTER_SOURCE"])
+import albedo_api  # noqa: F401  # puts upstream's runtime/ and bindings/ roots on the path
 import albedo_formatter as formatter
 import albedo_linter as linter
 from albedo_lsp import Lsp

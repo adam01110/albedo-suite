@@ -11,9 +11,9 @@
     "type": "git",
     "url": "https://tangled.org/did:plc:l7hhzcbqqvpcquau5waryzdu",
     "ref": "HEAD",
-    "rev": "72d5b160113c5465859b5f5dafef554e67bf8fe2",
-    "narHash": "sha256-2xEkTOG+ML30mRRYK6TWUBGgpMO8FUt+gliQccBc6SY=",
-    "lastModified": 1797162618
+    "rev": "3e8ba0b84e0e5a1370df6bb81994a8b27be2e494",
+    "narHash": "sha256-WbCdjJKOc87WvGAkAOE+0X153TVbDBw6Y4NibhgN/cs=",
+    "lastModified": 1797686468
   },
   "flake-parts": {
     "type": "github",

@@ -8,8 +8,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from _ws_support import EventSocket
 from harness import Albedo
+from scenario_support._ws_support import EventSocket
 
 # Long enough for the daemon's sidebar pace plus a loaded test host.
 PUSH_SECONDS = 25

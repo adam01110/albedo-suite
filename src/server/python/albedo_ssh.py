@@ -16,12 +16,14 @@ the bundle over, so a waiting client can say so, then one JSON object:
 the `commands` answer: `{argv, control, bundle, bridge, signal, remove,
 gather, relay, auth_sock}`, the complete remote commands the daemon runs there.
 state is ready, needs_auth, unreachable or unsupported. A ready probe has prepared
-Python and staged the content-hashed bundle under `~/.albedo-remote/<digest>`.
+Python, staged the content-hashed bundle under `~/.albedo-remote/<digest>`, and on
+Linux hosts linked a static `albedo-render` at `~/.albedo-remote/bin/albedo-render`.
 `commands` needs no network. It uses helpers already uploaded to the host,
 including bundles staged before managed environments. `hosts` lists the `Host`
 names of ~/.ssh/config and its includes, patterns left out.
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -32,15 +34,21 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
+lazy import compression.zstd as zstd
+lazy import gzip
+lazy import shutil
 lazy import tarfile  # staging a host is rare; not worth every kernel's boot
 lazy import tempfile
 lazy import tomllib
 
-import albedo_bundle
-import albedo_uv
-from albedo_shell import sh
+import albedo_layout
+lazy import albedo_bundle
+lazy import albedo_uv
+lazy from albedo_shell import sh
+
+albedo_layout.add_import_roots(albedo_layout.RUNTIME_ROOTS)
 
 CONNECT_TIMEOUT = 10  # seconds ssh may take to reach a host
 PROBE_TIMEOUT = 30  # seconds for the whole probe command
@@ -71,9 +79,12 @@ def multiplexing(target: str) -> tuple[str, str]:
     their ssh config names a ControlPath, so a master they or their tools
     opened carries albedo too and albedo's carries theirs; else albedo's.
     `ssh -G` only reads the config."""
+    ssh = shutil.which("ssh")
+    if ssh is None:
+        return f"{control_dir()}/%C", "600"
     try:
-        done = subprocess.run(  # noqa: S603  # vetted ssh -G config query
-            ["ssh", "-G", target],  # noqa: S607  # ssh is resolved via PATH
+        done = subprocess.run(  # noqa: S603 -- vetted ssh -G config query
+            [ssh, "-G", target],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -334,6 +345,124 @@ def staged_name(digest: str | None = None) -> str:
     return f"{STAGED_DIR}/{(digest or albedo_bundle.digest())[:16]}"
 
 
+RENDERER = "albedo-render"
+
+
+def renderer_asset(system: str, arch: str) -> Path | None:
+    if system != "Linux":
+        return None
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+    roots: list[Path] = []
+    override = os.environ.get("ALBEDO_RENDER_REMOTE")
+    if override:
+        roots.append(Path(override))
+    roots.append(albedo_bundle.ROOT.parent / "remote-render")
+    roots.append(
+        Path(__file__).resolve().parent.parent / "apps/albedo/priv/remote-render"
+    )
+    for root in roots:
+        path = root / f"linux-{arch}" / RENDERER
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def remote_decompressor(target: str) -> str:
+    script = in_login_shell(
+        sh(
+            t"if command -v zstd >/dev/null 2>&1; then echo 'zstd -dc'; "
+            t"elif command -v gzip >/dev/null 2>&1; then echo 'gzip -dc'; "
+            t"else echo cat; fi"
+        )
+    )
+    probe = run(target, script, PROBE_TIMEOUT)
+    choice = (
+        probe.stdout.decode(errors="replace").strip() if probe.returncode == 0 else ""
+    )
+    return choice if choice in ("zstd -dc", "gzip -dc") else "cat"
+
+
+def compress_for(data: bytes, decompressor: str) -> bytes:
+    if decompressor == "zstd -dc":
+        return zstd.compress(data)
+    if decompressor == "gzip -dc":
+        return gzip.compress(data, compresslevel=6, mtime=0)
+    return data
+
+
+def _renderer_cached(target: str, binary: str) -> bool:
+    probe = run(
+        target,
+        in_login_shell(sh(t"test -x {binary} && echo ready")),
+        PROBE_TIMEOUT,
+    )
+    return probe.returncode == 0 and probe.stdout.strip() == b"ready"
+
+
+def _link_renderer(
+    target: str,
+    link_dir: PurePosixPath,
+    link: str,
+    relative: str,
+) -> str:
+    script = sh(
+        t"set -eu; mkdir -p {link_dir}; ln -sfn {relative} {link}; test -x {link}"
+    )
+    run(target, in_login_shell(script), PROBE_TIMEOUT)
+    return link
+
+
+def _install_renderer(
+    target: str,
+    directory: PurePosixPath,
+    binary: str,
+    *,
+    link_dir: PurePosixPath,
+    link: str,
+    relative: str,
+    payload: bytes,
+    decompressor: str,
+) -> bool:
+    template = f"{binary}.XXXXXX"
+    script = sh(
+        t"set -eu; umask 077; mkdir -p {directory}; "
+        t"p=$(mktemp {template}); trap 'rm -f \"$p\"' EXIT; "
+        t'{decompressor:raw} > "$p"; chmod 755 "$p"; mv -f "$p" {binary}; '
+        t"mkdir -p {link_dir}; ln -sfn {relative} {link}; test -x {link}"
+    )
+    install = run(target, in_login_shell(script), STAGE_TIMEOUT, payload)
+    return install.returncode == 0
+
+
+def stage_renderer(target: str, system: str, arch: str, home: str) -> str | None:
+    """`view.py` looks for `<home>/.albedo-remote/bin/albedo-render`."""
+    asset = renderer_asset(system, arch)
+    if asset is None:
+        return None
+    data = asset.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    directory = PurePosixPath(home, STAGED_DIR, "render", digest)
+    binary = str(directory / RENDERER)
+    link_dir = PurePosixPath(home, STAGED_DIR, "bin")
+    link = str(link_dir / RENDERER)
+    relative = f"../render/{digest}/{RENDERER}"
+    if _renderer_cached(target, binary):
+        return _link_renderer(target, link_dir, link, relative)
+    decompressor = remote_decompressor(target)
+    if not _install_renderer(
+        target,
+        directory,
+        binary,
+        link_dir=link_dir,
+        link=link,
+        relative=relative,
+        payload=compress_for(data, decompressor),
+        decompressor=decompressor,
+    ):
+        return None
+    return link
+
+
 def _shipped(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
     """Sources only: no bytecode, and no tool cache (.ruff_cache, .mypy_cache)."""
     if info.name == "./package.nix":
@@ -377,7 +506,7 @@ def stage_script(remote: str) -> str:
 def run(
     target: str, script: str, timeout: float, data: bytes | None = None
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # noqa: S603  # vetted ssh argv list
+    return subprocess.run(  # noqa: S603 -- vetted ssh argv list
         [*base(target), target, script],
         input=data,
         stdin=None if data is not None else subprocess.DEVNULL,
@@ -718,7 +847,8 @@ def _probe_env_check(
     directory = sh(t"CDPATH= cd -- {remote_cwd} && ") if remote_cwd else ""
     current = selector(root, command, remote_cwd)
     source = "host" if supported else "managed"
-    setup = shlex.join([f"{root}/albedo_remote_env.py", current, source])
+    helper = f"{root}/runtime/process/albedo_remote_env.py"
+    setup = shlex.join([helper, current, source])
     if supported:
         return setup, sh(t"{directory:raw}{command} {setup:raw}")
     check = sh(
@@ -727,6 +857,42 @@ def _probe_env_check(
         t"|| echo cold; else echo cold; fi"
     )
     return setup, check
+
+
+def ensure_uv(target: str, system: str, arch: str, home: str) -> str:
+    """Return the absolute path of the atomically staged remote uv."""
+    version, platform = albedo_uv.release(system, arch)
+    directory = PurePosixPath(home, STAGED_DIR, "uv", version, platform)
+    binary = str(directory / "uv")
+    # Some SSH wrappers lose a command's exit status. Require the remote shell
+    # to confirm that it actually found or installed an executable.
+    confirm = sh(t"test -x {binary} && echo ready")
+    probe = run(target, in_login_shell(confirm), PROBE_TIMEOUT)
+    if probe.returncode == 0 and probe.stdout.strip() == b"ready":
+        return binary
+    if probe.returncode not in (0, 1):
+        raise OSError(
+            probe.stderr.decode(errors="replace").strip() or "uv probe failed"
+        )
+
+    template = f"{binary}.XXXXXX"
+    script = sh(
+        t"set -eu; umask 077; mkdir -p {directory}; "
+        t"p=$(mktemp {template}); trap 'rm -f \"$p\"' EXIT; "
+        t'tar -xzOf - uv-{platform:raw}/uv > "$p"; '
+        t'chmod 700 "$p"; mv -f "$p" {binary}; {confirm:raw}'
+    )
+    install = run(
+        target,
+        in_login_shell(script),
+        STAGE_TIMEOUT,
+        albedo_uv.archive(version, platform),
+    )
+    if install.returncode or install.stdout.strip() != b"ready":
+        raise OSError(
+            install.stderr.decode(errors="replace").strip() or "uv staging failed"
+        )
+    return binary
 
 
 def _prepare_remote_env(
@@ -744,9 +910,7 @@ def _prepare_remote_env(
     prepared = run(target, in_login_shell(check), PROBE_TIMEOUT)
     if prepared.stdout.strip() == b"cold" and prepared.returncode == 0:
         step("staging")
-        tool = shlex.quote(
-            albedo_uv.ensure_uv(target, info.system, info.arch, info.home)
-        )
+        tool = shlex.quote(ensure_uv(target, info.system, info.arch, info.home))
         interpreter = (
             shlex.quote(info.command)
             if info.supported
@@ -798,18 +962,22 @@ def probe(
         prepared = _prepare_remote_env(
             target, info, root, floor, step=step, remote_cwd=remote_cwd
         )
-        return _finish_probe_env(
-            prepared,
-            target,
-            info.home,
-            root,
-            answer,
-            python=info.python,
-            fallback=".".join(map(str, floor)),
-            supported=info.supported,
-        )
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         return {**answer, "state": "unsupported", "detail": str(error)}
+    finished = _finish_probe_env(
+        prepared,
+        target,
+        info.home,
+        root,
+        answer,
+        python=info.python,
+        fallback=".".join(map(str, floor)),
+        supported=info.supported,
+    )
+    if finished.get("state") == "ready":
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            stage_renderer(target, info.system, info.arch, info.home)
+    return finished
 
 
 def _read_lines(path: str) -> list[str]:
@@ -908,7 +1076,7 @@ def fetch_snapshot(target: str, source: str, archive: str, digest: str) -> None:
     fd, temporary = tempfile.mkstemp(dir=archive, prefix=".copy-")
     try:
         with os.fdopen(fd, "w+b") as out:
-            subprocess.run(  # noqa: S603  # vetted ssh argv list
+            subprocess.run(  # noqa: S603 -- vetted ssh argv list
                 [*base(target), target, sh(t"cat < {original}")],
                 stdin=subprocess.DEVNULL,
                 stdout=out,

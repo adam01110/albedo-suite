@@ -290,7 +290,7 @@ pub fn handle_publish_acp_overlay(
   digest: acp.Digest,
   generation: Int,
   candidate: Option(acp_session.Candidate),
-  reply: Subject(Result(Nil, acp_session.Failure)),
+  reply: Subject(Result(List(String), acp_session.Failure)),
   signals: Signals(message),
 ) -> actor.Next(State(message), message) {
   let pending =
@@ -304,7 +304,7 @@ pub fn handle_publish_acp_overlay(
         || session_shared.replacing_kernel(state),
     )
   {
-    acp_session.AlreadyCurrent -> session_shared.answer(state, reply, Ok(Nil))
+    acp_session.AlreadyCurrent -> session_shared.answer(state, reply, Ok([]))
     acp_session.Refuse ->
       session_shared.answer(state, reply, Error(acp_session.Busy))
     acp_session.Install ->
@@ -317,7 +317,7 @@ fn install_acp_overlay(
   digest: acp.Digest,
   generation: Int,
   candidate: Option(acp_session.Candidate),
-  reply: Subject(Result(Nil, acp_session.Failure)),
+  reply: Subject(Result(List(String), acp_session.Failure)),
   signals: Signals(message),
 ) -> actor.Next(State(message), message) {
   let published = case candidate {
@@ -341,7 +341,7 @@ fn install_acp_overlay(
       let #(state, outcome) =
         session_extensions.reload(state, "editor MCP overlay replaced")
       case outcome {
-        Ok(_) -> {
+        Ok(reloaded) -> {
           acp_attachments.reloaded(state.info.id)
           session_shared.answer(
             session_state.State(
@@ -349,7 +349,7 @@ fn install_acp_overlay(
               blocked_until: 0,
             ),
             reply,
-            Ok(Nil),
+            Ok(reloaded.warnings),
           )
         }
         Error(reason) ->

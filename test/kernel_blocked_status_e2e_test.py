@@ -65,7 +65,7 @@ class BlockedStatusTests(unittest.TestCase):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return seen
-                time.sleep(min(0.05, remaining))
+                time.sleep(min(0.05, remaining))  # noqa: AL030 -- bounded polling under a deadline
                 continue
             seen.extend(batch["events"])
 

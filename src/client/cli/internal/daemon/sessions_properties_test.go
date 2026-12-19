@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"albedo/cli/internal/daemon/protocol"
-	"albedo/cli/internal/testwire"
+	"albedo/cli/internal/testutil/testwire"
 )
 
 // Discovery suite: one session reached through two read paths. GET /sessions

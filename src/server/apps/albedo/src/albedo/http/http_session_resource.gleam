@@ -12,6 +12,7 @@ import albedo/http/http_transcript
 import albedo/http/http_wire
 import albedo/observation/events
 import albedo/refusal
+import albedo/runtime
 import albedo/session
 import albedo/session/side_question
 import albedo/session/turn
@@ -21,16 +22,20 @@ import albedo/usage/session_cost
 import albedo_sdk/history
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/storage
-import albedo_sdk/store
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 
 /// ACP attachment state is read only for sessions with a durable ACP marker.
-fn acp_field(ledger: store.Store, id: String) -> List(#(String, json.Json)) {
-  case history.acp_marker(storage.host(ledger), id) {
-    Ok(Some(_)) -> http_acp.state_field(id)
+/// Sign-ins are read for the captured session's workspace.
+fn acp_field(
+  host: runtime.Runtime,
+  info: conversation.Info,
+) -> List(#(String, json.Json)) {
+  case history.acp_marker(storage.host(runtime.ledger(host)), info.id) {
+    Ok(Some(_)) ->
+      http_acp.resource_field(runtime.installed(host), info.id, info.cwd)
     _ -> []
   }
 }
@@ -113,10 +118,11 @@ pub fn status(
 
 pub fn encode(
   secret: String,
-  ledger: store.Store,
+  host: runtime.Runtime,
   capture: session.Capture,
   tail: Int,
 ) -> Result(json.Json, sdk_http_api.Failure) {
+  let ledger = runtime.ledger(host)
   use provenance <- result.try(
     conversation.creation(ledger, capture.info.id)
     |> result.map_error(refusal.unavailable),
@@ -178,7 +184,7 @@ pub fn encode(
   let summary =
     list.append(
       http_wire.summary_fields(capture),
-      list.append(acp_field(ledger, capture.info.id), [
+      list.append(acp_field(host, capture.info), [
         #("session_cost_usd", json.nullable(cost, json.float)),
         #(
           "session_tool_calls",

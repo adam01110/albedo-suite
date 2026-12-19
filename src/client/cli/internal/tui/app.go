@@ -5,18 +5,39 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"slices"
-
-	"albedo/cli/internal/attach"
-	"albedo/cli/internal/config"
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/terminalclient"
-
-	"albedo/cli/internal/tui/agents"
-	"albedo/cli/internal/tui/chrome"
+	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/attach"
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/platform/config"
+	"albedo/cli/internal/terminalclient"
+	"albedo/cli/internal/terminalclient/chrome"
+	"albedo/cli/internal/terminalclient/widgets"
+	"albedo/cli/internal/terminalui"
+	"albedo/cli/internal/tui/screens/agents"
+	contextscreen "albedo/cli/internal/tui/screens/inspect/context"
+	"albedo/cli/internal/tui/screens/inspect/page"
+	"albedo/cli/internal/tui/screens/inspect/quota"
+	"albedo/cli/internal/tui/screens/inspect/usage"
+	"albedo/cli/internal/tui/screens/pickers/folder"
+	"albedo/cli/internal/tui/screens/pickers/folder/transfer"
+	modelpicker "albedo/cli/internal/tui/screens/pickers/model"
+	"albedo/cli/internal/tui/screens/pickers/personas"
+	sessionlist "albedo/cli/internal/tui/screens/pickers/sessions"
+	"albedo/cli/internal/tui/screens/pickers/tree"
+	"albedo/cli/internal/tui/screens/screenstate"
+	"albedo/cli/internal/tui/screens/settings"
+	"albedo/cli/internal/tui/screens/settings/accounts"
+	"albedo/cli/internal/tui/screens/settings/extensions"
+	"albedo/cli/internal/tui/screens/settings/fields"
+	"albedo/cli/internal/tui/screens/settings/integrations/discord"
+	"albedo/cli/internal/tui/screens/settings/integrations/webhooks"
 )
 
 type AppState = terminalclient.Route
@@ -56,10 +77,10 @@ type Workspace struct {
 	SettingsETags    map[string]string
 	pendingBySession map[string]pendingSessionIntents
 	pendingCreations map[string]pendingOperation
-	Tick             TickFunc
+	Tick             screenstate.TickFunc
 	openBrowser      func(url string)
 	// cd is the /cd question while it is open or its move goes on.
-	cd *cdQuestion
+	cd *transfer.Question
 	// attachedTo is a moved session's new daemon while its view is open; it
 	// takes every message until it quits.
 	attachedTo *attachedApp
@@ -75,28 +96,28 @@ type Workspace struct {
 	CommandCatalog []daemon.SessionCommand
 	// signIns are the daemon's sign-ins, read once for their terms warnings.
 	signIns          []daemon.SignIn
-	Usage            UsageModel
-	Quota            QuotaModel
-	ContextInspector ContextInspectorModel
-	ConfigPage       ConfigPageModel
-	Settings         settingsIndex
+	Usage            usage.Model
+	Quota            quota.Model
+	ContextInspector contextscreen.Model
+	ConfigPage       fields.Model
+	Settings         settings.Index
 	settingsPath     []AppState
-	CapabilityPage   CapabilityPageModel
-	WebhooksPage     WebhooksPageModel
-	ExtensionPicker  ExtensionPickerModel
-	TreePicker       TreePickerModel
-	DiscordPage      DiscordPageModel
-	ModelPicker      ModelPickerModel
-	FolderPicker     FolderPicker
-	PageView         PageViewModel
-	Login            LoginModel
+	CapabilityPage   extensions.CapabilityPage
+	WebhooksPage     webhooks.Model
+	ExtensionPicker  extensions.Picker
+	TreePicker       tree.Model
+	DiscordPage      discord.Model
+	ModelPicker      modelpicker.Picker
+	FolderPicker     folder.Picker
+	PageView         page.Model
+	Login            accounts.Model
 	Agents           agents.Model
-	PersonaPicker    PickerModel
-	PersonasPage     PersonasPageModel
+	PersonaPicker    personas.Picker
+	PersonasPage     personas.PageModel
 	// listedFilter is the filter the last listing was asked under.
 	listedFilter   daemon.SessionFilter
 	Chat           ChatModel
-	SessionPicker  SessionViewer
+	SessionPicker  sessionlist.Viewer
 	Width          int
 	Height         int
 	State          AppState
@@ -104,15 +125,7 @@ type Workspace struct {
 	// folderReturn is the screen the folder picker goes back to.
 	folderReturn AppState
 
-	personaWorkspace   string
 	personaReturnState AppState
-	personaLoading     bool
-	personaChanging    bool
-	personaForSession  bool
-	personaDefaults    bool
-	personaGen         int
-	personaSession     daemon.Session
-	personaError       string
 	personasPageReturn AppState
 
 	titleMode   titleMode
@@ -143,25 +156,15 @@ type Workspace struct {
 
 func (m *Workspace) newChatModel(session *daemon.Session) ChatModel {
 	chat := NewChatModel(session, daemon.NewChatClient(m.Conn, session.ID))
-	chat.artifactConn = m.Conn
-	chat.openBrowser = m.openBrowser
-	chat.termsFor = m.termsFor
+	pending := m.pendingBySession[session.ID]
+	delete(m.pendingBySession, session.ID)
+	chat.attachWorkspace(m.Conn, m.openBrowser, m.termsFor, m.UI, m.Notices, m.Graphemes, pending)
 	chat.notifyTitle = func() string {
 		if m.ActiveSession != nil && m.ActiveSession.ID == session.ID {
 			return m.ActiveSession.Title
 		}
 		return session.Title
 	}
-	if pending, ok := m.pendingBySession[session.ID]; ok {
-		chat.pendingUsers = slices.Clone(pending.users)
-		chat.pendingContinuations = maps.Clone(pending.continuations)
-		delete(m.pendingBySession, session.ID)
-	}
-	chat.Flags.AssistantName = m.UI.AssistantName
-	chat.Flags.Thinking = m.UI.Thinking
-	chat.Flags.Tools = m.UI.Tools
-	chat.Notices = slices.Clone(m.Notices)
-	chat.graphemes = m.Graphemes
 	m.Notices = nil
 	return chat
 }
@@ -182,12 +185,8 @@ func NewWorkspace(conn *daemon.Connection, bootstrap Bootstrap, initialSession *
 	}
 
 	// Seed the shared owner before constructing a screen that reads preferences.
-	m.SessionPicker = NewSessionViewer(workspace)
-	m.SessionPicker.Fetch = func(id, older string) (*daemon.HistoryPage, error) {
-		return daemon.NewChatClient(conn, id).HistoryWindow(context.Background(), older, 16)
-	}
-	baseFilter := prefs.sessionFilter()
-	m.SessionPicker.Filter = baseFilter.Chips(daemon.SessionFilter{})
+	baseFilter := fields.CurrentPreferences().SessionFilterValue()
+	m.SessionPicker = sessionlist.ForWorkspace(conn, workspace, func() daemon.SessionFilter { return fields.CurrentPreferences().SessionFilterValue() })
 	m.listedFilter = baseFilter
 	m.SettingsETags = maps.Clone(bootstrap.Settings.ETags)
 	m.applySessionList(bootstrap.Sessions)
@@ -195,7 +194,7 @@ func NewWorkspace(conn *daemon.Connection, bootstrap Bootstrap, initialSession *
 	switch {
 	case needsLogin:
 		m.State = AppStateLogin
-		m.Login = NewLoginModel(conn, "", openBrowser)
+		m.Login = accounts.New(conn, "", openBrowser)
 	case initialSession != nil:
 		m.State = AppStateChat
 		m.Chat = m.newChatModel(m.ActiveSession)
@@ -212,7 +211,7 @@ func NewLoginWorkspace(conn *daemon.Connection, bootstrap Bootstrap, workspace, 
 	m := NewWorkspace(conn, bootstrap, nil, workspace, false, openBrowser)
 	m.State = AppStateLogin
 	m.StandaloneLogin = true
-	m.Login = NewLoginModel(conn, nameHint, openBrowser)
+	m.Login = accounts.New(conn, nameHint, openBrowser)
 	return m
 }
 
@@ -311,7 +310,7 @@ func (m *Workspace) handleCoreWorkspaceMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	case tea.ModeReportMsg:
 		m.handleModeReportMsg(msg)
 		return nil, true
-	case SessionDeleteMsg:
+	case sessionlist.DeleteMsg:
 		return m.handleSessionDeleteMsg(msg), true
 	case commandCatalogLoadedMsg:
 		m.handleCommandCatalogLoadedMsg(msg)
@@ -328,19 +327,12 @@ func (m *Workspace) handleCoreWorkspaceMsgs(msg tea.Msg) (tea.Cmd, bool) {
 }
 
 func (m *Workspace) handleModeReportMsg(msg tea.ModeReportMsg) {
-	// the reply Bubble Tea switches to grapheme widths on
-	if msg.Mode != ansi.ModeUnicodeCore {
-		return
-	}
-	switch msg.Value {
-	case ansi.ModeReset, ansi.ModeSet, ansi.ModePermanentlySet:
+	if m.Chat.recognizeGraphemes(msg) {
 		m.Graphemes = true
-		m.Chat.graphemes = true
-	case ansi.ModeNotRecognized, ansi.ModePermanentlyReset:
 	}
 }
 
-func (m *Workspace) handleSessionDeleteMsg(msg SessionDeleteMsg) tea.Cmd {
+func (m *Workspace) handleSessionDeleteMsg(msg sessionlist.DeleteMsg) tea.Cmd {
 	if m.State != AppStateSessionPicker || !m.SessionPicker.ArchiveView || m.ActiveSession != nil && m.ActiveSession.ID == msg.ID {
 		return nil
 	}
@@ -351,15 +343,13 @@ func (m *Workspace) handleModelPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case ChatOpenModelPickerMsg:
 		return m.openModelPicker(), true
-	case ModelPickerSelectMsg:
-		m.ModelPicker.Close()
-		m.ModelPicker.Saving = true
-		m.ModelPicker.Error = ""
+	case modelpicker.SelectMsg:
+		m.ModelPicker.BeginSelection()
 		m.ModelGen++
 		return m.changeModelAccessCmd(msg.Model, msg.Provider, msg.Effort, new(msg.CyberAccess), msg.MakeDefault, m.ModelGen), true
-	case ModelPickerCapsMsg:
+	case modelpicker.CapsMsg:
 		return m.saveCapsCmd(msg), true
-	case modelCapsSavedMsg:
+	case modelpicker.CapsSavedMsg:
 		if msg.Err == nil {
 			if m.SettingsETags == nil {
 				m.SettingsETags = map[string]string{}
@@ -384,10 +374,7 @@ func (m *Workspace) handleCommandCatalogLoadedMsg(msg commandCatalogLoadedMsg) {
 		return
 	}
 	m.CommandCatalog = msg.Commands
-	m.Chat.CommandMenu.Catalog = msg.Commands
-	if m.ActiveSession != nil {
-		m.Chat.syncLayout()
-	}
+	m.Chat.applyCommandCatalog(msg.Commands, m.ActiveSession != nil)
 }
 
 func (m *Workspace) handleSettingsAndOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
@@ -399,27 +386,27 @@ func (m *Workspace) handleSettingsAndOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
 
 func (m *Workspace) handleSettingsMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
-	case refreshSettingsPanesMsg:
-		return m.loadSettingsPanes(), true
-	case settingsPanesMsg:
-		m.handleSettingsPanesMsg(msg)
+	case settings.RefreshPanesMsg:
+		return m.Settings.LoadPanes(m.Conn, m.ActiveSession != nil), true
+	case settings.PanesMsg:
+		m.Settings.AcceptPanes(msg, m.ActiveSession != nil)
 		return nil, true
-	case openToolAccountMsg:
-		if m.State == AppStateConfigPage && msg.owner == m.ConfigPage.paneOwner && m.ConfigPage.hasAccount {
-			return m.openToolAccount(msg.owner), true
+	case fields.OpenToolAccountMsg:
+		if m.State == AppStateConfigPage && m.ConfigPage.AllowsAccount(msg.Owner) {
+			return m.openToolAccount(msg.Owner), true
 		}
 		return nil, true
-	case openSettingsMsg:
+	case settings.OpenMsg:
 		return m.openSettings(), true
-	case closeSettingsMsg:
+	case settings.CloseMsg:
 		if m.State == AppStateSettings {
 			m.State = m.settingsReturn
 			m.settingsPath = nil
 		}
 		return nil, true
-	case settingsDestination:
+	case settings.Destination:
 		return m.openSettingsDestination(msg), true
-	case ChatOpenConfigPageMsg:
+	case fields.OpenMsg:
 		return m.openConfigPage(), true
 	}
 	return nil, false
@@ -427,16 +414,16 @@ func (m *Workspace) handleSettingsMsgs(msg tea.Msg) (tea.Cmd, bool) {
 
 func (m *Workspace) handleExtensionOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
-	case ChatOpenExtensionPickerMsg:
+	case extensions.OpenPickerMsg:
 		return m.openExtensionPicker(), true
-	case ChatOpenWebhooksPageMsg:
+	case webhooks.OpenMsg:
 		if m.ActiveSession != nil {
-			m.WebhooksPage = NewWebhooksPageModel(m.Conn, m.ActiveSession.ID)
+			m.WebhooksPage = webhooks.New(m.Conn, m.ActiveSession.ID)
 			return m.openScreen(AppStateWebhooksPage, &m.WebhooksPage), true
 		}
-	case ChatOpenDiscordPageMsg:
+	case discord.OpenMsg:
 		if m.ActiveSession != nil {
-			m.DiscordPage = NewDiscordPageModel(m.Conn, m.ActiveSession.ID)
+			m.DiscordPage = discord.New(m.Conn, m.ActiveSession.ID)
 			return m.openScreen(AppStateDiscordPage, &m.DiscordPage), true
 		}
 	case ChatOpenAgentsMsg:
@@ -454,21 +441,6 @@ func (m *Workspace) handleExtensionOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
-func (m *Workspace) handleSettingsPanesMsg(msg settingsPanesMsg) {
-	if msg.gen != m.Settings.generation {
-		return
-	}
-	if msg.err == nil || msg.panes != nil {
-		m.Settings.panes = msg.panes
-		m.Settings.setDestinations(m.ActiveSession != nil)
-	}
-	if msg.err != nil {
-		m.Settings.problem = "couldn’t load extension panes: " + msg.err.Error()
-	} else {
-		m.Settings.problem = ""
-	}
-}
-
 func (m *Workspace) handleFolderAndCloseMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	if cmd, handled := m.handleFolderMsgs(msg); handled {
 		return cmd, true
@@ -480,18 +452,18 @@ func (m *Workspace) handleFolderMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case ChatOpenFolderPickerMsg:
 		return m.openFolderPicker(msg.Retry), true
-	case FolderMovedMsg:
+	case folder.MovedMsg:
 		return m.moved(msg), true
-	case FolderPickerCancelMsg:
+	case folder.CancelMsg:
 		m.FolderPicker.Close()
 		m.State = m.folderReturn
 		return nil, true
-	case SessionFoldersMsg:
+	case sessionlist.FoldersMsg:
 		return m.openFolderBrowser(msg.Query), true
-	case FolderOpenSessionMsg:
+	case folder.OpenSessionMsg:
 		m.FolderPicker.Close()
 		return m.openSession(msg.Session), true
-	case FolderNewSessionMsg:
+	case folder.NewSessionMsg:
 		m.FolderPicker.Close()
 		return m.newSessionCmdFor(msg.Workspace), true
 	}
@@ -506,35 +478,35 @@ func (m *Workspace) handleScreenDoneMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	case agents.AttachMsg:
 		return m.handleAgentsAttachMsg(msg), true
-	case ModelPickerCancelMsg:
+	case modelpicker.CancelMsg:
 		m.ModelPicker.Close()
 		m.State = AppStateChat
 		return nil, true
-	case WebhooksPageDoneMsg, DiscordPageDoneMsg, ExtensionPickerDoneMsg,
-		TreeCancelMsg, ContextDoneMsg, CapabilityPageDoneMsg, PageCancelMsg,
-		QuotaCancelMsg, UsageCancelMsg:
+	case webhooks.DoneMsg, discord.DoneMsg, extensions.ExtensionPickerDoneMsg,
+		tree.CancelMsg, contextscreen.DoneMsg, extensions.CapabilityPageDoneMsg, page.CancelMsg,
+		quota.CancelMsg, usage.CancelMsg:
 		if !m.restoreSettings() {
 			m.State = AppStateChat
 		}
 		return nil, true
-	case PersonasPageDoneMsg:
-		if m.State == AppStatePersonasPage && msg.Gen == m.PersonasPage.Generation {
+	case personas.PageDoneMsg:
+		if m.State == AppStatePersonasPage && m.PersonasPage.MatchesGeneration(msg.Gen) {
 			m.State = m.personasPageReturn
 		}
 		return nil, true
-	case ConfigPageDoneMsg:
+	case fields.DoneMsg:
 		if !m.restoreSettings() {
 			m.State = AppStateChat
 		}
 		return m.refreshSettingsCmd(), true
-	case ExtensionPickerChangedMsg:
+	case extensions.ExtensionPickerChangedMsg:
 		m.CatalogGen++
 		cmd := m.loadCommandCatalogCmd(m.CatalogGen)
 		if len(m.settingsPath) > 0 {
-			cmd = tea.Batch(cmd, m.loadSettingsPanes())
+			cmd = tea.Batch(cmd, m.Settings.LoadPanes(m.Conn, m.ActiveSession != nil))
 		}
 		return cmd, true
-	case CapabilityPageChangedMsg:
+	case extensions.CapabilityPageChangedMsg:
 		m.CatalogGen++
 		return m.loadCommandCatalogCmd(m.CatalogGen), true
 	}
@@ -563,11 +535,11 @@ func (m *Workspace) handleTreeMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return m.openTreePicker(false), true
 	case ChatOpenForkPickerMsg:
 		return m.openTreePicker(true), true
-	case TreeRewindSuccessMsg:
+	case tree.RewindSuccessMsg:
 		return m.handleTreeRewindSuccessMsg(msg), true
 	case TreeRewindReloadMsg:
 		return m.handleTreeRewindReloadMsg(msg), true
-	case TreeForkSuccessMsg:
+	case tree.ForkSuccessMsg:
 		if m.State != AppStateTreePicker || msg.Generation != m.TreePicker.Generation {
 			return nil, true
 		}
@@ -576,7 +548,7 @@ func (m *Workspace) handleTreeMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
-func (m *Workspace) handleTreeRewindSuccessMsg(msg TreeRewindSuccessMsg) tea.Cmd {
+func (m *Workspace) handleTreeRewindSuccessMsg(msg tree.RewindSuccessMsg) tea.Cmd {
 	if m.State != AppStateTreePicker || msg.Generation != m.TreePicker.Generation || m.ActiveSession == nil {
 		return nil
 	}
@@ -597,20 +569,18 @@ func (m *Workspace) handlePageAndInspectorMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return m.handleSideQuestionOpenMsg(msg), true
 	case ChatOpenContextInspectorMsg:
 		return m.openContextInspector(), true
-	case ChatOpenCapabilityPageMsg:
+	case extensions.OpenCapabilityMsg:
 		if m.ActiveSession != nil {
-			m.CapabilityPage = NewCapabilityPageModel(m.Conn, m.ActiveSession.ID, msg.Kind)
-			m.CapabilityPage.openBrowser = m.openBrowser
+			m.CapabilityPage = extensions.NewCapabilityPageWithBrowser(m.Conn, m.ActiveSession.ID, msg.Kind, m.openBrowser)
 			return m.openScreen(AppStateCapabilityPage, &m.CapabilityPage), true
 		}
 	case ChatOpenPageMsg:
 		if m.ActiveSession != nil {
-			m.PageView = NewPageViewModel(m.Conn, m.ActiveSession.ID, msg.Command)
+			m.PageView = page.New(m.Conn, m.ActiveSession.ID, msg.Command)
 			return m.openScreen(AppStatePageView, &m.PageView), true
 		}
-	case PageViewChangedMsg:
-		m.Chat.statusRevision++
-		return m.Chat.statusCmd(), true
+	case page.ChangedMsg:
+		return m.Chat.refreshStatusAfterChange(), true
 	}
 	return nil, false
 }
@@ -625,16 +595,14 @@ func (m *Workspace) handleTreeRewindReloadMsg(msg TreeRewindReloadMsg) tea.Cmd {
 	if msg.Outcome.Summary != "" {
 		note += " Summary added."
 	}
-	draft := m.Chat.TextArea.Value()
+	draft := m.Chat.currentDraft().text
 	cmd := m.setChatSession(msg.Session, false)
 	m.afterReset = note
-	// A draft the person was writing outranks the message taken back.
-	switch {
-	case draft != "":
-		m.Chat.TextArea.SetValue(draft)
-	case msg.Outcome.HasInput:
-		m.Chat.TextArea.SetValue(msg.Outcome.Input)
+	var returned string
+	if msg.Outcome.HasInput {
+		returned = msg.Outcome.Input
 	}
+	m.Chat.restoreComposer(draft, returned)
 	return cmd
 }
 
@@ -653,115 +621,92 @@ func (m *Workspace) handleSideQuestionOpenMsg(msg ChatSideQuestionOpenMsg) tea.C
 	return m.openSession(msg.Session)
 }
 
+func (m *Workspace) personaPickerReady(gen int) bool {
+	return m.State == AppStatePersonaPicker && gen == m.PersonaPicker.Generation()
+}
+
+func (m *Workspace) personaPickerSessionReady(gen int, sessionID string) bool {
+	return m.personaPickerReady(gen) && m.ActiveSession != nil && m.ActiveSession.ID == sessionID
+}
+
 func (m *Workspace) handlePersonaPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
-	case personasLoadedMsg:
-		return m.handlePersonasLoadedMsg(msg), true
-	case personaSelectedMsg:
-		return m.handlePersonaSelectedMsg(msg), true
-	case sessionPersonaUpdatedMsg:
-		if m.State != AppStatePersonaPicker || !m.personaForSession || !m.personaChanging || msg.Gen != m.personaGen ||
-			m.ActiveSession == nil || msg.SessionID != m.ActiveSession.ID {
+	case personas.LoadFailedMsg:
+		if m.personaPickerReady(msg.Gen) {
+			m.handlePersonaLoadFailed(msg)
+		}
+		return nil, true
+	case personas.NewSessionMsg:
+		if !m.personaPickerReady(msg.Gen) {
 			return nil, true
 		}
-		m.personaChanging = false
-		if msg.Err != nil {
-			m.personaError = "Could not change persona: " + msg.Err.Error()
-			return m.refusedConfigurationCmd(msg.Err), true
+		m.State = m.personaReturnState
+		m.SessionGen++
+		return m.createSessionCmd(m.SessionGen, msg.Workspace, msg.PersonaID), true
+	case personas.CancelMsg:
+		m.handlePersonaCancel(msg)
+		return nil, true
+	case personas.SessionUpdatedMsg:
+		if !m.personaPickerSessionReady(msg.Gen, msg.Session.ID) {
+			return nil, true
 		}
-		m.personaForSession = false
 		return m.setChatSession(msg.Session, false), true
+	case personas.SessionUpdateFailedMsg:
+		if !m.personaPickerSessionReady(msg.Gen, msg.SessionID) {
+			return nil, true
+		}
+		return m.refusedConfigurationCmd(msg.Err), true
 	}
 	return nil, false
 }
 
-func (m *Workspace) handlePersonasLoadedMsg(msg personasLoadedMsg) tea.Cmd {
-	if m.State != AppStatePersonaPicker || !m.personaLoading || msg.ForSession != m.personaForSession || msg.Gen != m.personaPickerGen() {
-		return nil
+func (m *Workspace) handlePersonaCancel(msg personas.CancelMsg) {
+	if !m.personaPickerReady(msg.Gen) || m.PersonaPicker.Changing() {
+		return
 	}
-	m.personaLoading = false
-	if msg.Err != nil {
-		if m.personaForSession {
-			m.personaForSession = false
-			m.State = AppStateChat
-			m.Chat.AddError("Could not load personas: " + msg.Err.Error())
-		} else {
-			m.State = AppStateSessionPicker
-			m.Notices.AddError("Could not load personas: " + msg.Err.Error())
-		}
-		return nil
-	}
-	if len(msg.Personas) == 0 && !m.personaForSession {
-		m.State = m.personaReturnState
-		return m.createSessionCmd(m.SessionGen, m.personaWorkspace, "")
-	}
-	items := []PickerItem{{ID: "", Label: "No persona", Detail: "Use the standard instructions"}}
-	for _, p := range msg.Personas {
-		detail := p.Description
-		if p.Model != nil {
-			detail += " · " + *p.Model
-		}
-		items = append(items, PickerItem{ID: p.ID, Label: p.Name, Detail: detail})
-	}
-	title := "Choose a persona for the new session"
-	if m.personaForSession {
-		title = "Choose a persona for this session"
-		for i, persona := range msg.Personas {
-			if m.personaSession.HasPromptSource(persona) {
-				items[i+1].Detail += " · current"
-			}
-		}
-	}
-	m.PersonaPicker = NewPickerModel(title, items, true, "")
-	m.PersonaPicker.SetSize(m.Width, m.Height)
-	return m.PersonaPicker.Init()
-}
-
-func (m *Workspace) handlePersonaSelectedMsg(msg personaSelectedMsg) tea.Cmd {
-	if m.State != AppStatePersonaPicker || m.personaLoading || m.personaChanging || msg.ForSession != m.personaForSession || msg.Gen != m.personaPickerGen() {
-		return nil
-	}
-	if m.personaForSession {
-		if m.ActiveSession == nil || m.ActiveSession.ID != m.personaSession.ID {
-			return nil
-		}
-		m.personaChanging = true
-		m.personaError = ""
-		// Invalidate choices queued before the mutation, even if it fails.
-		m.personaGen++
-		gen, conn, session, defaults := m.personaGen, m.Conn, m.personaSession, m.personaDefaults && msg.ID != ""
-		return func() tea.Msg {
-			updated, err := daemon.SelectSessionPersona(context.Background(), conn, session, msg.ID, defaults)
-			return sessionPersonaUpdatedMsg{Session: updated, Err: err, Gen: gen, SessionID: session.ID}
-		}
+	if !msg.ForSession {
+		m.SessionGen++
 	}
 	m.State = m.personaReturnState
-	m.SessionGen++
-	return m.createSessionCmd(m.SessionGen, m.personaWorkspace, msg.ID)
+}
+
+func (m *Workspace) handlePersonaLoadFailed(msg personas.LoadFailedMsg) {
+	if msg.ForSession {
+		m.State = AppStateChat
+		m.Chat.AddError("Could not load personas: " + msg.Err.Error())
+		return
+	}
+	m.State = AppStateSessionPicker
+	m.Notices.AddError("Could not load personas: " + msg.Err.Error())
 }
 
 func (m *Workspace) handleLoginAndPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case ChatOpenLoginMsg:
 		return m.openLogin(msg.Name), true
-	case LoginCancelMsg:
+	case accounts.CancelMsg:
 		return m.handleLoginCancelMsg(), true
-	case LoginDoneMsg:
-		if m.State != AppStateLogin || msg.Gen != m.Login.Generation {
+	case accounts.OpenMCPMsg:
+		if m.ActiveSession == nil {
+			return func() tea.Msg { return accounts.MCPNeedsSessionMsg{} }, true
+		}
+		return func() tea.Msg { return extensions.OpenCapabilityMsg{Kind: "mcp"} }, true
+	case accounts.DoneMsg:
+		if m.State != AppStateLogin || !m.Login.MatchesGeneration(msg.Gen) {
 			return nil, true
 		}
 		cleanup := m.Login.Close()
-		if len(m.Login.SignIns) > 0 {
-			m.signIns = m.Login.SignIns
+		if catalog := m.Login.SignInCatalog(); len(catalog) > 0 {
+			m.signIns = catalog
 		}
 		m.ProfileGen++
 		if m.restoreSettings() {
-			return tea.Batch(cleanup, m.refreshSettingsCmd(), m.loadSettingsPanes()), true
+			return tea.Batch(cleanup, m.refreshSettingsCmd(), m.Settings.LoadPanes(m.Conn, m.ActiveSession != nil)), true
 		}
 		return tea.Batch(cleanup, m.loadProfilesCmd(msg.Name, m.ProfileGen)), true
-	case PickerSelectMsg:
+	case widgets.PickerSelectMsg:
 		return m.handleSessionPickerSelectMsg(msg)
-	case PickerCancelMsg:
+	case widgets.PickerCancelMsg:
 		return m.handleWorkspacePickerCancelMsg()
 	}
 	return nil, false
@@ -771,7 +716,7 @@ func (m *Workspace) handleLoginCancelMsg() tea.Cmd {
 	cleanup := m.Login.Close()
 	m.ProfileGen++
 	if m.restoreSettings() {
-		return tea.Batch(cleanup, m.refreshSettingsCmd(), m.loadSettingsPanes())
+		return tea.Batch(cleanup, m.refreshSettingsCmd(), m.Settings.LoadPanes(m.Conn, m.ActiveSession != nil))
 	}
 	// /login may have removed providers even when it ends without a choice.
 	if m.StandaloneLogin {
@@ -786,7 +731,7 @@ func (m *Workspace) handleLoginCancelMsg() tea.Cmd {
 	return tea.Batch(cleanup, m.SessionPicker.Init(), m.loadSessionsCmd(m.SessionGen))
 }
 
-func (m *Workspace) handleSessionPickerSelectMsg(msg PickerSelectMsg) (tea.Cmd, bool) {
+func (m *Workspace) handleSessionPickerSelectMsg(msg widgets.PickerSelectMsg) (tea.Cmd, bool) {
 	if m.State != AppStateSessionPicker {
 		return nil, false
 	}
@@ -814,20 +759,6 @@ func (m *Workspace) handleSessionPickerSelectMsg(msg PickerSelectMsg) (tea.Cmd, 
 }
 
 func (m *Workspace) handleWorkspacePickerCancelMsg() (tea.Cmd, bool) {
-	if m.State == AppStatePersonaPicker {
-		if m.personaChanging {
-			return nil, true
-		}
-		if m.personaForSession {
-			m.personaForSession = false
-			m.personaGen++
-		} else {
-			m.SessionGen++
-		}
-		m.State = m.personaReturnState
-		m.personaLoading = false
-		return nil, true
-	}
 	if m.State == AppStateSessionPicker {
 		if m.SessionPicker.ArchiveView {
 			m.SessionPicker.CloseArchive()
@@ -842,71 +773,15 @@ func (m *Workspace) handleWorkspacePickerCancelMsg() (tea.Cmd, bool) {
 	return nil, false
 }
 
-func (m *Workspace) personaPickerGen() int {
-	if m.personaForSession {
-		return m.personaGen
-	}
-	return m.SessionGen
-}
-
-func (m *Workspace) personaPickerInput(msg tea.Msg) tea.Cmd {
-	if m.personaChanging {
-		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
-			return tea.Quit
-		}
-		return nil
-	}
-	if m.personaLoading {
-		if key, ok := msg.(tea.KeyPressMsg); ok {
-			switch key.String() {
-			case "esc", "ctrl+c", "ctrl+d":
-				return func() tea.Msg { return PickerCancelMsg{} }
-			}
-		}
-		return nil
-	}
-	if key, ok := msg.(tea.KeyPressMsg); ok && m.personaForSession && key.String() == "ctrl+o" {
-		m.personaDefaults = !m.personaDefaults
-		return nil
-	}
-	next, cmd := m.PersonaPicker.Update(msg)
-	m.PersonaPicker = next
-	if cmd == nil {
-		return nil
-	}
-	gen, forSession := m.personaPickerGen(), m.personaForSession
-	return func() tea.Msg {
-		result := cmd()
-		if choice, ok := result.(PickerSelectMsg); ok {
-			return personaSelectedMsg{ID: choice.ID, Gen: gen, ForSession: forSession}
-		}
-		return result
-	}
-}
-
 func (m *Workspace) chatInput(msg tea.Msg) tea.Cmd {
-	var cmd tea.Cmd
-	beforePending := len(m.Chat.pendingUsers)
-	before := m.Chat.Flags
-	m.Chat, cmd = m.Chat.Update(msg)
-	if len(m.Chat.pendingUsers) > beforePending {
+	cmd, submitted, patch := m.Chat.updateWorkspaceInput(msg)
+	if submitted {
 		m.ClearNotices()
 	}
-	if m.Chat.Flags.Thinking != before.Thinking || m.Chat.Flags.Tools != before.Tools {
-		draft := m.Chat.Flags
-		m.Chat.Flags = before
-		if !m.UISaving {
-			m.UISaving = true
-			m.SettingsGen++
-			patch := daemon.UIPreferencesPatch{}
-			if draft.Thinking != before.Thinking {
-				patch.Thinking = &draft.Thinking
-			}
-			if draft.Tools != before.Tools {
-				patch.Tools = &draft.Tools
-			}
-			cmd = tea.Batch(cmd, m.patchUICmd("", patch, m.SettingsGen))
-		}
+	if patch != nil && !m.UISaving {
+		m.UISaving = true
+		m.SettingsGen++
+		cmd = tea.Batch(cmd, m.patchUICmd("", *patch, m.SettingsGen))
 	}
 	return cmd
 }
@@ -930,11 +805,11 @@ func (m *Workspace) mount() {
 	sessions.Page = nil
 	sessions.Draw = func(render chrome.FooterRenderer) string {
 		base := m.sessionsPageWithFooter(render).Render(m.Width, m.Height, pageTheme())
-		return m.SessionPicker.filterOverlay(base)
+		return m.SessionPicker.FilterOverlay(base)
 	}
-	folders := terminalclient.BindPage(&m.FolderPicker)
-	folders.Page = nil
-	folders.Draw = func(render chrome.FooterRenderer) string {
+	folderPane := terminalclient.BindPage(&m.FolderPicker)
+	folderPane.Page = nil
+	folderPane.Draw = func(render chrome.FooterRenderer) string {
 		return m.FolderPicker.PageWithFooter(render).Render(m.Width, m.Height, pageTheme())
 	}
 	m.Client = terminalclient.New(m, [terminalclient.RouteCount]terminalclient.Screen{
@@ -961,15 +836,572 @@ func (m *Workspace) mount() {
 				return cmd
 			},
 		},
-		terminalclient.Folders:      folders,
+		terminalclient.Folders:      folderPane,
 		terminalclient.Quota:        terminalclient.BindPage(&m.Quota),
 		terminalclient.Usage:        terminalclient.BindPage(&m.Usage),
 		terminalclient.PersonasPage: terminalclient.BindPage(&m.PersonasPage),
 		terminalclient.PersonaPicker: {
-			Keys:   m.personaPickerKeys,
-			Draw:   m.personaPickerView,
-			Input:  m.personaPickerInput,
+			Keys:   func(w int, r chrome.FooterRenderer) string { return m.PersonaPicker.Keys(w, r) },
+			Draw:   func(r chrome.FooterRenderer) string { return m.PersonaPicker.ViewWithFooter(r) },
 			Resize: m.PersonaPicker.SetSize,
+			Input: func(msg tea.Msg) tea.Cmd {
+				next, cmd := m.PersonaPicker.Update(msg)
+				m.PersonaPicker = next
+				return cmd
+			},
 		},
 	}, pageTheme)
 }
+
+// Bootstrap contains completed startup reads, including a known empty list.
+// Navigation and invalidations load fresh data after this initial snapshot.
+type Bootstrap struct {
+	Sessions []daemon.Session
+	Settings daemon.Settings
+}
+
+type sessionsLoadedMsg struct {
+	Err      error
+	Sessions []daemon.Session
+	Gen      int
+	Notice   string
+
+	// TotalCost is every stored session's cost (albedo-suite); nil unknown.
+	TotalCost *daemon.TotalCost
+}
+
+type sessionDeletedMsg struct {
+	Err    error
+	ID     string
+	Result *daemon.DeletionResult
+}
+
+type sessionCreationRecoveryMsg struct {
+	Handle *daemon.OperationHandle
+	Gen    int
+}
+
+type sessionCreationPreparedMsg struct {
+	Conn   *daemon.Connection
+	Handle *daemon.OperationHandle
+	Gen    int
+}
+
+type sessionCreatedMsg struct {
+	Handle  *daemon.OperationHandle
+	Err     error
+	Session daemon.Session
+	Gen     int
+}
+
+type commandCatalogLoadedMsg struct {
+	Err      error
+	Commands []daemon.SessionCommand
+	Gen      int
+}
+
+type modelChangedMsg struct {
+	Selection *daemon.ModelSelection
+	Err       error
+	SessionID string
+	Gen       int
+}
+
+type commandExecutedMsg struct {
+	Page                *daemon.PageDocument
+	ContextWindow       *int64
+	ETag, ModelsETag    string
+	Err                 error
+	Name                string
+	Message             string
+	Effort              string
+	DefaultEffort       string
+	DefaultEffortSource string
+	SessionID           string
+	Available           []string
+	Gen                 int
+	EffortChanged       bool
+	WindowChanged       bool
+}
+
+type profilesLoadedMsg struct {
+	Profiles config.Profiles
+	Err      error
+	Provider string
+	Gen      int
+}
+
+type settingsLoadedMsg struct {
+	Err      error
+	Settings daemon.Settings
+	Gen      int
+}
+
+type uiSavedMsg struct {
+	Err     error
+	Prefs   daemon.UIPreferences
+	Gen     int
+	Session string // the pinned or archived session; empty for shared preferences
+	Action  string // what a session's save did: archive, restore, pin or unpin
+	Open    bool
+}
+
+type TreeRewindReloadMsg struct {
+	Session    daemon.Session
+	Err        error
+	Outcome    daemon.RewindOutcome
+	Generation int
+}
+
+// markPrefix opens a private APC mark, which describes a row for selection and
+// clicks rather than for the terminal. Ultraviolet preserves APC payloads, and
+// Terminal.app prints unknown ones, so none may reach the screen.
+const markPrefix = "\x1b_albedo:"
+
+// stripPrivateMarks removes the marks from a frame. It scans for the prefix and
+// copies only once it finds one. A mark's payload never contains an escape, so
+// the first string terminator after it ends the mark, which is what the pattern
+// `\x1b_albedo:[^\x1b]*\x1b\\` matched.
+func stripPrivateMarks(s string) string {
+	at := strings.Index(s, markPrefix)
+	if at < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for at >= 0 {
+		payload := s[at+len(markPrefix):]
+		end := strings.Index(payload, "\x1b\\")
+		if end < 0 || strings.IndexByte(payload[:end], '\x1b') >= 0 {
+			// not a mark after all: keep the text and look past this prefix
+			b.WriteString(s[last : at+len(markPrefix)])
+			last = at + len(markPrefix)
+		} else {
+			b.WriteString(s[last:at])
+			last = at + len(markPrefix) + end + 2
+		}
+		next := strings.Index(s[last:], markPrefix)
+		if next < 0 {
+			break
+		}
+		at = last + next
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// PointerModal prevents clicks on dimmed shortcut hints behind a dialog.
+func (m *Workspace) PointerModal() bool {
+	return m.cd.Visible() || (m.State == AppStateChat && (m.Chat.termsOpen() || m.Chat.btw.open)) || (m.State == AppStateLogin && m.Login.TermsOpen())
+}
+
+// DialogShortcut accepts only the active dialog's own action line.
+func (m *Workspace) DialogShortcut(x, y int) (string, int) {
+	box, hints := m.pointerDialog()
+	return dialogShortcut(box, hints, m.Width, m.Height, x, y)
+}
+
+func (m *Workspace) DialogHints() []chrome.Hint {
+	_, hints := m.pointerDialog()
+	return hints
+}
+
+func (m *Workspace) pointerDialog() ([]string, []chrome.Hint) {
+	var box []string
+	var hints []chrome.Hint
+	switch {
+	case m.cd.Visible():
+		box, hints = m.cd.Dialog(m.Width, m.Height)
+	case m.State == AppStateChat && m.Chat.btw.open:
+		box = m.Chat.btwPanelView(m.Width, m.Height)
+		exchange := m.Chat.btw.exchange
+		hints = m.Chat.btwPanelHints(exchange != nil && exchange.Status == "answered" && btwText(exchange.Answer) != "")
+	case m.State == AppStateChat:
+		box, hints = m.Chat.termsDialog(m.Width, m.Height)
+	default:
+		box, hints = m.Login.TermsDialog(m.Width, m.Height)
+	}
+	return box, hints
+}
+
+func (m *Workspace) Route() terminalclient.Route { return m.State }
+func (m *Workspace) Attached() *terminalclient.Client {
+	if m.attachedTo == nil {
+		return nil
+	}
+	return m.attachedTo.app.Client
+}
+func (m *Workspace) Size(width, height int) { m.Width, m.Height = width, height }
+func (m *Workspace) WindowTitle() string    { return windowTitle(m.titleMode, m.ActiveSession) }
+func (m *Workspace) Overlay(content string) string {
+	if m.State != AppStateChat {
+		content = stripPrivateMarks(content)
+	}
+	if m.State == AppStateLogin {
+		content = m.Login.Overlay(content)
+	}
+	if m.cd.Visible() {
+		return widgets.Overlay(content, m.cd.View(m.Width, m.Height), m.Width, m.Height)
+	}
+	return content
+}
+
+func (m *Workspace) sessionsPageWithFooter(render chrome.FooterRenderer) terminalui.Page {
+	page := m.SessionPicker.PageWithFooter(render)
+	for _, n := range m.Notices {
+		style := chrome.DefaultStyles.Faint
+		if n.Error {
+			style = chrome.DefaultStyles.Error
+		}
+		page.Notices = append(page.Notices, style.Render(n.Message))
+	}
+	return page
+}
+
+// PaneActivity describes the visible session to a terminal workspace manager.
+// A session attached over SSH cannot be resumed against the local daemon.
+type PaneActivity struct{ State, SessionID string }
+
+func (m *Workspace) PaneActivity() PaneActivity {
+	id := m.LocalSessionID()
+	for m.attachedTo != nil {
+		m = m.attachedTo.app
+	}
+	activity := PaneActivity{State: "idle", SessionID: id}
+	if m.State == AppStateLogin {
+		activity.State = "blocked"
+	} else if m.ActiveSession != nil {
+		activity.State = m.Chat.paneActivity()
+	}
+	return activity
+}
+
+// LocalSessionID names the durable conversation that a local resume command opens.
+func (m *Workspace) LocalSessionID() string {
+	if m.attachedTo != nil || m.ActiveSession == nil {
+		return ""
+	}
+	return m.ActiveSession.ID
+}
+
+func dialogShortcut(box []string, hints []chrome.Hint, width, height, x, y int) (string, int) {
+	if len(box) < 3 || len(hints) == 0 {
+		return "", 0
+	}
+	row := len(box) - 2
+	for row > 0 && strings.Trim(ansi.Strip(box[row]), " │") == "" {
+		row--
+	}
+	if row >= height || y != max(0, (height-len(box))/2)+row {
+		return "", 0
+	}
+	line := ansi.Strip(box[row])
+	text := ansi.Strip(chrome.KeyHints(hints...))
+	before, after, ok := strings.Cut(line, text)
+	if !ok || strings.Trim(after, " │") != "" {
+		return "", 0
+	}
+	x -= max(0, (width-ansi.StringWidth(box[0]))/2) + ansi.StringWidth(before)
+	for _, hint := range hints {
+		w := ansi.StringWidth(chrome.KeyHints(hint))
+		if x >= 0 && x < w {
+			return hint.Key, x
+		}
+		x -= w + 3
+	}
+	return "", 0
+}
+
+func (m *Workspace) initScreen() tea.Cmd {
+	switch m.State {
+	case AppStateChat:
+		return tea.Batch(m.Chat.Init(), m.loadCommandCatalogCmd(m.CatalogGen), m.recordOpenCmd(m.ActiveSession.ID))
+	case AppStateLogin:
+		return m.Login.InitWithProfiles(m.Profiles)
+	case AppStateSessionPicker:
+		return tea.Batch(m.SessionPicker.Init(), m.SessionPicker.PreviewCmd())
+	case AppStateModelPicker, AppStateExtensionPicker, AppStateTreePicker, AppStateContextInspector,
+		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateDiscordPage,
+		AppStateConfigPage, AppStateAgents, AppStateFolderPicker, AppStateQuota,
+		AppStateUsage, AppStateSettings, AppStatePersonaPicker, AppStatePersonasPage,
+		terminalclient.RouteCount:
+		return nil
+	}
+	return nil
+}
+
+func (m *Workspace) returnToChat() tea.Cmd {
+	if m.Chat.SessionID != m.ActiveSession.ID {
+		return tea.Batch(m.setChatSession(*m.ActiveSession, false), m.recordOpenCmd(m.ActiveSession.ID))
+	}
+	m.State = AppStateChat
+	return nil
+}
+
+func (m *Workspace) openLogin(name string) tea.Cmd {
+	return m.openLoginFor(name, "", "")
+}
+
+func (m *Workspace) openLoginFor(name string, destination settings.Destination, owner string) tea.Cmd {
+	previous := m.Login.Close()
+	m.Login = accounts.NewFor(m.Conn, name, m.openBrowser, accounts.Destination(destination), owner)
+	return tea.Batch(previous, m.openScreen(AppStateLogin, &m.Login))
+}
+
+func (m *Workspace) openSessions() tea.Cmd {
+	m.State = AppStateSessionPicker
+	m.updateSessionPickerItems()
+	m.SessionGen++
+	return tea.Batch(m.SessionPicker.Init(), m.loadSessionsCmd(m.SessionGen), m.refreshSettingsCmd())
+}
+
+type screen interface {
+	SetSize(int, int)
+	Init() tea.Cmd
+}
+
+func (m *Workspace) openScreen(state AppState, s screen) tea.Cmd {
+	s.SetSize(m.Width, m.Height)
+	if n := len(m.settingsPath); n > 0 && m.settingsPath[n-1] == m.State {
+		m.settingsPath = append(m.settingsPath, state)
+	}
+	m.State = state
+	return s.Init()
+}
+
+func (m *Workspace) openModelPicker() tea.Cmd {
+	if m.ActiveSession == nil {
+		return nil
+	}
+	m.ModelPicker.Close()
+	m.ModelPicker = modelpicker.New(m.Conn, m.Profiles, *m.ActiveSession, currentModelNameStyle())
+	return m.openScreen(AppStateModelPicker, &m.ModelPicker)
+}
+
+func (m *Workspace) openExtensionPicker() tea.Cmd {
+	if m.ActiveSession == nil {
+		return nil
+	}
+	var index *settings.Index
+	if m.State == AppStateSettings {
+		index = &m.Settings
+	}
+	m.ExtensionPicker = extensions.NewPickerForSettings(m.Conn, m.ActiveSession.ID, index)
+	return m.openScreen(AppStateExtensionPicker, &m.ExtensionPicker)
+}
+
+// openConfigPage opens the extension settings screen, which is not scoped to
+// a session.
+func (m *Workspace) openConfigPage() tea.Cmd {
+	return m.openConfigPageFor("", nil)
+}
+
+func (m *Workspace) openConfigPageFor(destination settings.Destination, pane *settings.Pane) tea.Cmd {
+	var service tea.Msg
+	if pane != nil {
+		service = settingsServiceMessage(pane.Service)
+	}
+	m.ConfigPage = fields.ForDestination(m.Conn, destination, pane, service)
+	return m.openScreen(AppStateConfigPage, &m.ConfigPage)
+}
+
+// openPersonasPage uses the active workspace, while each row keeps its actual
+// catalog scope (including global fallback). It does not change session intent.
+func (m *Workspace) openPersonasPage() tea.Cmd {
+	if m.State == AppStatePersonasPage {
+		return nil
+	}
+	workspace := m.Workspace
+	if m.ActiveSession != nil {
+		workspace = m.ActiveSession.Workspace
+	}
+	m.personasPageReturn = m.State
+	m.PersonasPage = personas.NewPage(m.Conn, workspace, m.Graphemes, editorCommand)
+	return m.openScreen(AppStatePersonasPage, &m.PersonasPage)
+}
+
+func (m *Workspace) openTreePicker(forkOnly bool) tea.Cmd {
+	if m.ActiveSession == nil {
+		return nil
+	}
+	m.TreePicker = tree.New(m.Conn, m.ActiveSession.ID)
+	if forkOnly {
+		m.TreePicker = tree.NewFork(m.Conn, m.ActiveSession.ID)
+	}
+	return m.openScreen(AppStateTreePicker, &m.TreePicker)
+}
+
+func (m *Workspace) openQuota() tea.Cmd {
+	m.Quota = quota.New(m.Conn)
+	return m.openScreen(AppStateQuota, &m.Quota)
+}
+
+// openUsage opens the usage screen, which is not scoped to a session.
+func (m *Workspace) openUsage() tea.Cmd {
+	m.Usage = usage.New(m.Conn)
+	return m.openScreen(AppStateUsage, &m.Usage)
+}
+
+func (m *Workspace) openContextInspector() tea.Cmd {
+	if m.ActiveSession == nil {
+		return nil
+	}
+	m.ContextInspector = contextscreen.New(m.Conn, m.ActiveSession.ID)
+	return m.openScreen(AppStateContextInspector, &m.ContextInspector)
+}
+
+// openFolderPicker offers the session another folder; a retry is the turn
+// its missing folder refused.
+func (m *Workspace) openFolderPicker(retry *folder.Retry) tea.Cmd {
+	if m.ActiveSession == nil {
+		return nil
+	}
+	m.FolderPicker.Close()
+	m.FolderPicker = folder.NewPicker(folder.FromDaemon(m.Conn, m.sessionCondition), *m.ActiveSession, retry, m.Tick)
+	m.folderReturn = AppStateChat
+	return m.openScreen(AppStateFolderPicker, &m.FolderPicker)
+}
+
+// openFolderBrowser lists sessions by folder, from the sessions view.
+func (m *Workspace) openFolderBrowser(query string) tea.Cmd {
+	m.FolderPicker.Close()
+	m.FolderPicker = folder.NewBrowser(folder.FromDaemon(m.Conn, nil), m.Workspace, query, m.Tick)
+	m.folderReturn = AppStateSessionPicker
+	return m.openScreen(AppStateFolderPicker, &m.FolderPicker)
+}
+
+// moved takes the daemon's answer to moving the session on screen.
+func (m *Workspace) moved(msg folder.MovedMsg) tea.Cmd {
+	if m.ActiveSession == nil || msg.SessionID != m.ActiveSession.ID {
+		return nil
+	}
+	if msg.Err != nil {
+		if m.State == AppStateFolderPicker {
+			m.FolderPicker.Refused(msg.Err)
+		} else {
+			m.AddError(chrome.OperationError(msg.Err, "Could not move this session: ", "The session may have moved. Check its folder before trying again."))
+		}
+		return m.refusedConfigurationCmd(msg.Err)
+	}
+	if msg.Session != nil && msg.Session.ETag != "" {
+		m.ActiveSession.ETag = msg.Session.ETag
+	}
+	m.ActiveSession.Workspace, m.ActiveSession.Location, m.Workspace = msg.Workspace, msg.Location, msg.Workspace
+	m.updateSession(*m.ActiveSession)
+	m.State = AppStateChat
+	return m.Chat.Moved(*m.ActiveSession, msg.Retry)
+}
+
+// Close releases this application's reads and subscriptions. Shared daemon
+// work and admitted mutations continue independently of the terminal.
+func (m *Workspace) Close() tea.Cmd {
+	m.Chat.Close()
+	m.Agents.Close()
+	m.ModelPicker.Close()
+	m.FolderPicker.Close()
+	cleanup := m.Login.Close()
+	attached := m.attachedTo
+	if attached == nil {
+		return cleanup
+	}
+	// the caller runs one command, so the attached view's cleanup and the
+	// forward's teardown run inside it
+	m.attachedTo = nil
+	inner := attached.app.Close()
+	return func() tea.Msg {
+		for _, c := range []tea.Cmd{inner, cleanup} {
+			if c != nil {
+				c()
+			}
+		}
+		attached.attachment.Close()
+		return nil
+	}
+}
+
+// titleMode is how the client names its terminal window, read once from
+// ALBEDO_WINDOW_TITLE. It is off unless asked for: session names can be
+// private, and a title shows in taskbars, tmux status lines and screen shares.
+// "name" (or on, 1, true, yes) names the active session; "id" also appends the
+// full session ID so a window manager script can find the window that holds it.
+type titleMode int
+
+const (
+	titleOff titleMode = iota
+	titleName
+	titleWithID
+)
+
+func windowTitleMode() titleMode {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ALBEDO_WINDOW_TITLE"))) {
+	case "name", "on", "1", "true", "yes":
+		return titleName
+	case "id":
+		return titleWithID
+	default:
+		return titleOff
+	}
+}
+
+// windowTitleNameLimit caps the session name in runes; the ID is never cut,
+// since a truncated ID would match the wrong window.
+const windowTitleNameLimit = 120
+
+func windowTitle(mode titleMode, session *daemon.Session) string {
+	if mode == titleOff {
+		return ""
+	}
+	if session == nil {
+		return "albedo"
+	}
+	name := titleText(session.Title, windowTitleNameLimit)
+	if name == "" {
+		name = "albedo"
+	} else {
+		name += " — albedo"
+	}
+	if mode == titleWithID {
+		if id := titleText(session.ID, 0); id != "" {
+			name += " [" + id + "]"
+		}
+	}
+	return name
+}
+
+// titleText makes untrusted text safe for an OSC title payload: escape
+// sequences are stripped, then control and format runes (bidi overrides
+// included) are dropped. A zero limit keeps every rune.
+func titleText(text string, limit int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range ansi.Strip(text) {
+		if !unicode.IsPrint(r) {
+			continue
+		}
+		b.WriteRune(r)
+		n++
+		if limit > 0 && n == limit {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func pageTheme() terminalui.Chrome { return chrome.PageChrome() }
+
+type PageTone = daemon.PageTone
+
+const (
+	TonePlain   = daemon.TonePlain
+	ToneActive  = daemon.ToneActive
+	ToneWarning = daemon.ToneWarning
+	ToneMuted   = daemon.ToneMuted
+)
+
+type (
+	PageRow      = daemon.PageRow
+	PageAction   = daemon.PageAction
+	PageGlance   = daemon.PageGlance
+	PageDocument = daemon.PageDocument
+)

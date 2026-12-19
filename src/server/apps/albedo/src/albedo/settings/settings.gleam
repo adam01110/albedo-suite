@@ -9,7 +9,9 @@
 //// faults reports the same one. A malformed value is
 //// `400 invalid_request` with `invalid settings candidate`. A patch section
 //// that is present but not an object, like a saved section that is not one,
-//// is `503 settings_unavailable`.
+//// is `503 settings_unavailable`. A changed MCP server that fails its
+//// connection check is `422` with the code for what kind of failure it was,
+//// and nothing is saved.
 
 import albedo/settings/projection
 import albedo_json
@@ -20,6 +22,7 @@ import albedo_sdk/credential_store
 import albedo_sdk/extension
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment.{type KeyEnvironment}
+import albedo_sdk/mcp_check
 import albedo_sdk/oauth
 import albedo_sdk/profiles
 import albedo_sdk/rotation
@@ -231,7 +234,7 @@ pub fn patch_group(
     })
     use #(next, validation) <- result.try(candidate(inputs, patch, documents))
     use _ <- result.try(case group {
-      "providers" -> validate_provider_accounts(inputs, next)
+      "providers" -> validate_provider_accounts(inputs, documents, next)
       _ -> Ok(Nil)
     })
     let probe =
@@ -282,9 +285,30 @@ fn probe_mcp_server(
     })
   {
     Ok(Ok(Nil)) -> Ok(Nil)
-    Ok(Error(_)) -> Error(patch.unpublished())
+    Ok(Error(failure)) -> Error(unconnected(server.0, failure))
     Error(_) -> Error(patch.invalid())
   }
+}
+
+/// The refusal of server `name`, which failed its connection check for
+/// `failure`: `422` with the code for its kind and the extension's reason.
+fn unconnected(name: String, failure: mcp_check.Failure) -> Refusal {
+  let code = case failure.kind {
+    mcp_check.Unstartable -> "mcp_server_unstartable"
+    mcp_check.Unreachable -> "mcp_server_unreachable"
+    mcp_check.TimedOut -> "mcp_server_timeout"
+    mcp_check.Refused -> "mcp_server_refused"
+    mcp_check.Malformed -> "mcp_server_malformed"
+    mcp_check.Incompatible -> "mcp_server_incompatible"
+  }
+  #(
+    422,
+    code,
+    "MCP server '"
+      <> name
+      <> "' failed its connection check, so nothing was saved: "
+      <> failure.reason,
+  )
 }
 
 /// The saved documents and revisions, once the group's ETag matches `etag`.
@@ -501,6 +525,7 @@ fn providers_candidate(
       },
     ),
   )
+  use _ <- result.try(known_fallbacks(changes, profiles))
   let default = patch.get_or(patch, "default_profile", active)
   use _ <- result.try(
     patch.ensure(
@@ -569,7 +594,7 @@ fn profile_change(
     patch.fields_of(change, [
       "enabled", "extension", "api", "endpoint", "protocol", "model", "effort",
       "image_edge", "account_id", "account_ids", "rotation", "project",
-      "location", "api_key",
+      "location", "api_key", "agent",
     ]),
   )
   use _ <- result.try(check_availability(name, change, profiles))
@@ -578,7 +603,7 @@ fn profile_change(
   )
   let public =
     patch.translate(dict.delete(change, "api_key"), provider_fields())
-  let complete = dict.merge(old, public)
+  use complete <- result.try(agent_change(change, dict.merge(old, public)))
   let endpoint = patch.get_or(complete, "baseUrl", dynamic.string(""))
   let endpoint = case patch.is_null(endpoint) {
     True -> dynamic.string("")
@@ -673,8 +698,163 @@ fn profile_change(
   Ok(#(dict.insert(profiles, name, patch.dynamic_of(bound)), keys, accounts))
 }
 
-/// A rename moves the profile, its key and the default to the new name. The
-/// sessions on it are the daemon's to move once this is published.
+/// `profile` with the `agent` of `change` merged into its saved one. Null
+/// removes the agent, and a change without one keeps what is saved.
+fn agent_change(change: Object, profile: Object) -> Result(Object, Refusal) {
+  case dict.get(change, "agent") |> result.map(patch.classify) {
+    Error(Nil) -> Ok(profile)
+    Ok(Null) -> Ok(dict.delete(profile, "agent"))
+    Ok(Present(agent)) -> {
+      use saved <- result.try(
+        patch.object_or_invalid(patch.get_or(profile, "agent", patch.empty())),
+      )
+      use merged <- result.map(merged_agent(agent, saved))
+      dict.insert(profile, "agent", patch.dynamic_of(merged))
+    }
+  }
+}
+
+/// The profile `name` as a providers patch that changes its `agent` by
+/// `change` would save it, without saving anything: the saved profile with
+/// the change merged into its agent, or a new profile of `extension`
+/// holding the change. Without a change it is the saved profile. A profile
+/// that is neither saved nor described is `404 profile_not_found`.
+pub fn profile_with_agent(
+  home: String,
+  name: String,
+  extension: Option(String),
+  change: Option(Dynamic),
+) -> Result(profiles.Provider, Refusal) {
+  let saved =
+    profiles.settings(home, name, decode.dynamic)
+    |> result.replace_error(Nil)
+    |> result.try(fn(profile) {
+      patch.object_or_invalid(profile) |> result.replace_error(Nil)
+    })
+  case saved, extension, change {
+    Ok(_), _, None ->
+      profiles.named(home, name) |> result.replace_error(patch.invalid())
+    Ok(profile), _, Some(agent) -> changed(name, profile, agent)
+    // The decoder wants a model and a protocol, which a profile gets once
+    // its agent has been asked for one.
+    Error(Nil), Some(extension), Some(agent) ->
+      changed(
+        name,
+        dict.from_list([
+          #("extension", dynamic.string(extension)),
+          #("model", dynamic.string("unset")),
+          #("protocol", dynamic.string("responses")),
+        ]),
+        agent,
+      )
+    Error(Nil), _, _ ->
+      Error(#(404, "profile_not_found", "no profile is named " <> name))
+  }
+}
+
+fn changed(
+  name: String,
+  profile: Object,
+  agent: Dynamic,
+) -> Result(profiles.Provider, Refusal) {
+  use profile <- result.try(agent_change(
+    dict.from_list([#("agent", agent)]),
+    profile,
+  ))
+  profiles.decode_saved(name, patch.dynamic_of(profile))
+  |> result.replace_error(patch.invalid())
+}
+
+/// `saved`, an `agent` as `config.json` holds it, with a patch's members
+/// over it: a null member is removed, and so is a null variable of
+/// `environment`, which is saved as `env` with a reference written as
+/// `{"env": NAME}`. The profile's owner validates the result.
+fn merged_agent(agent: Dynamic, saved: Object) -> Result(Object, Refusal) {
+  use agent <- result.try(
+    patch.fields_of(agent, [
+      "command", "environment", "mode", "flavor", "models", "fallback",
+    ]),
+  )
+  let merged =
+    dict.fold(dict.delete(agent, "environment"), saved, fn(merged, name, value) {
+      case patch.is_null(value) {
+        True -> dict.delete(merged, name)
+        False -> dict.insert(merged, name, value)
+      }
+    })
+  case dict.get(agent, "environment") |> result.map(patch.classify) {
+    Error(Nil) -> Ok(merged)
+    Ok(Null) -> Ok(dict.delete(merged, "env"))
+    Ok(Present(variables)) -> {
+      use variables <- result.try(patch.object_or_invalid(variables))
+      use held <- result.try(
+        patch.object_or_invalid(patch.get_or(saved, "env", patch.empty())),
+      )
+      use env <- result.map(
+        list.try_fold(dict.to_list(variables), held, fn(env, variable) {
+          use <- bool.guard(
+            patch.is_null(variable.1),
+            Ok(dict.delete(env, variable.0)),
+          )
+          use value <- result.map(saved_variable(variable.1))
+          dict.insert(env, variable.0, value)
+        }),
+      )
+      dict.insert(merged, "env", patch.dynamic_of(env))
+    }
+  }
+}
+
+/// A patch's `{source, value}` as an agent's `env` saves it.
+fn saved_variable(variable: Dynamic) -> Result(Dynamic, Refusal) {
+  use variable <- result.try(patch.fields_of(variable, ["source", "value"]))
+  case
+    dict.get(variable, "source") |> result.try(patch.text_of),
+    dict.get(variable, "value") |> result.try(patch.text_of)
+  {
+    Ok("literal"), Ok(value) -> Ok(dynamic.string(value))
+    Ok("env"), Ok(name) ->
+      Ok(patch.dynamic_of(dict.from_list([#("env", dynamic.string(name))])))
+    _, _ -> Error(patch.invalid())
+  }
+}
+
+/// Refuses a patch that gives a profile an agent whose fallback is not
+/// among `profiles`, the candidate after every change.
+fn known_fallbacks(changes: Object, profiles: Object) -> Result(Nil, Refusal) {
+  list.try_each(dict.values(changes), fn(change) {
+    case decode.run(change, decode.at(["agent", "fallback"], decode.string)) {
+      Ok(fallback) ->
+        patch.ensure(dict.has_key(profiles, fallback), #(
+          409,
+          "unknown_profile",
+          "no profile is named " <> fallback,
+        ))
+      Error(_) -> Ok(Nil)
+    }
+  })
+}
+
+/// `profile` with its agent's fallback renamed when it named `from`.
+fn fallback_renamed(profile: Dynamic, from: String, to: String) -> Dynamic {
+  let renamed = {
+    use fields <- result.try(patch.object_or_invalid(profile))
+    use agent <- result.try(
+      patch.object_or_invalid(patch.get_or(fields, "agent", patch.null())),
+    )
+    use <- bool.guard(
+      dict.get(agent, "fallback") != Ok(dynamic.string(from)),
+      Error(patch.invalid()),
+    )
+    let agent = dict.insert(agent, "fallback", dynamic.string(to))
+    Ok(patch.dynamic_of(dict.insert(fields, "agent", patch.dynamic_of(agent))))
+  }
+  result.unwrap(renamed, profile)
+}
+
+/// A rename moves the profile, its key and the default to the new name, and
+/// an agent profile that fell back to it follows. The sessions on it are the
+/// daemon's to move once this is published.
 fn rename_profiles(
   renames: Object,
   profiles: Object,
@@ -717,7 +897,9 @@ fn rename_profiles(
     }
     Ok(
       #(
-        dict.delete(profiles, from) |> dict.insert(to, profile),
+        dict.delete(profiles, from)
+          |> dict.insert(to, profile)
+          |> dict.map_values(fn(_, other) { fallback_renamed(other, from, to) }),
         keys,
         case default == dynamic.string(from) {
           True -> dynamic.string(to)
@@ -890,11 +1072,17 @@ fn upsert_key_account(
 }
 
 /// Every profile's credential choice names an account its provider holds,
-/// and a profile with a saved key selects no account.
+/// and a profile with a saved key selects no account. A profile `saved`
+/// already held as it is, under an extension that is no longer installed,
+/// is left alone: it cannot run, and it must not block edits to the others.
 fn validate_provider_accounts(
   inputs: Inputs,
+  saved: Object,
   next: Object,
 ) -> Result(Nil, Refusal) {
+  use before <- result.try(
+    saved_config(saved) |> result.try(patch.section(_, "providers")),
+  )
   use config <- result.try(saved_config(next))
   use creds <- result.try(document(next, "creds.json"))
   use accounts <- result.try(patch.section(creds, "accounts"))
@@ -910,6 +1098,11 @@ fn validate_provider_accounts(
       |> result.unwrap("")
     }
     let extension = text_field("extension")
+    use <- bool.guard(
+      !list.contains(inputs.providers, extension)
+        && dict.get(before, name) == Ok(profile),
+      Ok(Nil),
+    )
     use _ <- result.try(
       patch.ensure(list.contains(inputs.providers, extension), #(
         400,

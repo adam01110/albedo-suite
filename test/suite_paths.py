@@ -24,6 +24,8 @@ def use_python_source() -> Path:
     """Put the overlaid python/ tree first on the import path."""
     if str(PYTHON_SOURCE) not in sys.path:
         sys.path.insert(0, str(PYTHON_SOURCE))
+    # albedo_api puts upstream's runtime/ and bindings/ roots on the path.
+    importlib.import_module("albedo_api")
     return PYTHON_SOURCE
 
 

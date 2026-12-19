@@ -1,7 +1,7 @@
 import albedo/composition/extension_cache
+import albedo_ext_acp
 import albedo_ext_agents
 import albedo_ext_anthropic_api
-import albedo_ext_antigravity
 import albedo_ext_artifacts
 import albedo_ext_bedrock
 import albedo_ext_browser
@@ -108,9 +108,6 @@ pub fn declared() -> Config {
     albedo_ext_instructions.extension(),
     albedo_ext_commands.extension(),
     albedo_ext_skills.extension(),
-    // Ahead of models.dev: it answers only for its own endpoint, where a
-    // shared id such as claude-sonnet-4-6 has Antigravity's limits.
-    albedo_ext_antigravity.extension(),
     albedo_ext_opencode_go.extension(),
     albedo_ext_opencode_zen.extension(),
     albedo_ext_github_copilot.extension(),
@@ -133,6 +130,9 @@ pub fn declared() -> Config {
     albedo_ext_openai.extension(),
     albedo_ext_zed.extension(),
     albedo_ext_models.extension(),
+    // After every other catalog: it answers for any model id a saved agent
+    // profile names, so a catalog that knows the model answers first.
+    albedo_ext_acp.extension(),
     albedo_ext_snapcompact.extension(),
     albedo_ext_rolling.extension(),
     albedo_ext_lcm.memory_extension(),
@@ -170,7 +170,8 @@ pub fn declared() -> Config {
     "openai", "codex", "opencode-go", "opencode-zen", "bedrock", "claude",
     "vertex", "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory",
     "notes", "remote", "browser", "warm", "exa", "perplexity", "mistral",
-    "github-copilot", "web-search", "editor-mcp", "anthropic-api", "zed",
+    "github-copilot", "web-search", "mcp", "editor-mcp", "anthropic-api", "acp",
+    "zed",
   ]
   let names = list.map(installed, fn(item) { item.name })
   Config(installed, list.filter(defaults, list.contains(names, _)))

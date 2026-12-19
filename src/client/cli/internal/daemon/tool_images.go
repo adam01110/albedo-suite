@@ -31,7 +31,7 @@ func (c *ChatClient) ReadImage(ctx context.Context, image ImageMetadata) ([]byte
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	data, err := requestBytes(ctx, c.conn, operation{
+	data, err := c.conn.binding().requestBytes(ctx, operation{
 		Name: "read tool image", Policy: readRecovery,
 		Headers: http.Header{"Accept": {"image/png, image/jpeg, image/webp"}},
 		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
@@ -55,13 +55,9 @@ func (c *ChatClient) imageResource(reference string) (entry, field string, param
 	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.Fragment != "" || parsed.RawPath != "" {
 		return "", "", nil, fieldError("image reference")
 	}
-	if parsed.RawQuery != "" {
-		query, err := url.ParseQuery(parsed.RawQuery)
-		version := query.Get("v")
-		if err != nil || len(query) != 1 || len(query["v"]) != 1 || !imageResourceVersion.MatchString(version) {
-			return "", "", nil, fieldError("image reference")
-		}
-		params = &protocol.GetHistoryImageParams{V: &version}
+	params, err = imageVersion(parsed.RawQuery)
+	if err != nil {
+		return "", "", nil, err
 	}
 	prefix := "/sessions/" + url.PathEscape(c.agentID) + "/history/"
 	if !strings.HasPrefix(parsed.Path, prefix) {
@@ -72,4 +68,18 @@ func (c *ChatClient) imageResource(reference string) (entry, field string, param
 		return "", "", nil, fieldError("image resource")
 	}
 	return parts[0], parts[1], params, nil
+}
+
+// imageVersion reads a reference's query, which may hold only the `v`
+// content hash; nil params when there is no query.
+func imageVersion(rawQuery string) (*protocol.GetHistoryImageParams, error) {
+	if rawQuery == "" {
+		return nil, nil //nolint:nilnil // no query is no parameters, not an error
+	}
+	query, err := url.ParseQuery(rawQuery)
+	version := query.Get("v")
+	if err != nil || len(query) != 1 || len(query["v"]) != 1 || !imageResourceVersion.MatchString(version) {
+		return nil, fieldError("image reference")
+	}
+	return &protocol.GetHistoryImageParams{V: &version}, nil
 }

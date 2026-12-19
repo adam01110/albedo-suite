@@ -69,7 +69,7 @@ Running the source script directly uses `albedo` from PATH.
   `quota_unavailable`. Missing or ambiguous OAuth mappings instead use
   `quota_identity_unavailable` or `quota_identity_ambiguous`.
   Canonical provider names include `anthropic`,
-  `openai-codex`, `google-antigravity` and `opencode-go`.
+  `openai-codex` and `opencode-go`.
 - Windows use cached daemon samples only. `remaining_percent` is `100 - used`
   only for finite percentages in range, otherwise null. Timestamps are RFC3339
   strings or null. The additive optional `resets_at_epoch` field is finite Unix

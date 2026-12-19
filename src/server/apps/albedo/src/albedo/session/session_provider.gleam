@@ -2,6 +2,10 @@
 
 import albedo_sdk/session_info
 
+import albedo/acp_client/enquiry
+import albedo/acp_client/offers
+import albedo/acp_client/sign_in
+import albedo/acp_client/wire
 import albedo/composition/selection
 import albedo/history/conversation
 import albedo/refusal.{type Refusal}
@@ -9,7 +13,10 @@ import albedo/runtime
 import albedo/session/session_configuration
 import albedo/session/session_history
 import albedo/session/session_state
+import albedo/storage/agent_conversations
+import albedo_env/log
 import albedo_model as albedo_types
+import albedo_process/within
 import albedo_sdk/extension
 import albedo_sdk/profiles as configuration
 import gleam/dict
@@ -53,22 +60,333 @@ pub fn configured_client(
       )
     _ -> state
   }
-  use client <- result.try(
-    runtime.upstream(
-      state.host,
-      state.info.id,
-      state.home,
-      provider.name,
-      provider.extension,
-      state.info.model,
-      state.info.protocol,
-      state.info.effort,
-      state.info.fast,
-      state.info.cyber_access,
-    )
-    |> result.map_error(runtime.upstream_error_text),
+  use route <- result.map(route_through(
+    state.host,
+    state.home,
+    state.info,
+    provider,
+    state.info.effort,
+  ))
+  #(state, route.upstream)
+}
+
+/// Where a session's own model requests go: the saved profile they go
+/// through and are recorded under, with its model and protocol.
+pub type Route {
+  Route(
+    profile: String,
+    model: String,
+    protocol: albedo_types.Protocol,
+    upstream: extension.Upstream,
   )
-  Ok(#(state, client))
+}
+
+/// The route of the requests `info`'s session makes outside its turns, such
+/// as a title or a side question, with reasoning `effort`. It is the
+/// session's own profile and model, except for a profile whose turns an
+/// agent runs: that one's requests go to the fallback profile it names,
+/// with the fallback's model, and to an upstream that refuses each request
+/// when it names none.
+pub fn route(
+  host: runtime.Runtime,
+  home: String,
+  info: session_info.Info,
+  effort: option.Option(String),
+) -> Result(Route, String) {
+  use profile <- result.try(
+    case info.provider {
+      "" -> configuration.legacy(home)
+      name -> configuration.named(home, name)
+    }
+    |> result.map_error(configuration.explain),
+  )
+  route_through(host, home, info, profile, effort)
+}
+
+fn route_through(
+  host: runtime.Runtime,
+  home: String,
+  info: session_info.Info,
+  profile: configuration.Provider,
+  effort: option.Option(String),
+) -> Result(Route, String) {
+  use fallback <- result.try(case agent_run(host, info.id, profile) {
+    True -> agent_fallback(host, home, profile)
+    False -> Ok(option.None)
+  })
+  case fallback {
+    option.None ->
+      runtime.upstream(
+        host,
+        info.id,
+        home,
+        profile.name,
+        profile.extension,
+        info.model,
+        info.protocol,
+        effort,
+        info.fast,
+        info.cyber_access,
+      )
+      |> result.map(Route(profile.name, info.model, info.protocol, _))
+    // The fallback is asked as its own profile saves it; the session's
+    // effort, fast mode and access are the agent's to honour.
+    option.Some(other) ->
+      runtime.upstream(
+        host,
+        info.id,
+        home,
+        other.name,
+        other.extension,
+        other.model,
+        other.protocol,
+        option.then(effort, fn(_) { other.effort }),
+        False,
+        option.None,
+      )
+      |> result.map(Route(other.name, other.model, other.protocol, _))
+  }
+  |> result.map_error(runtime.upstream_error_text)
+}
+
+/// Whether an external agent runs the turns of `session` on `profile`: its
+/// extension launches one and the session enables it. A launch that cannot
+/// be resolved still makes the profile an agent's.
+fn agent_run(
+  host: runtime.Runtime,
+  session: String,
+  profile: configuration.Provider,
+) -> Bool {
+  runtime.agent_launch(host, session, profile) != Ok(option.None)
+}
+
+/// Whether an external agent runs the turns of `info`'s session. A session
+/// whose profile cannot be read has none.
+pub fn runs_agent(
+  host: runtime.Runtime,
+  home: String,
+  info: session_info.Info,
+) -> Bool {
+  case info.provider {
+    "" -> configuration.legacy(home)
+    name -> configuration.named(home, name)
+  }
+  |> result.map(agent_run(host, info.id, _))
+  |> result.unwrap(False)
+}
+
+/// Whether a switch of `info`'s session to the profile `to` would hand its
+/// turns to an external agent it is not on now: `to` is another profile,
+/// and an agent runs it. A turn stays with whoever began it, so such a
+/// switch waits for the turn's end.
+pub fn starts_agent(
+  host: runtime.Runtime,
+  home: String,
+  info: session_info.Info,
+  to: String,
+) -> Bool {
+  to != info.provider
+  && {
+    configuration.named(home, to)
+    |> result.map(agent_run(host, info.id, _))
+    |> result.unwrap(False)
+  }
+}
+
+/// What the agent of `profile` offers, as it last reported it: when a
+/// conversation opened on the profile, or when it was asked
+/// (`enquiry.ask`). Until it has reported, the ids the profile's
+/// `agent.models` lists. None for a profile no installed extension runs
+/// through an agent. This starts no agent, so it answers at once.
+pub fn agent_offers(
+  host: runtime.Runtime,
+  home: String,
+  profile: configuration.Provider,
+) -> option.Option(offers.Offers) {
+  use agent <- option.then(profile.agent)
+  use _ <- option.map(extension.agent_launch(
+    runtime.installed(host),
+    profile.extension,
+  ))
+  offers.read(home, profile.name, agent.command)
+  |> option.lazy_unwrap(fn() { written(agent) })
+}
+
+/// The models a profile's `agent.models` lists by hand, with no levels.
+fn written(agent: configuration.Agent) -> offers.Offers {
+  offers.Offers(
+    command: agent.command,
+    models: list.map(agent.models, fn(id) { wire.Choice(id, id) }),
+    levels: dict.new(),
+  )
+}
+
+/// How long a model picker waits for an agent to say what it offers.
+const ask_wait_ms = 20_000
+
+/// `agent_offers` for a model picker, which asks the agent when nothing it
+/// reported is kept: a profile written by hand, or one whose command
+/// changed. The agent is not asked to sign anyone in, since a read must not
+/// open a browser. An agent that cannot be asked, does not answer in
+/// `ask_wait_ms` or wants a sign-in leaves the ids `agent.models` lists.
+pub fn asked_agent_offers(
+  host: runtime.Runtime,
+  home: String,
+  profile: configuration.Provider,
+) -> option.Option(offers.Offers) {
+  use agent <- option.then(profile.agent)
+  use launch <- option.map(extension.agent_launch(
+    runtime.installed(host),
+    profile.extension,
+  ))
+  use <- option.lazy_unwrap(offers.read(home, profile.name, agent.command))
+  let asked =
+    within.run(ask_wait_ms, fn() {
+      use launch <- result.try(launch(profile))
+      enquiry.ask(
+        home,
+        runtime.ledger(host),
+        enquiry.Agent(profile.name, agent.command, launch),
+        sign_in.ByHand(sign_in.advice(agent.flavor)),
+      )
+    })
+  case asked {
+    Ok(Ok(offers.Offers(models: [], ..))) -> written(agent)
+    Ok(Ok(told)) -> told
+    Ok(Error(why)) -> {
+      log.warning(
+        "profile "
+        <> profile.name
+        <> "'s agent was not asked its models: "
+        <> why,
+      )
+      written(agent)
+    }
+    Error(Nil) -> {
+      log.warning(
+        "profile "
+        <> profile.name
+        <> "'s agent did not say what it offers in time",
+      )
+      written(agent)
+    }
+  }
+}
+
+/// The external agent that runs a session's turns, as its profile names it.
+pub type AgentChoice {
+  AgentChoice(
+    /// The profile's command as it is saved, which names the agent among
+    /// those a profile has had (`offers`).
+    command: List(String),
+    /// The path of the agent's program.
+    executable: String,
+    arguments: List(String),
+    /// Variables added to the agent's environment.
+    environment: List(#(String, String)),
+    /// The value of the agent's `mode` option. None keeps the agent's own.
+    mode: option.Option(String),
+    flavor: configuration.AgentFlavor,
+    /// The session's model, the value of the agent's `model` option.
+    model: String,
+    /// The session's effort, one the profile accepts. Its
+    /// `albedo_types.effort_name` is the value of the agent's
+    /// `thought_level` option. None keeps the agent's own.
+    effort: option.Option(albedo_types.Effort),
+    /// The profile for model requests made outside a turn, when the agent's
+    /// profile names one.
+    fallback: option.Option(configuration.Provider),
+  )
+}
+
+/// The agent that runs the turns of `info`'s session. `Ok(None)` when its
+/// profile is an ordinary provider's, or names an agent extension the
+/// session does not enable. An error names what the profile lacks: its agent
+/// command, the program, an environment variable, or a usable fallback.
+pub fn configured_agent(
+  host: runtime.Runtime,
+  home: String,
+  info: session_info.Info,
+) -> Result(option.Option(AgentChoice), String) {
+  use profile <- result.try(
+    case info.provider {
+      "" -> configuration.legacy(home)
+      name -> configuration.named(home, name)
+    }
+    |> result.map_error(configuration.explain),
+  )
+  use launch <- result.try(runtime.agent_launch(host, info.id, profile))
+  case launch {
+    option.None -> Ok(option.None)
+    option.Some(launch) -> {
+      use fallback <- result.try(agent_fallback(host, home, profile))
+      let accepted =
+        runtime.profile_efforts(
+          host,
+          home,
+          profile.name,
+          profile.extension,
+          info.model,
+        )
+      // An agent's default level is its own, whatever a catalog says of a
+      // model another provider serves under the same id.
+      use effort <- result.map(
+        runtime.decide_effort(
+          info.effort,
+          profile.effort,
+          fn() { accepted },
+          fn() { option.None },
+          profile.extension,
+        )
+        |> result.map_error(runtime.effort_error_text),
+      )
+      option.Some(AgentChoice(
+        command: option.map(profile.agent, fn(agent) { agent.command })
+          |> option.unwrap([]),
+        executable: launch.executable,
+        arguments: launch.arguments,
+        environment: launch.environment,
+        mode: launch.mode,
+        flavor: launch.flavor,
+        model: info.model,
+        effort: option.then(effort, albedo_types.nearest_effort(_, accepted)),
+        fallback:,
+      ))
+    }
+  }
+}
+
+/// The profile an agent profile falls back to: a usable saved profile whose
+/// extension runs no agent.
+fn agent_fallback(
+  host: runtime.Runtime,
+  home: String,
+  profile: configuration.Provider,
+) -> Result(option.Option(configuration.Provider), String) {
+  case option.then(profile.agent, fn(agent) { agent.fallback }) {
+    option.None -> Ok(option.None)
+    option.Some(name) -> {
+      let unusable = fn(why) {
+        "profile "
+        <> profile.name
+        <> " falls back to profile "
+        <> name
+        <> ", which "
+        <> why
+      }
+      use fallback <- result.try(
+        configuration.named(home, name)
+        |> result.replace_error(unusable("is not a usable saved profile")),
+      )
+      case extension.agent_launch(runtime.installed(host), fallback.extension) {
+        option.None -> Ok(option.Some(fallback))
+        option.Some(_) ->
+          Error(unusable(
+            "runs an agent itself. A fallback is an ordinary provider profile",
+          ))
+      }
+    }
+  }
 }
 
 /// The endpoint a profile is configured with, if any.
@@ -321,7 +639,18 @@ pub fn read_compact_at(
       state.info.model,
       endpoint,
     )
-  let model_window = selection.window(state.info.model, info)
+  // An agent names its window when it reports on a conversation, which no
+  // catalog knows.
+  let model_window =
+    selection.window(state.info.model, info)
+    |> option.lazy_or(fn() {
+      case agent_conversations.load(runtime.ledger(state.host), state.info.id) {
+        Ok(option.Some(agent_conversations.Conversation(profile:, context:, ..)))
+          if profile == state.info.provider
+        -> option.map(context, fn(context) { context.size })
+        _ -> option.None
+      }
+    })
   let effective = option.or(session_window, model_window)
   let #(source, message) = case session_window, model_window {
     option.Some(tokens), option.Some(default_tokens) -> #(

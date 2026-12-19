@@ -116,13 +116,48 @@
 
     # Upstream's checks over the overlaid tree. Upstream's home-manager and
     # treefmt checks share names with the suite's own, so they take a prefix.
-    upstreamChecks = mapAttrs' (name:
-      nameValuePair (
-        if elem name ["home-manager" "treefmt"]
-        then "upstream-${name}"
-        else name
-      ))
-    (built.checks.${system} // {python-types = pythonTypes;});
+    upstreamChecks =
+      mapAttrs' (name:
+        nameValuePair (
+          if elem name ["home-manager" "treefmt"]
+          then "upstream-${name}"
+          else name
+        ))
+      (built.checks.${system}
+        // {
+          python-types = pythonTypes;
+          go-lint = upstreamGoLint;
+          treefmt = upstreamTreefmt;
+        });
+
+    # The suite's nixpkgs golangci-lint reports errchkjson findings across
+    # upstream's unchanged tests that upstream's locked version does not.
+    upstreamGoLint = let
+      run = "golangci-lint run ./internal/... ./cmd/... ./test/...";
+      check = built.checks.${system}.go-lint;
+    in
+      assert assertMsg (pkgs.lib.hasInfix run check.buildCommand) "upstream's go-lint no longer runs `${run}`";
+        check.overrideAttrs (old: {
+          buildCommand = replaceStrings [run] ["${run} --disable errchkjson"] old.buildCommand;
+        });
+
+    # Upstream's treefmt over the overlaid tree, judging only the suite's
+    # files: the suite's nixpkgs may format untouched upstream files
+    # differently from upstream's lock.
+    upstreamTreefmt = built.checks.${system}.treefmt.overrideAttrs (old: {
+      buildCommand =
+        replaceStrings ["git status --short\n"] [
+          ''
+            git diff --name-only -z | while IFS= read -r -d "" file; do
+              if git show "HEAD:$file" | cmp -s - "${upstream}/$file"; then
+                git checkout -- "$file"
+              fi
+            done
+            git status --short
+          ''
+        ]
+        old.buildCommand;
+    });
 
     # Upstream's ty check, without the harness tests the E2E runner deselects:
     # they use files.py internals that the suite's FFF search removes.
@@ -192,7 +227,7 @@
             cp -r --no-preserve=mode ${source}/apps/albedo/test/fixtures/{build-digest,job-notes,search} apps/albedo/test/fixtures/
             cp -r --no-preserve=mode ${source}/packages/albedo_image/test/fixtures/clips packages/albedo_image/test/fixtures/
             # The packages tested here must not need the daemon blanked above.
-            if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,config,currency,daemon,webui,terminal,tui}; then exit 1; fi
+            if grep -rl ALBEDO_TEST_DAEMON cli/cmd cli/internal/{app,cli,currency,daemon,platform,terminal,terminalclient,tui,webui}; then exit 1; fi
           '';
         # gomod2nix's goCheckHook without its -trimpath removal: tests keep
         # buildPhase's flags, so they reuse its objects instead of recompiling
@@ -209,7 +244,7 @@
         postCheck =
           (old.postCheck or "")
           + ''
-            go test ./internal/{app,cli,config,currency,daemon,tui,tui/chrome,webui} -count=1 -v ${optionalString (clientTestSkips != {}) "-skip '^(${concatStringsSep "|" (attrNames clientTestSkips)})$'"}
+            go test ./internal/{app,cli,currency,daemon,platform,terminal,terminalclient,tui,webui}/... -count=1 -v ${optionalString (clientTestSkips != {}) "-skip '^(${concatStringsSep "|" (attrNames clientTestSkips)})$'"}
           '';
       });
 

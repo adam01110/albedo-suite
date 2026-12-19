@@ -49,7 +49,7 @@ class KernelWorkspaceTests(unittest.TestCase):
         settled = [self.snapshot()]
 
         def quiet() -> bool:
-            time.sleep(0.5)
+            time.sleep(0.5)  # noqa: AL030 -- quiet window between status snapshots
             current = self.snapshot()
             previous, settled[0] = settled[0], current
             return current["cursor"] == previous["cursor"]
@@ -92,7 +92,7 @@ class KernelWorkspaceTests(unittest.TestCase):
         self.workspace.rename(saved)
         blocked = self.block()
         # Cross the old 15-second automatic retry deadline.
-        time.sleep(16)
+        time.sleep(16)  # noqa: AL030 -- crosses the old 15-second automatic retry deadline
         still_blocked = self.snapshot()
         self.assertEqual(still_blocked["status"], blocked["status"])
         self.assertEqual(still_blocked["kernel"], blocked["kernel"])

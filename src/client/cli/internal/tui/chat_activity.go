@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"albedo/cli/internal/daemon"
-
 	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 const activityLimit = 6
@@ -16,7 +17,7 @@ const activityLimit = 6
 // describes the invocation, not an independently verified accomplishment.
 // A title with no visible text is not a label, so the name or the default wins.
 func activityLabel(name, title string) string {
-	label := cmp.Or(oneLine(ansi.Strip(title)), oneLine(ansi.Strip(name)), "tool")
+	label := cmp.Or(transcript.OneLine(ansi.Strip(title)), transcript.OneLine(ansi.Strip(name)), "tool")
 	return ansi.Truncate(label, 160, "…")
 }
 
@@ -29,14 +30,14 @@ func (m *ChatModel) activityRows() []PageRow {
 	entries := m.History.Entries()
 	for i := len(entries) - 1; i >= 0 && len(rows) < activityLimit; i-- {
 		e := &entries[i]
-		if e.Kind != EntryTool {
+		if e.Kind != transcript.EntryTool {
 			continue
 		}
-		if e.activity == nil {
+		if e.Activity == nil {
 			_, tone := activityResult(*e)
-			e.activity = &PageRow{Text: activityLabel(e.ToolName, e.ToolTitle), Tone: tone}
+			e.Activity = &PageRow{Text: activityLabel(e.ToolName, e.ToolTitle), Tone: tone}
 		}
-		rows = append(rows, *e.activity)
+		rows = append(rows, *e.Activity)
 	}
 	return rows
 }
@@ -92,7 +93,7 @@ func (m *ChatModel) activityCount() int {
 }
 
 // Python status is an invocation outcome, never a subprocess exit-code verdict.
-func activityResult(e HistoryEntry) (string, PageTone) {
+func activityResult(e transcript.Entry) (string, PageTone) {
 	if e.ToolName == "python" {
 		var result struct {
 			Status string `json:"status"`
@@ -110,7 +111,7 @@ func activityResult(e HistoryEntry) (string, PageTone) {
 			}
 		}
 	}
-	if toolFailed(e) {
+	if transcript.ToolFailed(e) {
 		return "error", ToneWarning
 	}
 	return "finished", TonePlain
@@ -204,7 +205,7 @@ func (m *ChatModel) endActivity(interrupted bool) {
 // opensTurn reports a user message that starts a new turn: one typed here,
 // or any message while no turn is open. Mail and wakes join a running turn.
 func (m *ChatModel) opensTurn(evt daemon.StreamEvent) bool {
-	return evt.Type == daemon.EventUser && (m.transcript.turn == nil || evt.Source == "" || evt.Source == "chat")
+	return evt.Type == daemon.EventUser && (!m.transcript.TurnOpen() || evt.Source == "" || evt.Source == "chat")
 }
 
 // relayoutForSidebar lays the chat out again when an event changed whether,

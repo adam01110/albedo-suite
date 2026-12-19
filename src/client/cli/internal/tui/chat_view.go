@@ -3,20 +3,157 @@ package tui
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/daemon/protocol"
-	"albedo/cli/internal/terminalui"
-
-	"albedo/cli/internal/tui/chrome"
-
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/terminalclient"
+	"albedo/cli/internal/terminalclient/chrome"
+	"albedo/cli/internal/terminalclient/widgets"
+	"albedo/cli/internal/terminalui"
+	"albedo/cli/internal/tui/chat/transcript"
 )
+
+func (m *ChatModel) promptLines() int {
+	lineCount := m.TextArea.LineCount()
+	if lineCount <= 1 {
+		return max(1, m.TextArea.LineInfo().Height)
+	}
+	cp := m.TextArea
+	for cp.Line() > 0 {
+		cp.CursorUp()
+	}
+	total := 0
+	for line := range lineCount {
+		total += cp.LineInfo().Height
+		if line < lineCount-1 {
+			curr := cp.Line()
+			for cp.Line() == curr {
+				beforeRow := cp.LineInfo().RowOffset
+				cp.CursorDown()
+				if cp.Line() == curr && cp.LineInfo().RowOffset == beforeRow {
+					break
+				}
+			}
+		}
+	}
+	return max(1, total)
+}
+
+func (m *ChatModel) maxPromptHeight() int {
+	if m.Height > 0 {
+		return max(1, min(6, (m.Height-8)/2))
+	}
+	return 6
+}
+
+func (m *ChatModel) promptHeight() int {
+	return min(m.promptLines(), m.maxPromptHeight())
+}
+
+// chatLayout measures the rows shared by the transcript, editor and its menu.
+type chatLayout struct {
+	transcriptTop, transcriptHeight  int
+	editorTop, editorHeight, menuTop int
+	inputRows                        int
+}
+
+func (m *ChatModel) chatLayout() chatLayout {
+	l := chatLayout{transcriptTop: 2 + m.noticeChromeRows()}
+	extras := 0
+	switch {
+	case len(m.effortOptions) != 0:
+		l.inputRows = 4 + m.effortVisibleRows()
+	case m.questions.Focused():
+		l.inputRows = len(m.questions.DockRows(m.chatWidth(), m.Height))
+	default:
+		width := m.chatWidth()
+		extras = m.chipHeight() + len(m.questions.StowedRows(width)) + len(m.localPrompt.Rows(width)) + len(m.movedRows(width)) + len(m.editRows(width))
+		l.editorHeight = m.promptHeight()
+		menu := min(4, len(m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor())))
+		l.inputRows = extras + l.editorHeight + menu
+	}
+	// Status and top rule precede the editor; bottom rule and footer follow.
+	l.transcriptHeight = max(1, m.Height-l.transcriptTop-4-l.inputRows)
+	l.editorTop = l.transcriptTop + l.transcriptHeight + 2 + extras
+	l.menuTop = l.editorTop + l.editorHeight
+	return l
+}
+
+// chipHeight is the rows the attachment strip takes above the composer.
+func (m *ChatModel) chipHeight() int {
+	if len(m.chips()) == 0 {
+		return 0
+	}
+	return chipRows
+}
+
+// pane is the transcript's window: its size and the rows it shows. The rows
+// arrive wrapped to the width, so drawing it only joins them.
+type pane struct {
+	rows          []string
+	width, height int
+}
+
+func (p *pane) Width() int      { return p.width }
+func (p *pane) Height() int     { return p.height }
+func (p *pane) SetWidth(w int)  { p.width = w }
+func (p *pane) SetHeight(h int) { p.height = h }
+
+// lines is exactly height rows: the shown ones, then blank ones.
+func (p *pane) lines() []string {
+	lines := make([]string, p.height)
+	copy(lines, p.rows)
+	return lines
+}
+
+// View is the pane as one string, as tests and a sidebar join read it.
+func (p *pane) View() string {
+	return strings.Join(p.lines(), "\n")
+}
+
+func (m *ChatModel) syncLayout() {
+	m.TextArea.SetHeight(m.maxPromptHeight())
+	m.Viewport.SetHeight(m.chatLayout().transcriptHeight)
+	m.refreshViewportContent()
+}
+
+func (m *ChatModel) SetSize(width, height int) {
+	if m == nil || m.History == nil {
+		return
+	}
+	m.Width, m.Height = max(1, width), max(1, height)
+
+	available := m.chatWidth()
+	transcriptWidth := available
+	m.layoutSidebar = m.sidebarWidth()
+	if m.layoutSidebar > 0 {
+		transcriptWidth -= m.layoutSidebar + 2
+	}
+
+	m.Viewport.SetWidth(transcriptWidth)
+	m.TextArea.SetWidth(available)
+	m.TextArea.SetHeight(m.maxPromptHeight())
+	m.Viewport.SetHeight(m.chatLayout().transcriptHeight)
+
+	// settled rows are rendered at the body width alone, so only a new body
+	// width renders them again
+	renderer, changed := m.Renderer.FitBody(transcriptWidth)
+	m.Renderer = renderer
+	if changed {
+		m.rebuildSettledLines()
+	}
+	m.refreshViewportContent()
+}
 
 func formatUsage(u *daemon.Usage) string {
 	if u == nil {
@@ -28,25 +165,9 @@ func formatUsage(u *daemon.Usage) string {
 	}
 	rate := ""
 	if u.TokensPerSecond != nil && *u.TokensPerSecond > 0 {
-		rate = " · " + formatRate(*u.TokensPerSecond)
+		rate = " · " + transcript.FormatRate(*u.TokensPerSecond)
 	}
 	return formatTokens(total) + " tokens" + rate
-}
-
-func formatRate(tokensPerSecond float64) string {
-	return fmt.Sprintf("%.1f tok/s", tokensPerSecond)
-}
-
-// formatCount is a token count in whole thousands: "34k", "1.2m".
-func formatCount(val int) string {
-	switch {
-	case val >= 999_500:
-		return fmt.Sprintf("%.1fm", float64(val)/1_000_000.0)
-	case val >= 1_000:
-		return fmt.Sprintf("%dk", (val+500)/1_000)
-	default:
-		return strconv.Itoa(val)
-	}
 }
 
 func formatTokens(val int) string {
@@ -74,10 +195,10 @@ func (m *ChatModel) sidebarWidth() int {
 
 // actionLabel is the action row for a call, live from its progress and then
 // from its result, so the row holds the last action until the next begins.
-func actionLabel(progress *daemon.ToolProgress, result *HistoryEntry) string {
+func actionLabel(progress *daemon.ToolProgress, result *transcript.Entry) string {
 	switch {
 	case result != nil:
-		head, tail := toolRowParts(*result, toolFailed(*result), "")
+		head, tail := result.ToolRowParts(transcript.ToolFailed(*result), "")
 		return head + tail
 	case progress.Phase == "generating":
 		return "generating " + progress.Name
@@ -103,13 +224,13 @@ func pythonSourceLine(preview *daemon.ToolCodePreview) string {
 // renderProgress holds the last tool action in one row; a call still being
 // generated also shows the newest end of its code.
 func (m *ChatModel) renderProgress() string {
-	width := max(1, m.Renderer.BodyWidth-m.Renderer.railWidth())
-	row := oneLine(m.toolLabel())
+	width := m.Renderer.TextWidth()
+	row := transcript.OneLine(m.toolLabel())
 	if progress := m.latestProgress(); progress != nil && progress.Phase == "generating" {
 		if progress.Title != "" {
-			row += " · " + oneLine(progress.Title)
+			row += " · " + transcript.OneLine(progress.Title)
 		} else if progress.Code != nil {
-			if text := oneLine(progress.Code.Text); text != "" {
+			if text := transcript.OneLine(progress.Code.Text); text != "" {
 				row += " · "
 				if room := width - ansi.StringWidth(row); room >= 12 && ansi.StringWidth(text) > room {
 					text = ansi.TruncateLeft(text, ansi.StringWidth(text)-room+1, "…")
@@ -118,14 +239,14 @@ func (m *ChatModel) renderProgress() string {
 			}
 		}
 	}
-	return markChrome + chrome.DefaultStyles.Faint.Render(ansi.Truncate(row, width, "…"))
+	return transcript.MarkChrome + chrome.DefaultStyles.Faint.Render(ansi.Truncate(row, width, "…"))
 }
 
 // renderThought follows the newest line while the thought streams.
 func (m *ChatModel) renderThought() string {
-	header := cmp.Or(thinkingLine(m.transcript.activeText), "thinking")
-	width := max(1, m.Renderer.BodyWidth-m.Renderer.railWidth())
-	return markChrome + chrome.DefaultStyles.Faint.Render(ansi.Truncate(header+"…", width, "…"))
+	header := cmp.Or(m.transcript.ThoughtSummary(), "thinking")
+	width := m.Renderer.TextWidth()
+	return transcript.MarkChrome + chrome.DefaultStyles.Faint.Render(ansi.Truncate(header+"…", width, "…"))
 }
 
 func (m *ChatModel) statusLine() string {
@@ -171,7 +292,7 @@ func (m *ChatModel) priorityStatusLine() (string, bool) {
 
 func (m *ChatModel) kernelStatusLine() string {
 	if host := m.reaching(); host != "" {
-		return reachingText(host, m.Status.KernelStep)
+		return chrome.ReachingText(host, m.Status.KernelStep)
 	}
 	// the port owner gave up and forgot the kernel, so nothing reattaches
 	if host, _ := daemon.SplitLocation(m.Workspace); host != "" && m.Status.KernelLink == "lost" {
@@ -197,7 +318,7 @@ func (m *ChatModel) idleOrRunningStatusLine() string {
 }
 
 func (m *ChatModel) runningStatusLine() string {
-	if m.transcript.activeKind == StreamKindText {
+	if m.transcript.Replying() {
 		return "responding"
 	}
 	if m.Status.Phase != nil {
@@ -250,8 +371,8 @@ func (m *ChatModel) compactionStatusLine() string {
 		label += fmt.Sprintf(" · %d active", *progress.Active)
 	}
 	if started, err := time.Parse(time.RFC3339, progress.StartedAt); err == nil {
-		if elapsed := time.Since(started).Milliseconds(); elapsed >= 0 {
-			label += " · " + formatElapsed(elapsed)
+		if elapsed := m.statusTime().Sub(started).Milliseconds(); elapsed >= 0 {
+			label += " · " + transcript.FormatElapsed(elapsed)
 		}
 	}
 	title := "compacting"
@@ -304,30 +425,30 @@ func compactionCountLabel(stage string, completed int64, total *int64) string {
 }
 
 // phaseMood is the face class for the phase statusLine names.
-func (m *ChatModel) phaseMood() mood {
+func (m *ChatModel) phaseMood() transcript.Mood {
 	switch {
 	case m.Stopping:
-		return moodStopping
+		return transcript.MoodStopping
 	case m.reaching() != "":
-		return moodConnecting
+		return transcript.MoodConnecting
 	case m.isSending || m.pendingSendCount() > 0 && !m.Status.Running:
-		return moodPreparing
+		return transcript.MoodPreparing
 	case m.latestProgress() != nil || m.Status.Idle && m.backgroundJobCount() > 0:
-		return moodWorking
-	case m.transcript.activeKind == StreamKindText:
-		return moodResponding
+		return transcript.MoodWorking
+	case m.transcript.Replying():
+		return transcript.MoodResponding
 	case m.Status.Phase != nil:
 		switch *m.Status.Phase {
 		case daemon.PhaseTool:
-			return moodWorking
+			return transcript.MoodWorking
 		case daemon.PhaseCompacting:
-			return moodCompacting
+			return transcript.MoodCompacting
 		case daemon.PhasePreparing:
-			return moodPreparing
+			return transcript.MoodPreparing
 		case daemon.PhaseResting, daemon.PhaseInterrupted, daemon.PhaseReasoning, daemon.PhaseModel, daemon.PhaseIdle:
 		}
 	}
-	return moodThinking
+	return transcript.MoodThinking
 }
 
 // header fits the workspace and the model on one rule without cutting either
@@ -354,7 +475,8 @@ func (m *ChatModel) header(width int) string {
 		if m.modelNameID == m.Model && m.modelNameProfile == m.Provider {
 			modelDefault, profile = m.effortDefault, m.effortProfile
 		}
-		model += levelJoin() + reasoningValue(m.Effort, modelDefault, profile)
+		names := currentModelNameStyle()
+		model += names.LevelJoin() + names.ReasoningValue(m.Effort, modelDefault, profile)
 	}
 	if m.Fast {
 		model += "  ϟ"
@@ -440,17 +562,17 @@ func (m *ChatModel) ViewWithFooter(render chrome.FooterRenderer) string {
 	m.populatePageInput(&page, width)
 	m.frame.content = m.frame.transcript.Render(page, stripPrivateMarks)
 	if m.terms != nil {
-		return overlay(m.frame.content, m.terms.view(m.Width, m.Height), m.Width, m.Height)
+		return widgets.Overlay(m.frame.content, m.terms.View(m.Width, m.Height), m.Width, m.Height)
 	}
 	if m.btw.open {
-		return overlay(m.frame.content, m.btwPanelView(m.Width, m.Height), m.Width, m.Height)
+		return widgets.Overlay(m.frame.content, m.btwPanelView(m.Width, m.Height), m.Width, m.Height)
 	}
 	return m.frame.content
 }
 
 func (m *ChatModel) renderStatusBar(width int) string {
 	// one row: a job's command may span lines, or run past the width
-	status := ansi.Truncate(oneLine(m.statusLine()), width, "…")
+	status := ansi.Truncate(transcript.OneLine(m.statusLine()), width, "…")
 	// the face trails the text, so its frames never move anything
 	if m.animating() && !m.TurnFailed && !m.Notices.HasError() {
 		face := m.statusFace()
@@ -476,11 +598,11 @@ func (m *ChatModel) renderStatusBar(width int) string {
 
 func (m *ChatModel) statusFace() string {
 	if host := m.reaching(); host != "" {
-		return connectingFace(host, m.ProgressFrame) // the picker's face for this host
+		return chrome.ConnectingFace(host, m.ProgressFrame) // the picker's face for this host
 	}
-	face := m.phaseMood().frame(m.moodSeed, m.ProgressFrame, m.Fast)
-	if turn := m.transcript.turn; turn != nil && m.Status.Running && m.Status.Compaction == nil {
-		return formatElapsed(max(0, m.progressAt-turn.start)) + " " + face
+	face := m.phaseMood().Frame(m.moodSeed, m.ProgressFrame, m.Fast)
+	if elapsed, ok := m.transcript.TurnElapsed(m.progressAt); ok && m.Status.Running && m.Status.Compaction == nil {
+		return transcript.FormatElapsed(elapsed) + " " + face
 	}
 	return face
 }
@@ -490,16 +612,16 @@ func (m *ChatModel) populatePageInput(page *terminalui.Conversation, width int) 
 	case len(m.effortOptions) > 0:
 		page.Input = []string{
 			"",
-			chrome.DefaultStyles.Bold.Render(ansi.Truncate("reasoning · "+reasoningValue(m.selectedEffort(), m.effortDefault, m.effortProfile), width, "")),
+			chrome.DefaultStyles.Bold.Render(ansi.Truncate("reasoning · "+currentModelNameStyle().ReasoningValue(m.selectedEffort(), m.effortDefault, m.effortProfile), width, "")),
 			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorDescription(), width, "…")),
 			m.effortSelectorView(),
 			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorHint(), width, "")),
 		}
-	case m.questions.focused():
-		page.Input = m.questions.dockRows(width, m.Height)
+	case m.questions.Focused():
+		page.Input = m.questions.DockRows(width, m.Height)
 	default:
 		page.Accessories = append(page.Accessories, m.chipStrip(width)...)
-		page.Accessories = append(page.Accessories, m.questions.stowedRows(width)...)
+		page.Accessories = append(page.Accessories, m.questions.StowedRows(width)...)
 		page.Accessories = append(page.Accessories, m.localPrompt.Rows(width)...)
 		page.Accessories = append(page.Accessories, m.movedRows(width)...)
 		page.Input = append(page.Input, m.editRows(width)...)
@@ -520,14 +642,14 @@ func (m *ChatModel) noticeRows(width int) []string {
 		return strings.Split(ansi.Hardwrap(ansi.Wrap(text, width, ""), width, true), "\n")
 	}
 	if reason := m.Status.BlockingReason; reason != "" {
-		for _, line := range wrap("can't start a turn · " + oneLine(reason)) {
+		for _, line := range wrap("can't start a turn · " + transcript.OneLine(reason)) {
 			rows = append(rows, chrome.DefaultStyles.Warning.Render(line))
 		}
 	}
 	for _, n := range m.Notices {
 		text := chrome.DefaultStyles.Faint.Render(n.Message)
 		if n.Error {
-			text = m.Renderer.errorRow(n.Message)
+			text = m.Renderer.ErrorRow(n.Message)
 		}
 		rows = append(rows, wrap(text)...)
 	}
@@ -708,15 +830,15 @@ func (m *ChatModel) sidebarColumn() []string {
 // the pane's width and joined with the glance column.
 func (m *ChatModel) body() []string {
 	shown := m.Viewport
-	if m.History.Len() == 0 && len(m.pendingUsers) == 0 && m.transcript.activeText == "" && m.toolLabel() == "" {
-		textWidth := max(1, min(m.Renderer.BodyWidth, m.Viewport.Width())-m.Renderer.railWidth())
+	if m.History.Len() == 0 && len(m.pendingUsers) == 0 && !m.transcript.HasLiveText() && m.toolLabel() == "" {
+		textWidth := m.Renderer.FitTextWidth(m.Viewport.Width())
 		if len(m.openingPreview) > 0 {
-			rows := previewRows(m.openingPreview, m.Renderer, m.Flags)
+			rows := transcript.PreviewRows(m.openingPreview, m.Renderer, m.Flags)
 			shown.rows = rows[max(0, len(rows)-shown.Height()):]
 		} else {
 			shown.rows = nil
-			for _, line := range wrapOrChunkLine("What would you like to work on?", textWidth) {
-				shown.rows = append(shown.rows, m.Renderer.rail(laneNone)+chrome.DefaultStyles.Faint.Render(line))
+			for _, line := range transcript.WrapOrChunkLine("What would you like to work on?", textWidth) {
+				shown.rows = append(shown.rows, m.Renderer.Rail(transcript.LaneNone)+chrome.DefaultStyles.Faint.Render(line))
 			}
 		}
 	}
@@ -730,7 +852,7 @@ func (m *ChatModel) body() []string {
 		// the selection is in transcript rows; the viewport shows from scrollOffset
 		anchor, head := *m.dragAnchor, m.dragHead
 		anchor.Row, head.Row = anchor.Row-m.scrollOffset, head.Row-m.scrollOffset
-		return HighlightSelection(rows, Selection{Anchor: anchor, Head: head, Gutter: m.Renderer.railWidth()})
+		return transcript.HighlightSelection(rows, transcript.Selection{Anchor: anchor, Head: head, Gutter: m.Renderer.RailWidth()})
 	}
 	if m.frame != nil {
 		m.frame.bodyKey, m.frame.body, m.frame.bodyReady = key, rows, true
@@ -790,4 +912,644 @@ func (m *ChatModel) composer() []string {
 // empty composer reads as the agent's cue rather than a stalled turn.
 func (m *ChatModel) waitingForInput() bool {
 	return !m.connecting() && !m.animating()
+}
+
+func (m *ChatModel) termsOpen() bool { return m.terms != nil }
+
+func (m *ChatModel) termsDialog(width, height int) ([]string, []chrome.Hint) {
+	if m.terms == nil {
+		return nil, nil
+	}
+	return m.terms.View(width, height), m.terms.Hints()
+}
+
+// jobGrace is how long a job runs before the interface calls it background
+// work. Most model jobs finish inside it, so a job a cell starts and awaits
+// never lights the background-job chrome at all; one that survives is real
+// work and shows up as such.
+const jobGrace = 3 * time.Second
+
+func (m *ChatModel) statusTime() time.Time {
+	if m.statusNow != nil {
+		return m.statusNow()
+	}
+	return time.Now()
+}
+
+func (m *ChatModel) isAgedJob(job protocol.KernelJob) bool {
+	return job.StartedAt <= 0 || m.statusTime().Sub(time.UnixMilli(job.StartedAt)) >= jobGrace
+}
+
+func isTopLevelJob(job protocol.KernelJob, jobs []protocol.KernelJob) bool {
+	return job.ParentID == nil || !slices.ContainsFunc(jobs, func(j protocol.KernelJob) bool { return j.ID == *job.ParentID })
+}
+
+// startOrder is jobs oldest first. The daemon lists them by id, and job ids
+// are random, so its order would reshuffle every row as jobs come and go.
+func startOrder(jobs []protocol.KernelJob) []protocol.KernelJob {
+	return slices.SortedStableFunc(slices.Values(jobs), func(a, b protocol.KernelJob) int {
+		return cmp.Or(cmp.Compare(a.StartedAt, b.StartedAt), strings.Compare(a.ID, b.ID))
+	})
+}
+
+func jobLabel(job protocol.KernelJob) string {
+	if cmd := transcript.OneLine(job.Command); cmd != "" {
+		return cmd
+	}
+	return "job " + job.ID
+}
+
+// agedJobs are the live jobs past their grace, oldest first: the work the
+// sidebar and the idle status line call background. A job with no start time
+// is settled.
+func (m *ChatModel) agedJobs() []protocol.KernelJob {
+	jobs := make([]protocol.KernelJob, 0, len(m.Status.RunningJobs))
+	for _, job := range startOrder(m.Status.RunningJobs) {
+		if m.isAgedJob(job) {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs
+}
+
+// backgroundJobCount is the background work the interface names: top-level
+// aged jobs, plus live remote jobs the observation could only count.
+func (m *ChatModel) backgroundJobCount() int64 {
+	var count, allTop int64
+	for _, job := range m.Status.RunningJobs {
+		if isTopLevelJob(job, m.Status.RunningJobs) {
+			allTop++
+			if m.isAgedJob(job) {
+				count++
+			}
+		}
+	}
+	if m.Status.KernelJobs != nil && *m.Status.KernelJobs > allTop {
+		count += *m.Status.KernelJobs - allTop
+	}
+	return count
+}
+
+// jobRows is the background jobs past their grace, as the sidebar lists them.
+func (m *ChatModel) jobRows() []PageRow {
+	jobs := m.agedJobs()
+	if len(jobs) == 0 {
+		return nil
+	}
+	rows := make([]PageRow, 0, len(jobs))
+	for _, root := range jobs {
+		if isTopLevelJob(root, jobs) {
+			rows = append(rows, PageRow{Text: jobLabel(root), Tone: ToneActive})
+			for _, child := range jobs {
+				if child.ParentID != nil && *child.ParentID == root.ID {
+					rows = append(rows, PageRow{Text: "  └ " + jobLabel(child), Tone: ToneActive})
+				}
+			}
+		}
+	}
+	return rows
+}
+
+// activeGlances lists nonempty extensions, background jobs, agents, then
+// activity.
+func (m *ChatModel) activeGlances() []sidebarGlance {
+	var glances []sidebarGlance
+	var agents *sidebarGlance
+	for _, g := range m.Glances {
+		if len(g.Rows) == 0 {
+			continue
+		}
+		if g.Title == agentsGlance {
+			agents = &sidebarGlance{PageGlance: g}
+			continue
+		}
+		glances = append(glances, sidebarGlance{PageGlance: g})
+	}
+	if rows := m.jobRows(); len(rows) > 0 {
+		glances = append(glances, sidebarGlance{Title: "background jobs", Rows: rows})
+	}
+	if agents != nil {
+		glances = append(glances, *agents)
+	}
+	if rows := m.activityRows(); len(rows) > 0 {
+		glances = append(glances, sidebarGlance{Title: "activity", Rows: rows, total: m.activityCount()})
+	}
+	return glances
+}
+
+// glanceCounts counts each glance the sidebar leaves out: all of them without
+// a sidebar, the ones that did not fit its height with one.
+func (m *ChatModel) glanceCounts() []string {
+	omitted := m.activeGlances()
+	if m.sidebarWidth() > 0 {
+		_, omitted = m.sidebarRows()
+	}
+	var counts []string
+	for _, g := range omitted {
+		counts = append(counts, fmt.Sprintf("%s %d", g.Title, g.count()))
+	}
+	// a stale kernel is swapped before the next turn unless a job keeps it
+	if m.Status.KernelStale && m.backgroundJobCount() > 0 {
+		counts = append([]string{"kernel older until jobs end"}, counts...)
+	}
+	return counts
+}
+
+// sidebarRows stacks the glances, a blank row apart and at most 12 rows each,
+// within the viewport's height. A glance with no room for its title and one
+// row is returned as omitted. The stack is cached on what it draws from; see
+// frameCache.glances.
+func (m *ChatModel) sidebarRows() ([]string, []sidebarGlance) {
+	if m.frame != nil {
+		block := m.frame.glances(m)
+		return block.rows, block.omitted
+	}
+	return m.buildSidebar()
+}
+
+// buildSidebar stacks the sidebar's rows without consulting the frame cache.
+func (m *ChatModel) buildSidebar() ([]string, []sidebarGlance) {
+	var rows []string
+	var omitted []sidebarGlance
+	room := m.Viewport.Height()
+	for _, g := range m.activeGlances() {
+		gap := min(1, len(rows))
+		limit := min(room-gap, 12)
+		if limit < 2 {
+			omitted = append(omitted, g)
+			continue
+		}
+		section := m.glanceRows(g, limit)
+		rows = append(rows, make([]string, gap)...)
+		rows = append(rows, section...)
+		room -= gap + len(section)
+	}
+	return rows, omitted
+}
+
+// glanceRows renders a glance's title and rows in at most limit rows, one
+// line per row.
+func (m *ChatModel) glanceRows(g sidebarGlance, limit int) []string {
+	shown := min(limit-1, len(g.Rows))
+	if len(g.Rows) > shown {
+		shown = limit - 2
+	}
+	rows := []string{chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%s · %d", g.Title, g.count()))}
+	for _, item := range g.Rows[:shown] {
+		mark, style := chrome.Icon.StatusOff, chrome.DefaultStyles.Faint
+		switch item.Tone {
+		case ToneActive:
+			mark, style = chrome.Icon.StatusReady, chrome.DefaultStyles.Success
+		case ToneWarning:
+			mark, style = "!", chrome.DefaultStyles.Warning
+		case ToneMuted:
+			mark = chrome.Icon.StatusDone
+		case TonePlain:
+		}
+		label := transcript.OneLine(item.Text)
+		// a row whose id is its own text (a skill's name) needs no number
+		if item.ID != "" && item.ID != item.Text {
+			label = "#" + item.ID + " " + label
+		}
+		rows = append(rows, style.Render(mark)+" "+ansi.Truncate(label, max(1, m.sidebarWidth()-2), "…"))
+	}
+	if shown < len(g.Rows) {
+		rows = append(rows, chrome.DefaultStyles.Faint.Render(fmt.Sprintf("+%d more", len(g.Rows)-shown)))
+	}
+	return rows
+}
+
+func (m *ChatModel) footerLine(render chrome.FooterRenderer) string {
+	width := m.chatWidth()
+	right, compact := m.contextStat()
+	cost := chrome.DefaultStyles.Faint.Render(" · " + m.costStat())
+	right += cost
+	compact += cost
+	if width < 90 {
+		right = compact
+	}
+	return render(width, m.keyHints(), right, false)
+}
+
+func (m *ChatModel) Keys(width int, render chrome.FooterRenderer) string {
+	return render(width, m.keyHints(), "", false)
+}
+
+func (m *ChatModel) keyHints() []chrome.Hint {
+	if m.terms != nil {
+		return m.terms.Hints()
+	}
+	if m.btw.open {
+		return m.btwKeyHints()
+	}
+	if matches := m.CommandMenu.Matches(m.TextArea.Value(), m.composerCursor()); len(matches) > 0 {
+		action := "run"
+		if !strings.HasPrefix(m.TextArea.Value(), "/") {
+			action = "complete"
+		}
+		return []chrome.Hint{{Key: "enter", Does: action}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "tab", Does: "complete"}, {Key: "esc", Does: "close"}}
+	}
+	if m.editing != nil {
+		return []chrome.Hint{{Key: "enter", Does: "save"}, {Key: "esc", Does: "cancel"}}
+	}
+	if len(m.effortOptions) > 0 {
+		return []chrome.Hint{{Key: "enter", Does: "apply"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+x", Does: "inherit"}, {Key: "esc", Does: "cancel"}}
+	}
+	return m.defaultKeyHints()
+}
+
+func (m *ChatModel) btwKeyHints() []chrome.Hint {
+	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "scroll"}, {Key: chrome.PageKeys, Does: "page"}}
+	exit := "close"
+	if exchange := m.btw.exchange; exchange != nil && exchange.Status == "answered" && !m.btw.continuing {
+		hints = append(hints, chrome.Hint{Key: "enter", Does: "continue"})
+	} else if exchange != nil && exchange.Status == "running" {
+		exit = "cancel"
+	}
+	return append(hints, chrome.Hint{Key: "esc", Does: exit})
+}
+
+func (m *ChatModel) defaultKeyHints() []chrome.Hint {
+	hints := []chrome.Hint{{Key: "enter", Does: "send"}, {Key: "/", Does: "commands"}, {Key: "left", Does: "sessions"}, {Key: chrome.ShiftVerticalKeys, Does: "your messages"}, {Key: chrome.PageKeys, Does: "scroll"}, {Key: chrome.BoundaryKeys, Does: "first/last"}, {Key: "ctrl+j", Does: "diffs"}, {Key: "ctrl+k", Does: "compaction"}, {Key: "ctrl+o", Does: "agents"}, {Key: "ctrl+n", Does: "new session"}, {Key: "ctrl+g", Does: "editor"}, {Key: "ctrl+v", Does: "paste image"}, {Key: "ctrl+c", Does: "quit"}}
+	if m.TextArea.Value() != "" {
+		hints[len(hints)-1].Does = "clear"
+	}
+	if slices.ContainsFunc(m.History.Entries(), func(entry transcript.Entry) bool { return entry.Kind == transcript.EntryShell }) {
+		hints = append(hints, chrome.Hint{Key: "ctrl+shift+o", Does: "shell output"}, chrome.Hint{Key: "ctrl+shift+x", Does: "stop shell"})
+	}
+	// Escape in INSERT returns to NORMAL; only NORMAL's stops the turn.
+	if m.vim.normal && (m.Status.Running || len(m.pendingUsers) > 0) {
+		hints = append(hints, chrome.Hint{Key: "esc", Does: "stop"})
+	}
+	return append(m.modeHints(), hints...)
+}
+
+// contextStat is how much of the prompt was read from cache, fading as the
+// provider lets its cache go, and how full the context is: "392k/396k cached
+// (38%)", with a shorter form for narrow footers. The share turns yellow near
+// the window, where compaction starts. The session's spend is shown separately
+// by costStat as one catalog-rate estimate for every provider.
+func (m *ChatModel) contextStat() (full, short string) {
+	usage := m.Usage
+	if usage == nil || usage.Model != "" && m.Model != "" && usage.Model != m.Model {
+		return chrome.DefaultStyles.Faint.Render("—/— cached"), chrome.DefaultStyles.Faint.Render("—/—")
+	}
+	count := func(n *int) string {
+		if n == nil || *n < 0 {
+			return "—"
+		}
+		return shortCount(*n)
+	}
+	ratio := chrome.DefaultStyles.Muted.Render(count(cachedNow(usage, m.statusTime())) + "/" + count(usage.PromptTokens))
+	fullRatio, shortRatio := ratio+chrome.DefaultStyles.Faint.Render(" cached"), ratio
+	if usage.Size != nil {
+		// No call measured this request, so there is no cache to show: show
+		// what the size is made of instead.
+		sizeFull, sizeShort := sizeStat(*usage.Size)
+		fullRatio, shortRatio = chrome.DefaultStyles.Muted.Render(sizeFull), chrome.DefaultStyles.Muted.Render(sizeShort)
+	}
+	share := ""
+	if total := contextTokens(usage); total != nil && m.window != nil && m.windowModel != nil && *m.windowModel == usage.Model {
+		pct := int(math.Round(100 * float64(*total) / float64(*m.window)))
+		style := chrome.DefaultStyles.Faint
+		if pct >= 90 {
+			style = chrome.DefaultStyles.Warning
+		}
+		share = " " + style.Render(fmt.Sprintf("(%d%%)", pct))
+	}
+	return fullRatio + share, shortRatio + share
+}
+
+// sizeStat says how big a request is when no call has measured it yet, as
+// after a compaction: "12k (9k counted, 3k estimated)", and "~12k" in the
+// short form when any of it is an estimate.
+func sizeStat(size daemon.Size) (full, short string) {
+	full, short = shortCount(size.Tokens), shortCount(size.Tokens)
+	var parts []string
+	if m := size.Measured; m != nil {
+		source := "reported"
+		if m.Counted {
+			source = "counted"
+		}
+		parts = append(parts, shortCount(m.Tokens)+" "+source)
+	}
+	if e := size.Estimated; e != nil {
+		parts = append(parts, shortCount(e.Tokens)+" estimated")
+		short = "~" + short
+	}
+	if len(parts) > 0 {
+		full += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return full, short
+}
+
+// cachedNow is what a request would read from cache at now: the measured
+// count until the cache starts to fade, then each step it has reached.
+func cachedNow(u *daemon.Usage, now time.Time) *int {
+	cached := u.CachedPromptTokens
+	for _, step := range u.CacheFade {
+		if step.At > now.UnixMilli() {
+			break
+		}
+		cached = step.Cached
+	}
+	return cached
+}
+
+// contextTokens is what the context holds after a reply: the prompt and the
+// completion, when the provider did not report a total.
+func contextTokens(u *daemon.Usage) *int {
+	if u.TotalTokens != nil && *u.TotalTokens >= 0 {
+		return u.TotalTokens
+	}
+	if u.PromptTokens == nil || *u.PromptTokens < 0 {
+		return nil
+	}
+	total := *u.PromptTokens
+	if u.CompletionTokens != nil && *u.CompletionTokens > 0 {
+		total += *u.CompletionTokens
+	}
+	return &total
+}
+
+// shortCount keeps token counts to about three digits: 812, 4.2k, 392k, 1.2m.
+func shortCount(n int) string {
+	switch {
+	case n < 1_000:
+		return strconv.Itoa(n)
+	case n < 10_000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000), ".0") + "k"
+	case n < 999_500:
+		return fmt.Sprintf("%dk", int(math.Round(float64(n)/1_000)))
+	default:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000_000), ".0") + "m"
+	}
+}
+
+func (m *ChatModel) actAtCol(row, col int) tea.Cmd {
+	if row < 0 || row >= len(m.frameLines) {
+		return nil
+	}
+	act, ok := transcript.ActionOf(m.frameLines[row])
+	if !ok {
+		return nil
+	}
+	switch act.Verb {
+	case transcript.VerbCopy:
+		return m.copyReply(act.Key)
+	case transcript.VerbOpen:
+		m.toggleBurst(act.Key, row)
+	case transcript.VerbArtifact:
+		if copyIconAt(m.frameLines[row], col) {
+			return m.openArtifactAction(act.Key, true)
+		}
+		m.AddNotice("opening artifact in your browser…")
+		return m.openArtifactAction(act.Key, false)
+	case "cancel":
+		return m.cancelShellCommand(act.Key)
+	case transcript.VerbMore:
+		return m.toggleMoreAction(act.Key, row)
+	}
+	return nil
+}
+
+func (m *ChatModel) toggleMoreAction(key string, row int) tea.Cmd {
+	found, open := m.toggleFold(key, row)
+	if !found {
+		m.toggleLookup(key, row)
+		return nil
+	}
+	for _, entry := range m.History.Entries() {
+		if entry.Kind != transcript.EntryShell || transcript.EntryKey(entry) != key {
+			continue
+		}
+		if open {
+			return m.expandShellEntry(entry)
+		}
+		m.collapseShellEntry(entry)
+		break
+	}
+	return nil
+}
+
+// copyIconAt reports whether column col lands on a row's trailing " · ⧉".
+func copyIconAt(line string, col int) bool {
+	plain := strings.TrimRight(ansi.Strip(line), " ")
+	if !strings.HasSuffix(plain, " · ⧉") {
+		return false
+	}
+	width := ansi.StringWidth(plain)
+	return col >= width-ansi.StringWidth(" · ⧉") && col <= width
+}
+
+// toggleFold shows or folds the rest of the message, note or tool card whose
+// fold row is at row. Only that block renders again and is spliced into the
+// settled rows. The clicked row keeps its place on screen: expanding opens the
+// text around it, and folding brings the block's first fold row to where it
+// was. It reports false when key names no such entry.
+func (m *ChatModel) toggleFold(key string, row int) (found, open bool) {
+	entries := m.History.Entries()
+	at := slices.IndexFunc(entries, func(e transcript.Entry) bool {
+		return (e.Kind == transcript.EntryUser || e.Kind == transcript.EntryNote || e.Kind == transcript.EntryTool || e.Kind == transcript.EntryShell) && transcript.EntryKey(e) == key
+	})
+	if at < 0 {
+		return false, false
+	}
+	renderer, old, fresh, open := m.Renderer.ToggleBlock(key, entries[:at], entries[at], m.Flags)
+	m.Renderer = renderer
+	m.settled = nil // kept blocks were drawn with the fold as it was
+	line := row - m.settledOffset
+	clicked := -1
+	if line >= 0 && line < len(m.settledLines) {
+		clicked = slices.Index(old, m.settledLines[line])
+	}
+	from := line - clicked
+	if clicked < 0 || from < 0 || from+len(old) > len(m.settledLines) {
+		m.rebuildSettledLines()
+		m.refreshViewportContent()
+		return true, open
+	}
+	screen := row - m.scrollOffset
+	if open {
+		row += transcript.AnchorShift(old, fresh, clicked)
+	} else {
+		row += transcript.FoldAt(fresh, key) - clicked
+	}
+	row -= m.replaceSettled(from, len(old), fresh)
+	m.Follow, m.scrollOffset = false, max(0, row-screen)
+	m.Follow = m.scrollOffset >= m.refreshViewportContent()
+	return true, open
+}
+
+func (m *ChatModel) toggleLookup(key string, row int) {
+	entries := m.History.Entries()
+	at := slices.IndexFunc(entries, func(e transcript.Entry) bool {
+		return transcript.EntryHasLookup(e, key)
+	})
+	if at < 0 {
+		return
+	}
+	start := at
+	for start > 0 && transcript.Compact(entries[start-1], m.Flags) {
+		start--
+	}
+	end := at + 1
+	for end < len(entries) && transcript.Compact(entries[end], m.Flags) {
+		end++
+	}
+	before, burst := entries[:start], entries[start:end]
+	fold := func(lines []string) int {
+		return slices.IndexFunc(lines, func(line string) bool {
+			act, ok := transcript.ActionOf(line)
+			return ok && act == transcript.RowAction{Verb: transcript.VerbMore, Key: key}
+		})
+	}
+	renderer, old, fresh, open := m.Renderer.ToggleBurstBlock(key, before, burst, m.Flags)
+	m.Renderer = renderer
+	m.settled = nil // kept blocks were drawn with the fold as it was
+	clicked, screen := fold(old), row-m.scrollOffset
+	if end < len(entries) {
+		from := row - m.settledOffset - clicked
+		if clicked < 0 || from < 0 || from+len(old) > len(m.settledLines) || m.settledLines[row-m.settledOffset] != old[clicked] {
+			m.rebuildSettledLines()
+			m.refreshViewportContent()
+			return
+		}
+		row -= m.replaceSettled(from, len(old), fresh)
+	}
+	m.burstEpoch++
+	if !open {
+		row += fold(fresh) - clicked
+	}
+	m.Follow, m.scrollOffset = false, max(0, row-screen)
+	m.Follow = m.scrollOffset >= m.refreshViewportContent()
+}
+
+// toggleBurst opens or closes the burst whose summary is at row, keeping that
+// row where it was on screen; an opened list that would end below the screen
+// scrolls up into view. Only the burst renders again: a settled one is
+// spliced into the settled rows, and the live one redraws on its own.
+func (m *ChatModel) toggleBurst(key string, row int) {
+	entries := m.History.Entries()
+	start, end, ok := transcript.BurstNamed(entries, key, m.Flags)
+	if !ok {
+		return
+	}
+	before, burst := entries[:start], entries[start:end]
+	renderer, old, fresh, _ := m.Renderer.ToggleBurstBlock(key, before, burst, m.Flags)
+	m.Renderer = renderer
+	m.settled = nil // kept blocks were drawn with the fold as it was
+	// the summary sits after the same separator in both
+	head := slices.IndexFunc(fresh, func(line string) bool {
+		_, ok := transcript.ActionOf(line)
+		return ok
+	})
+	screen := row - m.scrollOffset
+	if end < len(entries) {
+		from := row - m.settledOffset - head
+		if from < 0 || from+len(old) > len(m.settledLines) || m.settledLines[from+head] != old[head] {
+			m.rebuildSettledLines()
+			m.refreshViewportContent()
+			return
+		}
+		row -= m.replaceSettled(from, len(old), fresh)
+	}
+	m.burstEpoch++
+	offset, last := row-screen, row-head+len(fresh)
+	if last-offset > m.Viewport.Height() {
+		offset = min(row, last-m.Viewport.Height())
+	}
+	m.Follow, m.scrollOffset = false, max(0, offset)
+	m.Follow = m.scrollOffset >= m.refreshViewportContent()
+}
+
+// copyReply copies a reply's markdown.
+func (m *ChatModel) copyReply(key string) tea.Cmd {
+	if text, ok := m.replyMarkdown(key); ok {
+		return m.copied(text)
+	}
+	return nil
+}
+
+// replyMarkdown is a finished turn's prose as written: every reply since
+// your message, which the turn's signoff names.
+func (m *ChatModel) replyMarkdown(key string) (string, bool) {
+	entries := m.History.Entries()
+	end := slices.IndexFunc(entries, func(e transcript.Entry) bool {
+		return e.Kind == transcript.EntryTurnEnd && transcript.EntryKey(e) == key
+	})
+	if end < 0 {
+		return "", false
+	}
+	start := end
+	for start > 0 && entries[start-1].Kind != transcript.EntryUser {
+		start--
+	}
+	var parts []string
+	for _, e := range entries[start:end] {
+		if e.Kind == transcript.EntryAssistant {
+			parts = append(parts, e.Text)
+		}
+	}
+	return strings.Join(parts, "\n\n"), len(parts) > 0
+}
+
+func (m *ChatModel) copied(text string) tea.Cmd {
+	m.CopyStatus = "copied"
+	m.copyStatusRevision++
+	return tea.Batch(terminalclient.CopyText(text), m.clearCopyStatusCmd())
+}
+
+// Dragging a selection past the top or bottom edge of the transcript
+// scrolls it: after a short delay, then a row at a time while the pointer
+// stays there. The selection is in transcript rows, so it keeps growing.
+const (
+	dragScrollDelay = 150 * time.Millisecond
+	dragScrollEvery = 50 * time.Millisecond
+)
+
+type dragScrollMsg struct{ gen int }
+
+func dragScrollTick(gen int, after time.Duration) tea.Cmd {
+	return tea.Tick(after, func(time.Time) tea.Msg { return dragScrollMsg{gen} })
+}
+
+// steerDragScroll starts or stops the edge scroll for a pointer on screen
+// row of the transcript.
+func (m *ChatModel) steerDragScroll(row int) tea.Cmd {
+	dir := 0
+	switch {
+	case row <= 0 && m.scrollOffset > 0:
+		dir = -1
+	case row >= m.Viewport.Height()-1 && !m.Follow:
+		dir = 1
+	}
+	if dir == m.dragDir {
+		return nil
+	}
+	m.dragDir = dir
+	m.dragGen++
+	if dir == 0 {
+		return nil
+	}
+	return dragScrollTick(m.dragGen, dragScrollDelay)
+}
+
+// dragScrolled moves one row toward the edge and pulls the selection's head
+// along, or stops when the transcript has no more to show that way.
+func (m *ChatModel) dragScrolled(msg dragScrollMsg) tea.Cmd {
+	if m.dragAnchor == nil || msg.gen != m.dragGen || m.dragDir == 0 {
+		return nil
+	}
+	before := m.scrollOffset
+	m.scrollBy(m.dragDir)
+	if m.scrollOffset == before {
+		m.dragDir = 0
+		return nil
+	}
+	m.dragHead.Row = m.scrollOffset
+	if m.dragDir >= 0 {
+		m.dragHead.Row += m.Viewport.Height() - 1
+	}
+	return dragScrollTick(m.dragGen, dragScrollEvery)
 }

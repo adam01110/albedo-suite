@@ -134,7 +134,7 @@ class LspE2ETests(unittest.TestCase):
         deadline = time.monotonic() + 10
         while any(alive(pid) for pid in markers):
             self.assertLess(time.monotonic(), deadline, "LSP process leaked")
-            time.sleep(0.02)
+            time.sleep(0.02)  # noqa: AL030 -- bounded polling for process exit
 
     def reload(self) -> None:
         with self.app.api(

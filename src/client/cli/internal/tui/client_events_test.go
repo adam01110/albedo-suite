@@ -5,9 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"albedo/cli/internal/daemon"
-
 	tea "charm.land/bubbletea/v2"
+
+	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 func TestComposerScopeBackgroundEventsDoNotSnapshot(t *testing.T) {
@@ -27,9 +28,9 @@ func TestComposerScopeBackgroundEventsDoNotSnapshot(t *testing.T) {
 
 func TestToolImagesSelectionInvalidation(t *testing.T) {
 	m := newTestChatModel(t, &daemon.Session{ID: "s"})
-	m.History = NewBoundedHistory(100, 1024*1024)
-	entry := func(id int) HistoryEntry {
-		return HistoryEntry{ID: strconv.Itoa(id), Kind: EntryTool, Timestamp: int64(id), Images: []daemon.ImageMetadata{{Reference: strconv.Itoa(id)}}}
+	m.History = transcript.NewBoundedHistory(100, 1024*1024)
+	entry := func(id int) transcript.Entry {
+		return transcript.Entry{ID: strconv.Itoa(id), Kind: transcript.EntryTool, Timestamp: int64(id), Images: []daemon.ImageMetadata{{Reference: strconv.Itoa(id)}}}
 	}
 	for i := range 30 {
 		m.History.Append(entry(i))
@@ -42,12 +43,12 @@ func TestToolImagesSelectionInvalidation(t *testing.T) {
 	if m.selectToolImages() != first {
 		t.Fatal("unrelated event invalidated selection")
 	}
-	m.Renderer.Open = map[string]bool{entryKey(entry(0)): true}
+	m.Renderer = m.Renderer.Toggle(transcript.EntryKey(entry(0)))
 	expanded := m.selectToolImages()
 	if expanded == first || expanded.order[0] != "0" {
 		t.Fatal("expansion did not prioritize older image")
 	}
-	delete(m.Renderer.Open, entryKey(entry(0)))
+	m.Renderer = m.Renderer.Toggle(transcript.EntryKey(entry(0)))
 	if m.selectToolImages().order[0] != "29" {
 		t.Fatal("collapse retained old priority")
 	}
@@ -58,11 +59,13 @@ func TestToolImagesSelectionInvalidation(t *testing.T) {
 		t.Fatal("in-place replacement retained stale reference")
 	}
 	m.History.Clear()
-	m.History.Prepend([]HistoryEntry{entry(1)})
+	m.History.Prepend([]transcript.Entry{entry(1)})
 	if got := m.selectToolImages(); len(got.order) != 1 || got.order[0] != "1" {
 		t.Fatal("older history did not refresh selection")
 	}
-	m.History.MaxEntries = 1
+	m.History = transcript.NewBoundedHistory(1, 1024*1024)
+	m.History.Prepend([]transcript.Entry{entry(1)})
+	m.selectToolImages()
 	m.History.Append(entry(2))
 	m.History.Trim()
 	if got := m.selectToolImages(); len(got.order) != 1 || got.order[0] != "2" {
@@ -72,7 +75,7 @@ func TestToolImagesSelectionInvalidation(t *testing.T) {
 	if len(m.selectToolImages().order) != 0 {
 		t.Fatal("reset retained old selection")
 	}
-	other := NewBoundedHistory(100, 1024*1024)
+	other := transcript.NewBoundedHistory(100, 1024*1024)
 	other.Append(entry(3))
 	m.History = other
 	if m.selectToolImages().order[0] != "3" {
@@ -82,7 +85,7 @@ func TestToolImagesSelectionInvalidation(t *testing.T) {
 	live.MessageID = "live"
 	m.History.Append(live)
 	m.selectToolImages()
-	m.History.retireLive([]string{"live"}, false)
+	m.History.RetireLive([]string{"live"}, false)
 	if len(m.selectToolImages().order) != 1 {
 		t.Fatal("retired live entry retained image")
 	}
@@ -114,27 +117,27 @@ func TestToolImagesPendingCompletionAfterEvictionAndResize(t *testing.T) {
 		t.Run(strconv.FormatBool(resize), func(t *testing.T) {
 			m := newTestChatModel(t, &daemon.Session{ID: "s"})
 			m.SetSize(80, 24)
-			m.History.Append(HistoryEntry{ID: "image", Kind: EntryTool, Images: []daemon.ImageMetadata{{Reference: "image"}}})
+			m.History.Append(transcript.Entry{ID: "image", Kind: transcript.EntryTool, Images: []daemon.ImageMetadata{{Reference: "image"}}})
 			if m.loadToolImage() == nil {
 				t.Fatal("missing initial fetch")
 			}
-			width := m.Renderer.ToolImages["image"].width
+			width := m.Renderer.ToolImages["image"].Width
 			if resize {
 				m.SetSize(40, 24)
 			} else {
 				m.History.Clear()
 			}
-			if m.loadToolImage() != nil || !m.Renderer.ToolImages["image"].pending {
+			if m.loadToolImage() != nil || !m.Renderer.ToolImages["image"].Pending {
 				t.Fatal("pending fetch was replaced before completion")
 			}
 			var cmd tea.Cmd
-			m, cmd = m.Update(toolImageLoadedMsg{SessionID: m.SessionID, Generation: m.Generation, Reference: "image", Preview: toolImagePreview{width: width, failed: true}, transmit: "must not upload"})
+			m, cmd = m.Update(toolImageLoadedMsg{SessionID: m.SessionID, Generation: m.Generation, Reference: "image", Preview: transcript.ImagePreview{Width: width, Failed: true}, transmit: "must not upload"})
 			if cmd == nil && resize {
 				t.Fatal("resize did not queue replacement")
 			}
 			preview, retained := m.Renderer.ToolImages["image"]
 			if resize {
-				if !retained || !preview.pending || preview.width == width {
+				if !retained || !preview.Pending || preview.Width == width {
 					t.Fatal("resize retained completed stale preview")
 				}
 			} else if retained {

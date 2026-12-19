@@ -17,12 +17,14 @@ import albedo_bytes/scalars
 import albedo_env/log
 import albedo_json
 import albedo_sdk/auth_accounts
+import albedo_sdk/editor_mcp
 import albedo_sdk/extension
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/oauth
 import albedo_sdk/oauth_flows
 import albedo_web/etag
 import gleam/bit_array
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -34,6 +36,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import mist
 
 pub fn settings(
@@ -445,7 +448,18 @@ pub fn login(
       registry.logins(registry) |> result.map_error(refusal.unavailable),
     )
     case req.method {
-      Put -> start_login(config, registry, id, req, logins)
+      Put -> {
+        use #(provider, flow) <- result.try(login_request(req))
+        use <- bool.guard(
+          when: string.starts_with(provider, editor_mcp.sign_in_prefix),
+          return: Error(
+            refusal.failure(refusal.SignInUnavailable(
+              "an editor's MCP server signs in from its session: PUT /sessions/{session_id}/acp-mcp-sign-ins/{login_id}",
+            )),
+          ),
+        )
+        start(config, registry, id, provider, flow, logins)
+      }
       Get -> {
         use value <- result.try(
           oauth_flows.get_identified(config.oauth, config.home, id, logins)
@@ -503,13 +517,11 @@ pub fn login(
   http_api.answer(outcome)
 }
 
-fn start_login(
-  config: Config,
-  registry: Subject(Message),
-  id: String,
+/// The provider and flow a login request names. Only browser and manual
+/// flows, with no form values, are served.
+fn login_request(
   req: request.Request(BitArray),
-  logins: List(oauth.Login),
-) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+) -> Result(#(String, String), sdk_http_api.Failure) {
   use submitted <- result.try(
     sdk_http_api.body(req, ["provider", "flow", "values"], {
       use provider <- decode.field("provider", decode.string)
@@ -522,28 +534,86 @@ fn start_login(
     }),
   )
   let #(provider, flow, values) = submitted
-  use _ <- result.try(
-    case list.contains(["browser", "manual"], flow) && dict.size(values) == 0 {
-      True -> Ok(Nil)
-      False ->
-        Error(sdk_http_api.invalid(
-          "provider supports browser and manual flows with no form values",
-        ))
-    },
-  )
-  let intent =
-    json.object([
-      #("provider", json.string(provider)),
-      #("flow", json.string(flow)),
-      #("values", json.object([])),
-    ])
-    |> json.to_string
-  use #(login, keep) <- result.try(resolve_login_provider(
+  case list.contains(["browser", "manual"], flow) && dict.size(values) == 0 {
+    True -> Ok(#(provider, flow))
+    False ->
+      Error(sdk_http_api.invalid(
+        "provider supports browser and manual flows with no form values",
+      ))
+  }
+}
+
+/// Start login `id` for `provider` with a browser or manual `flow`, or
+/// answer the one already started for the same intent: the login's JSON,
+/// 201 with its `/auth/logins/{id}` location when it is new.
+fn start(
+  config: Config,
+  registry: Subject(Message),
+  id: String,
+  provider: String,
+  flow: String,
+  logins: List(oauth.Login),
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use #(login, keep, shown) <- result.try(resolve_login_provider(
     config,
     registry,
     logins,
     provider,
   ))
+  started(config, registry, id, provider, flow, #(login, keep, shown))
+}
+
+/// `start` for a sign-in of `provider` its caller resolves, such as an editor
+/// server's, with how its credential is kept. `resolve` may use the network,
+/// so it runs only once the sign-in's identity, intent and capacity allow a
+/// new one; a sign-in that already started is answered without it.
+pub fn start_resolved(
+  config: Config,
+  registry: Subject(Message),
+  id: String,
+  provider: String,
+  flow: String,
+  resolve: fn() -> Result(#(oauth.Resolved, oauth.Keep), sdk_http_api.Failure),
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use existing <- result.try(
+    oauth_flows.has_started(config.home, id, intent(provider, flow))
+    |> result.map_error(http_api.native_failure),
+  )
+  case existing {
+    True ->
+      started(config, registry, id, provider, flow, #(None, None, provider))
+    False -> {
+      use #(oauth.Resolved(login:, shown:), keep) <- result.try(resolve())
+      started(config, registry, id, login.provider, flow, #(
+        Some(login),
+        Some(keep),
+        shown,
+      ))
+    }
+  }
+}
+
+fn started(
+  config: Config,
+  registry: Subject(Message),
+  id: String,
+  provider: String,
+  flow: String,
+  resolved: #(Option(oauth.Login), Option(oauth.Keep), String),
+) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  let #(login, keep, shown) = resolved
+  let intent = intent(provider, flow)
+  use _ <- result.try(case login {
+    Some(login) ->
+      case list.contains(oauth.flows(login), flow) {
+        True -> Ok(Nil)
+        False ->
+          Error(sdk_http_api.invalid(
+            "this provider does not offer the " <> flow <> " flow",
+          ))
+      }
+    None -> Ok(Nil)
+  })
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
@@ -553,9 +623,14 @@ fn start_login(
       config.home,
       id,
       provider,
+      shown,
       login,
       keep,
       intent,
+      case flow {
+        "manual" -> oauth_flows.Manual
+        _ -> oauth_flows.Browser
+      },
       first_profile(host, provider),
     )
     |> result.map_error(http_api.native_failure),
@@ -575,32 +650,51 @@ fn start_login(
   })
 }
 
+/// The intent a sign-in of `provider` by `flow` is identified with.
+fn intent(provider: String, flow: String) -> String {
+  json.object([
+    #("provider", json.string(provider)),
+    #("flow", json.string(flow)),
+    #("values", json.object([])),
+  ])
+  |> json.to_string
+}
+
+/// The sign-in `provider` names, how it keeps its credential, and the
+/// provider its record shows.
 fn resolve_login_provider(
   config: Config,
   registry: Subject(Message),
   logins: List(oauth.Login),
   provider: String,
-) -> Result(#(Option(oauth.Login), Option(oauth.Keep)), sdk_http_api.Failure) {
+) -> Result(
+  #(Option(oauth.Login), Option(oauth.Keep), String),
+  sdk_http_api.Failure,
+) {
   case list.find(logins, fn(login) { login.provider == provider }) {
-    Ok(login) -> Ok(#(Some(login), None))
+    Ok(login) -> Ok(#(Some(login), None, provider))
     Error(Nil) -> resolved_login(config, registry, provider)
   }
 }
 
 /// A sign-in an extension names at request time, such as an MCP server's,
-/// and how it keeps the credential. One it names but cannot start yet is
-/// refused with its reason.
+/// how it keeps the credential, and the provider its record shows. One it
+/// names but cannot start yet is refused with its reason.
 fn resolved_login(
   config: Config,
   registry: Subject(Message),
   provider: String,
-) -> Result(#(Option(oauth.Login), Option(oauth.Keep)), sdk_http_api.Failure) {
+) -> Result(
+  #(Option(oauth.Login), Option(oauth.Keep), String),
+  sdk_http_api.Failure,
+) {
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
   case extension.resolve_login(runtime.installed(host), config.home, provider) {
-    None -> Ok(#(None, None))
-    Some(Ok(#(login, keep))) -> Ok(#(Some(login), Some(keep)))
+    None -> Ok(#(None, None, provider))
+    Some(Ok(#(resolved, keep))) ->
+      Ok(#(Some(resolved.login), Some(keep), resolved.shown))
     Some(Error(reason)) ->
       Error(refusal.failure(refusal.SignInUnavailable(reason)))
   }
@@ -666,6 +760,33 @@ pub fn account(
     _ -> Error(sdk_http_api.invalid("method not allowed"))
   }
   http_api.answer(outcome)
+}
+
+/// `DELETE /auth/accounts/{account_id}/limit`: drops the account's recorded
+/// limits and answers the account as it now is.
+pub fn account_limit(
+  config: Config,
+  registry: Subject(Message),
+  id: String,
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  http_api.answer({
+    use _ <- result.try(http_api.json_parameters(req, []))
+    use _ <- result.try(sdk_http_api.empty_body(req))
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    use value <- result.try(
+      auth_accounts.clear_limit(
+        config.home,
+        runtime.logins(host),
+        id,
+        runtime.key_environment(host),
+      )
+      |> result.map_error(http_api.native_failure),
+    )
+    Ok(sdk_http_api.raw(200, value))
+  })
 }
 
 fn resolve_global_capabilities(

@@ -234,10 +234,9 @@ func TestTurnNotifyPreviewStaysInTurn(t *testing.T) {
 	m.notifyPending = ""
 
 	// A turn joined while its tools ran: no message of its own and no reply.
-	m.handleStreamEvent(daemon.StreamEvent{Type: daemon.EventTool, EntryID: "tool-1", ToolName: "python"})
-	if turn := m.transcript.turn; turn != nil {
-		turn.start -= 60_000
-	}
+	joined, later := start+120_000, start+180_000
+	m.handleStreamEvent(daemon.StreamEvent{Type: daemon.EventTool, EntryID: "tool-1", ToolName: "python", Timestamp: &joined})
+	m.handleStreamEvent(daemon.StreamEvent{Type: daemon.EventTool, EntryID: "tool-2", ToolName: "python", Timestamp: &later})
 	m.handleStreamEvent(daemon.StreamEvent{Type: daemon.EventTurnCompleted})
 	if m.notifyPending == "" {
 		t.Fatal("the second turn did not notify")

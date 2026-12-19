@@ -46,7 +46,7 @@ pub fn main() -> Nil {
   account.id |> should.equal("42:org-42")
   account.label |> should.equal("github-user")
   oauth_test.a_pasted_redirect_races_the_callback_test()
-  oauth_test.a_pasted_code_for_another_attempt_is_rejected_test()
+  oauth_test.a_paste_the_sign_in_cannot_take_asks_for_another_test()
   oauth_test.a_device_code_flow_publishes_instructions_and_completes_test()
   stray_input_keeps_the_confirmation_deadline()
   native()
@@ -63,6 +63,7 @@ fn stray_input_keeps_the_confirmation_deadline() -> Nil {
   |> should.equal(Error("Confirmation expired"))
   { albedo_clock.monotonic_ms() - started < 400 } |> should.be_true
   // The rest of the stray input must not reach the cases that follow.
+  // nolint: albedo_test_sleep -- settle window that drains the remaining stray input
   process.sleep(400)
   flush_input()
 }
@@ -82,6 +83,7 @@ fn stray(flow: process.Pid, left: Int) -> Nil {
   case left {
     0 -> Nil
     _ -> {
+      // nolint: albedo_test_sleep -- spaces stray inputs to test the confirmation deadline
       process.sleep(40)
       oauth.send_input(flow, "not confirm")
       stray(flow, left - 1)

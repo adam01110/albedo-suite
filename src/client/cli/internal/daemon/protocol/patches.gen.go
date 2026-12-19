@@ -254,6 +254,28 @@ func (p PreferencePatch) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(fields)
 }
+func (p ProviderAgentPatch) MarshalJSON() ([]byte, error) {
+	fields := map[string]any{}
+	if p.Command.present {
+		fields["command"] = p.Command
+	}
+	if p.Environment.present {
+		fields["environment"] = p.Environment
+	}
+	if p.Fallback.present {
+		fields["fallback"] = p.Fallback
+	}
+	if p.Flavor.present {
+		fields["flavor"] = p.Flavor
+	}
+	if p.Mode.present {
+		fields["mode"] = p.Mode
+	}
+	if p.Models.present {
+		fields["models"] = p.Models
+	}
+	return json.Marshal(fields)
+}
 func (p ProviderProfilePatch) MarshalJSON() ([]byte, error) {
 	fields := map[string]any{}
 	if p.AccountID.present {
@@ -261,6 +283,9 @@ func (p ProviderProfilePatch) MarshalJSON() ([]byte, error) {
 	}
 	if p.AccountIDs.present {
 		fields["account_ids"] = p.AccountIDs
+	}
+	if p.Agent.present {
+		fields["agent"] = p.Agent
 	}
 	if p.API.present {
 		fields["api"] = p.API

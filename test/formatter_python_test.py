@@ -18,6 +18,8 @@ from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(0, os.environ["ALBEDO_FORMATTER_SOURCE"])
+import albedo_api  # noqa: F401  # puts upstream's runtime/ and bindings/ roots on the path
+
 formatter = importlib.import_module("albedo_formatter")
 plugin = importlib.import_module("albedo_plugins.formatter")
 files_plugin = importlib.import_module("albedo_plugins.files")

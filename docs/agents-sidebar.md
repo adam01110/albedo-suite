@@ -14,7 +14,7 @@ boundaries and the family table, so it wakes no child and adds no request.
 A turn shows as working from its first committed input until it finishes.
 
 The client keeps the extension glance order otherwise and only moves `agents`
-after background jobs (`chat_footer.go`). Narrow or short screens fold it into
+after background jobs (`chat_view.go`). Narrow or short screens fold it into
 the footer counts like any other glance.
 
 Tests: `test/suite_agents_glance_test.gleam` (server rows and tones),

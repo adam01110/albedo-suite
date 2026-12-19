@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/x/ansi/kitty"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 func propConfig(seed int64, count int) *quick.Config {
@@ -361,20 +362,20 @@ func TestPropPlaceholderRowsEncodeImage(t *testing.T) {
 // TestPropCompactKeepsImageTools keeps a tool call that carried images in the
 // transcript, whatever the display flags say.
 func TestPropCompactKeepsImageTools(t *testing.T) {
-	kinds := []EntryKind{EntryTool, EntryUser, EntryAssistant, EntryNote, EntryShell, EntryThinking}
+	kinds := []transcript.EntryKind{transcript.EntryTool, transcript.EntryUser, transcript.EntryAssistant, transcript.EntryNote, transcript.EntryShell, transcript.EntryThinking}
 	f := func(kindIndex, images int, tools, other bool) bool {
-		entry := HistoryEntry{Kind: kinds[abs(kindIndex)%len(kinds)]}
+		entry := transcript.Entry{Kind: kinds[abs(kindIndex)%len(kinds)]}
 		for i := range abs(images) % 4 {
 			entry.Images = append(entry.Images, daemon.ImageMetadata{Reference: fmt.Sprint("/sessions/s/history/e/image-", i+1)})
 		}
-		flags := DisplayFlags{Tools: tools}
+		flags := transcript.DisplayFlags{Tools: tools}
 		_ = other
-		compact := Compact(entry, flags)
-		if entry.Kind == EntryTool && len(entry.Images) > 0 && compact {
+		compact := transcript.Compact(entry, flags)
+		if entry.Kind == transcript.EntryTool && len(entry.Images) > 0 && compact {
 			t.Logf("tool entry with %d images compacted", len(entry.Images))
 			return false
 		}
-		if entry.Kind == EntryTool && len(entry.Images) == 0 && compact != !tools {
+		if entry.Kind == transcript.EntryTool && len(entry.Images) == 0 && compact != !tools {
 			t.Logf("image-free tool entry: compact=%v tools=%v", compact, tools)
 			return false
 		}
@@ -408,15 +409,15 @@ func TestPropStreamImagesReachEntries(t *testing.T) {
 		activityEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, EntryID: "user", Source: "chat", Text: "go", Images: userImages})
 		toolImages := propImages(seed >> 3)
 		activityFinish2(&m, "call", toolImages)
-		var user, tool *HistoryEntry
+		var user, tool *transcript.Entry
 		for i := range m.History.Entries() {
 			entry := &m.History.Entries()[i]
 			switch entry.Kind {
-			case EntryUser:
+			case transcript.EntryUser:
 				user = entry
-			case EntryTool:
+			case transcript.EntryTool:
 				tool = entry
-			case EntryAssistant, EntryThinking, EntryShell, EntryNote, EntryError, EntryCompacted, EntryTurnEnd:
+			case transcript.EntryAssistant, transcript.EntryThinking, transcript.EntryShell, transcript.EntryNote, transcript.EntryError, transcript.EntryCompacted, transcript.EntryTurnEnd:
 			}
 		}
 		if user == nil || tool == nil {
@@ -484,11 +485,11 @@ func activityFinish2(m *ChatModel, id string, images []daemon.ImageMetadata) {
 // --- tool image selection ------------------------------------------------
 
 // propToolImages builds a history from the generated kinds and image counts.
-func propToolImages(kinds, counts []int, seed uint64) *BoundedHistory {
-	history := NewBoundedHistory(500, 1<<20)
-	kindsOf := []EntryKind{EntryTool, EntryUser, EntryAssistant, EntryNote}
+func propToolImages(kinds, counts []int, seed uint64) *transcript.BoundedHistory {
+	history := transcript.NewBoundedHistory(500, 1<<20)
+	kindsOf := []transcript.EntryKind{transcript.EntryTool, transcript.EntryUser, transcript.EntryAssistant, transcript.EntryNote}
 	for i, count := range counts {
-		entry := HistoryEntry{ID: fmt.Sprint("entry-", i), Kind: kindsOf[abs(kinds[i%len(kinds)])%len(kindsOf)]}
+		entry := transcript.Entry{ID: fmt.Sprint("entry-", i), Kind: kindsOf[abs(kinds[i%len(kinds)])%len(kindsOf)]}
 		for j := range abs(count) % 4 {
 			ref := ""
 			if (seed>>uint(i+j))%5 != 0 {
@@ -507,12 +508,12 @@ func propToolImages(kinds, counts []int, seed uint64) *BoundedHistory {
 
 // propSelectModel is the model: expanded entries newest first, then the rest
 // newest first, each image once, empty references skipped, at most 24.
-func propSelectModel(history *BoundedHistory, open map[string]bool) []string {
+func propSelectModel(history *transcript.BoundedHistory, open map[string]bool) []string {
 	var order []string
 	seen := map[string]bool{}
 	entries := history.Entries()
-	add := func(entry HistoryEntry) {
-		if entry.Kind != EntryTool && entry.Kind != EntryUser {
+	add := func(entry transcript.Entry) {
+		if entry.Kind != transcript.EntryTool && entry.Kind != transcript.EntryUser {
 			return
 		}
 		for _, image := range entry.Images {
@@ -524,7 +525,7 @@ func propSelectModel(history *BoundedHistory, open map[string]bool) []string {
 		}
 	}
 	for _, entrie := range slices.Backward(entries) {
-		if len(entrie.Images) > 0 && open[entryKey(entrie)] {
+		if len(entrie.Images) > 0 && open[transcript.EntryKey(entrie)] {
 			add(entrie)
 		}
 	}
@@ -534,12 +535,16 @@ func propSelectModel(history *BoundedHistory, open map[string]bool) []string {
 	return order
 }
 
-func propSelect(t *testing.T, history *BoundedHistory, open map[string]bool, width int) []string {
+func propSelect(t *testing.T, history *transcript.BoundedHistory, open map[string]bool, width int) []string {
 	t.Helper()
 	m := activityChat(t)
 	m.History = history
-	m.Renderer.Open = open
-	m.Renderer.BodyWidth = width
+	for key, expanded := range open {
+		if expanded {
+			m.Renderer = m.Renderer.Toggle(key)
+		}
+	}
+	m.Renderer, _ = m.Renderer.FitBody(width)
 	selection := m.selectToolImages()
 	refs := make([]string, len(selection.order))
 	copy(refs, selection.order)
@@ -567,7 +572,7 @@ func TestPropToolImageSelection(t *testing.T) {
 		open := map[string]bool{}
 		for i, entry := range history.Entries() {
 			if i < len(expanded) && abs(expanded[i])%2 == 0 {
-				open[entryKey(entry)] = true
+				open[transcript.EntryKey(entry)] = true
 			}
 		}
 		got := propSelect(t, history, open, 80)
@@ -590,9 +595,9 @@ func TestPropToolImageSelectionCap(t *testing.T) {
 		// Counts differ per entry so the 24th preview lands inside an entry
 		// with images to spare, where the in-entry guard is what stops it.
 		entries = abs(entries)%6 + 5
-		history := NewBoundedHistory(500, 1<<20)
+		history := transcript.NewBoundedHistory(500, 1<<20)
 		for i := range entries {
-			entry := HistoryEntry{ID: fmt.Sprint("entry-", i), Kind: EntryTool}
+			entry := transcript.Entry{ID: fmt.Sprint("entry-", i), Kind: transcript.EntryTool}
 			for j := range abs(perEntry+i)%4 + 1 {
 				entry.Images = append(entry.Images, daemon.ImageMetadata{Reference: fmt.Sprint("/sessions/s/history/entry", i, "/image-", j+1)})
 			}
@@ -619,8 +624,7 @@ func TestPropToolImageSelectionCache(t *testing.T) {
 		open := map[string]bool{}
 		m := activityChat(t)
 		m.History = history
-		m.Renderer.Open = open
-		m.Renderer.BodyWidth = 80
+		m.Renderer, _ = m.Renderer.FitBody(80)
 		selection := m.selectToolImages()
 		if again := m.selectToolImages(); again != selection {
 			t.Logf("unchanged history rebuilt the selection")
@@ -636,25 +640,26 @@ func TestPropToolImageSelectionCache(t *testing.T) {
 			return true
 		}
 		if prepend {
-			older := HistoryEntry{ID: "older", Kind: EntryTool}
+			older := transcript.Entry{ID: "older", Kind: transcript.EntryTool}
 			for j := range 2 {
 				older.Images = append(older.Images, daemon.ImageMetadata{Reference: fmt.Sprint("/sessions/s/history/older/image-", j+1)})
 			}
-			history.Prepend([]HistoryEntry{older})
+			history.Prepend([]transcript.Entry{older})
 			if !check("prepend") {
 				return false
 			}
 		}
 		if expand {
-			// The picker's open set is the same map object; editing it in
-			// place must still invalidate the cached selection.
+			// Expanding an entry replaces the renderer's open set, which must
+			// invalidate the cached selection.
 			for _, entry := range history.Entries() {
-				if entry.Kind == EntryTool && !open[entryKey(entry)] {
-					open[entryKey(entry)] = true
+				if entry.Kind == transcript.EntryTool && !open[transcript.EntryKey(entry)] {
+					open[transcript.EntryKey(entry)] = true
+					m.Renderer = m.Renderer.Toggle(transcript.EntryKey(entry))
 					break
 				}
 			}
-			if !check("expand in place") {
+			if !check("expand") {
 				return false
 			}
 		}

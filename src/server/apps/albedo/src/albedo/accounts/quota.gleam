@@ -291,7 +291,7 @@ fn on_worker_gone(
 ) -> actor.Next(State, Message) {
   use <- bool.guard(!owns_worker(state, pid), actor.continue(state))
   case kill {
-    True -> process.kill(pid)
+    True -> albedo_process.unlink_and_kill(pid)
     False -> Nil
   }
   fell(state, pid, reason, now, settings)

@@ -28,10 +28,11 @@ SOURCE = Path(
 if "ALBEDO_RTK_UPSTREAM" in os.environ:
     sys.path.insert(0, os.environ["ALBEDO_RTK_UPSTREAM"])
 sys.path.insert(0, str(SOURCE))
+import albedo_api  # noqa: E402, F401  # puts upstream's runtime/ and bindings/ roots on the path
 import albedo_capture  # noqa: E402  # imports from the tree put on sys.path above
 
 spec = importlib.util.spec_from_file_location(
-    "rtk_run_under_test", SOURCE / "albedo_plugins/run.py"
+    "rtk_run_under_test", SOURCE / "bindings/execution/albedo_plugins/run.py"
 )
 assert spec is not None and spec.loader is not None
 plugin: Any = importlib.util.module_from_spec(spec)
@@ -327,7 +328,8 @@ sys.exit(int(os.environ.get('FAIL', '0')))
 
     async def test_degraded_remote_refuses_before_dispatch(self) -> None:
         spec = importlib.util.spec_from_file_location(
-            "rtk_remote_under_test", SOURCE / "albedo_plugins/remote.py"
+            "rtk_remote_under_test",
+            SOURCE / "bindings/execution/albedo_plugins/remote.py",
         )
         assert spec is not None and spec.loader is not None
         remote: Any = importlib.util.module_from_spec(spec)
@@ -335,6 +337,8 @@ sys.exit(int(os.environ.get('FAIL', '0')))
         spec.loader.exec_module(remote)
         connection = remote.RemoteConnection({"host": "fixture", "remote_cwd": None})
         connection.degraded = "fixture no Python"
+        # setup() never ran; FallbackJob is mocked, so its job book is unused.
+        remote._STATE.command_jobs = None  # module state of the copy under test
         with patch.object(remote, "FallbackJob") as fallback:
             with self.assertRaisesRegex(remote.RemoteError, "no native fallback"):
                 connection.run("ls", "a b")

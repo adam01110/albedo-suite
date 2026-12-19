@@ -14,16 +14,19 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
-	"github.com/spf13/cobra"
-
+	"albedo/cli/internal/acp"
 	"albedo/cli/internal/app"
-	"albedo/cli/internal/component"
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/localdaemon"
+	"albedo/cli/internal/platform/component"
 	"albedo/cli/internal/storage"
 	"albedo/cli/internal/terminal"
+	"albedo/cli/internal/terminalui/presentation"
+
+	"github.com/spf13/cobra"
 )
 
 type DaemonLifecycle interface {
@@ -239,7 +242,7 @@ func runRootCommand(cmd *cobra.Command, deps Dependencies, flags rootPromptFlags
 		Workspace:     deps.Workspace,
 		Model:         flags.model,
 		Persona:       flags.persona,
-		CyberAccess:   access,
+		CyberAccess:   access.value,
 		Timeout:       flags.timeout,
 		ContextWindow: window,
 	})
@@ -347,24 +350,28 @@ func newOpen(deps Dependencies) *cobra.Command {
 		if len(args) > 0 {
 			workspace = args[0]
 		}
-		return open(cmd, deps, app.OpenOptions{Workspace: workspace, Fresh: true, CyberAccess: access})
+		return open(cmd, deps, app.OpenOptions{Workspace: workspace, Fresh: true, CyberAccess: access.value})
 	}}
 	command.Flags().StringVar(&cyberAccess, "cyber-access", "", "standard uses the normal session access mode. daybreak_blue requires an eligible account and model.")
 	return command
 }
 
+type cyberAccessFlag struct {
+	value *string
+}
+
 // parseCyberAccess validates before any connection or session side effect.
-func parseCyberAccess(cmd *cobra.Command, raw string) (*string, error) {
+func parseCyberAccess(cmd *cobra.Command, raw string) (cyberAccessFlag, error) {
 	if !cmd.Flags().Changed("cyber-access") {
-		return nil, nil //nolint:nilnil // nil *string means --cyber-access was not passed (distinct from "" for standard)
+		return cyberAccessFlag{}, nil
 	}
 	switch raw {
 	case "standard":
-		return new(""), nil
+		return cyberAccessFlag{value: new("")}, nil
 	case "daybreak_blue":
-		return new(raw), nil
+		return cyberAccessFlag{value: new(raw)}, nil
 	default:
-		return nil, errors.New("--cyber-access must be daybreak_blue or standard")
+		return cyberAccessFlag{}, errors.New("--cyber-access must be daybreak_blue or standard")
 	}
 }
 
@@ -665,4 +672,98 @@ func newLogin(deps Dependencies) *cobra.Command {
 		}
 		return deps.Terminal.Login(cmd.Context(), prepared, deps.Workspace, name)
 	}}
+}
+
+func acpCommand(service *app.Service) *cobra.Command {
+	return &cobra.Command{Use: "acp", Short: "serve Agent Client Protocol over stdio", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		// The adapter owns its stdout writes and their failures. A write the
+		// editor stopped reading blocks forever; through the checked wrapper
+		// it would hold the lock Execute needs to finish, so the adapter
+		// could never exit.
+		output := cmd.OutOrStdout()
+		if checked, ok := output.(*checkedWriter); ok {
+			output = preserveFile(checked)
+		}
+		return acp.Run(cmd.Context(), cmd.InOrStdin(), output, cmd.ErrOrStderr(), "dev", acp.AppConnector(service))
+	}}
+}
+
+func newSessionCommand(deps Dependencies) *cobra.Command {
+	var prompt, persona, model, cyberAccess string
+	cmd := &cobra.Command{Use: "new [workspace]", Short: "start a fresh session", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if !cmd.Flags().Changed("prompt") {
+			if cmd.Flags().Changed("persona") || cmd.Flags().Changed("model") {
+				return errors.New("--persona and --model require --prompt")
+			}
+			forwarded := append([]string{"new"}, args...)
+			if cmd.Flags().Changed("cyber-access") {
+				forwarded = append(forwarded, "--cyber-access", cyberAccess)
+			}
+			return component.Exec("tui", "albedo", forwarded)
+		}
+		if prompt == "" {
+			return errors.New("--prompt must not be empty")
+		}
+		access, err := parseCyberAccess(cmd, cyberAccess)
+		if err != nil {
+			return err
+		}
+		workspace := deps.Workspace
+		if len(args) > 0 {
+			workspace = args[0]
+		}
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		result, err := deps.Application.RunPrompt(ctx, app.PromptOptions{Prompt: prompt, Workspace: workspace, Persona: persona, Model: model, CyberAccess: access.value})
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), result.Answer)
+		return err
+	}}
+	cmd.Flags().StringVarP(&prompt, "prompt", "p", "", "first prompt to send")
+	cmd.Flags().StringVar(&persona, "persona", "", "persona id to pin to the new session")
+	cmd.Flags().StringVarP(&model, "model", "m", "", "model id or provider/model (overrides the persona default)")
+	cmd.Flags().StringVar(&cyberAccess, "cyber-access", "", "daybreak_blue or standard")
+	return cmd
+}
+
+func sessionListing(sessions []daemon.Session, now time.Time) string {
+	var listing strings.Builder
+	writer := tabwriter.NewWriter(&listing, 0, 4, 2, ' ', 0)
+	visible := false
+	for _, session := range sessions {
+		if session.Archived {
+			continue
+		}
+		if !visible {
+			_, _ = fmt.Fprintln(writer, "ID\tTITLE\tWORKSPACE\tLAST ASSISTANT")
+			visible = true
+		}
+		title := presentation.SessionText(session.Title)
+		title = strings.TrimSpace(title)
+		if title == "" {
+			title = "session name unavailable"
+		}
+		prefixLength := min(8, len(session.ID))
+		for _, other := range sessions {
+			if other.ID == session.ID {
+				continue
+			}
+			for prefixLength < len(session.ID) && strings.HasPrefix(other.ID, session.ID[:prefixLength]) {
+				prefixLength++
+			}
+		}
+		shortID := session.ID[:prefixLength]
+		workspace := presentation.SessionText(strings.TrimSpace(session.Workspace))
+		if workspace == "" {
+			workspace = "—"
+		}
+		_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", shortID, title, workspace, presentation.AssistantAge(session.LastAssistantAt, now))
+	}
+	if !visible {
+		return "no sessions"
+	}
+	_ = writer.Flush()
+	return strings.TrimRight(listing.String(), "\n")
 }

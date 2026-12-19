@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/tui/chat/transcript"
 )
 
 func TestActivityCountBeyondVisibleRows(t *testing.T) {
@@ -75,7 +76,7 @@ func TestActivityCountFollowsDaemonSessionTotal(t *testing.T) {
 
 func TestActivityCountRetentionAndFooter(t *testing.T) {
 	m := activityChat(t)
-	m.History.MaxEntries = 10
+	m.History = transcript.NewBoundedHistory(10, 2*1024*1024)
 	activityEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, Source: "chat", Text: "work"})
 	for i := range 30 {
 		activityFinish(&m, strconv.Itoa(i), "same label", `{"status":"ok"}`)

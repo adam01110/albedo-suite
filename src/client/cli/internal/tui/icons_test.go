@@ -1,61 +1,27 @@
 package tui
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 	"unicode"
 
-	"albedo/cli/internal/daemon"
-	"albedo/cli/internal/tui/chrome"
+	"albedo/cli/internal/terminalclient/chrome"
 
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestCallGlyphFollowsIcons(t *testing.T) {
+// TestIconsDrawSidebarMarks overrides the sidebar's status marks and finds
+// each override where it is drawn.
+func TestIconsDrawSidebarMarks(t *testing.T) {
 	saved := chrome.Icon
 	t.Cleanup(func() { chrome.UseIcons(saved) })
 	icons := chrome.DefaultIcons
-	icons.CallSucceeded, icons.CallFailed, icons.CallPending = "Y", "N", "?"
+	icons.StatusReady, icons.StatusOff, icons.StatusDone = "R", "O", "D"
 	chrome.UseIcons(icons)
-	ok, failed := true, false
-	for _, c := range []struct {
-		act  daemon.ToolActivity
-		want string
-	}{{daemon.ToolActivity{OK: &ok}, "Y"}, {daemon.ToolActivity{OK: &failed}, "N"}, {daemon.ToolActivity{}, "?"}} {
-		if got := callGlyph(c.act); !strings.Contains(got, c.want) {
-			t.Errorf("callGlyph = %q, want %q", got, c.want)
-		}
-	}
-}
-
-// TestIconsDrawSuiteMarks overrides every status mark the suite draws and
-// finds each override where it is drawn.
-func TestIconsDrawSuiteMarks(t *testing.T) {
-	saved := chrome.Icon
-	t.Cleanup(func() { chrome.UseIcons(saved) })
-	icons := chrome.DefaultIcons
-	icons.StatusReady, icons.StatusOff, icons.StatusFailed = "R", "O", "F"
-	icons.StatusLimited, icons.StatusDone, icons.Changed = "L", "D", "C"
-	chrome.UseIcons(icons)
-	limited := time.Now().Add(time.Hour).Format(time.RFC3339)
-	for _, c := range []struct {
-		name, got, want string
-	}{
-		{"ready account", first(accountState(daemon.Account{})), "R"},
-		{"disabled account", first(accountState(daemon.Account{Disabled: true})), "O"},
-		{"signed-out account", first(accountState(daemon.Account{NeedsSignIn: true})), "F"},
-		{"limited account", first(accountState(daemon.Account{LimitedUntil: limited})), "L"},
-		{"account lead", accountLead(daemon.Account{NeedsSignIn: true}), "F"},
-		{"ready lead", accountLead(daemon.Account{}), "R"},
-	} {
-		if !strings.Contains(c.got, c.want) {
-			t.Errorf("%s = %q, want %q", c.name, c.got, c.want)
-		}
-	}
 	m := &ChatModel{}
 	rows := m.glanceRows(sidebarGlance{Title: "activity", Rows: []PageRow{
 		{Text: "a", Tone: ToneActive}, {Text: "b", Tone: ToneMuted}, {Text: "c"},
@@ -65,8 +31,6 @@ func TestIconsDrawSuiteMarks(t *testing.T) {
 	}
 }
 
-func first(s ...string) string { return s[0] }
-
 // TestIconsAvoidPrivateUse keeps Nerd Font glyphs out of the source: a glyph
 // a terminal may lack belongs in chrome.Icons, where icons.json can set it.
 func TestIconsAvoidPrivateUse(t *testing.T) {
@@ -74,15 +38,19 @@ func TestIconsAvoidPrivateUse(t *testing.T) {
 		R16: []unicode.Range16{{Lo: 0xe000, Hi: 0xf8ff, Stride: 1}},
 		R32: []unicode.Range32{{Lo: 0xf0000, Hi: 0x10fffd, Stride: 1}},
 	}
-	for _, dir := range []string{".", "chrome", "agents"} {
-		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	// The TUI's packages and the shared chrome, whose Icons hold the glyphs.
+	for _, root := range []string{".", "../terminalclient/chrome"} {
+		var paths []string
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+				paths = append(paths, path)
+			}
+			return err
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, path := range paths {
-			if strings.HasSuffix(path, "_test.go") {
-				continue
-			}
 			data, err := os.ReadFile(path) //nolint:gosec // G304: package sources
 			if err != nil {
 				t.Fatal(err)

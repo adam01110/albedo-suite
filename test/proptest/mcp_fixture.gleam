@@ -57,6 +57,7 @@ pub fn await_dead(pid: String, tries: Int, reason: String) -> Nil {
     False, _ -> Nil
     True, 0 -> panic as reason
     True, _ -> {
+      // nolint: albedo_test_sleep -- bounded polling helper for process exit
       process.sleep(100)
       await_dead(pid, tries - 1, reason)
     }
@@ -95,6 +96,7 @@ pub fn await_disconnected(
     True -> {
       assert albedo_clock.monotonic_ms() < deadline
         as "the manager recorded a dropped MCP transport"
+      // nolint: albedo_test_sleep -- polls until the transport drop is recorded, under a deadline
       process.sleep(10)
       await_disconnected(source, server, deadline)
     }

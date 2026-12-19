@@ -29,9 +29,9 @@ gleam_crypto = ">= 1.0.0 and < 2.0.0"
 albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_clock = { path = "../../packages/albedo_clock" }
 albedo_env = { path = "../../packages/albedo_env" }
+albedo_ext_acp = { path = "../../extensions/acp" }
 albedo_ext_agents = { path = "../../extensions/agents" }
 albedo_ext_anthropic_api = { path = "../../extensions/anthropic_api" }
-albedo_ext_antigravity = { path = "../../extensions/antigravity" }
 albedo_ext_artifacts = { path = "../../extensions/artifacts" }
 albedo_ext_bedrock = { path = "../../extensions/bedrock" }
 albedo_ext_browser = { path = "../../extensions/browser" }
@@ -198,9 +198,11 @@ albedo_env_owner = "error"
 albedo_file_owner = "error"
 albedo_logging_owner = "error"
 albedo_os_owner = "error"
+albedo_process_kill = "error"
 albedo_process_local_owner = "error"
 albedo_store_discipline = "error"
 albedo_term_codec = "error"
+albedo_test_sleep = "error"
 albedo_unchecked_cast = "error"
 albedo_unicode_owner = "error"
 albedo_unique_integer_owner = "error"
@@ -213,6 +215,7 @@ albedo_extension_capability = "error"
 albedo_nolint_reason = "error"
 albedo_sqlite_close = "error"
 albedo_resolve_within = "error"
+albedo_http_json_object = "error"
 albedo_http_options = "error"
 albedo_refusal_owner = "error"
 albedo_unused_exports = "error"
@@ -239,6 +242,7 @@ albedo_unused_exports = "error"
   "albedo_file_owner",
   "albedo_logging_owner",
   "albedo_os_owner",
+  "albedo_process_kill",
   "albedo_process_local_owner",
   "albedo_store_discipline",
   "albedo_term_codec",
@@ -262,6 +266,7 @@ albedo_unused_exports = "error"
   "albedo_extension_capability",
   "albedo_sqlite_close",
   "albedo_resolve_within",
+  "albedo_http_json_object",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -284,6 +289,7 @@ albedo_unused_exports = "error"
   "albedo_file_owner",
   "albedo_logging_owner",
   "albedo_os_owner",
+  "albedo_process_kill",
   "albedo_process_local_owner",
   "albedo_store_discipline",
   "albedo_term_codec",
@@ -307,6 +313,7 @@ albedo_unused_exports = "error"
   "albedo_extension_capability",
   "albedo_sqlite_close",
   "albedo_resolve_within",
+  "albedo_http_json_object",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -329,6 +336,7 @@ albedo_unused_exports = "error"
   "albedo_file_owner",
   "albedo_logging_owner",
   "albedo_os_owner",
+  "albedo_process_kill",
   "albedo_process_local_owner",
   "albedo_store_discipline",
   "albedo_term_codec",
@@ -352,6 +360,7 @@ albedo_unused_exports = "error"
   "albedo_extension_capability",
   "albedo_sqlite_close",
   "albedo_resolve_within",
+  "albedo_http_json_object",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -374,6 +383,7 @@ albedo_unused_exports = "error"
   "albedo_file_owner",
   "albedo_logging_owner",
   "albedo_os_owner",
+  "albedo_process_kill",
   "albedo_process_local_owner",
   "albedo_store_discipline",
   "albedo_term_codec",
@@ -397,6 +407,7 @@ albedo_unused_exports = "error"
   "albedo_extension_capability",
   "albedo_sqlite_close",
   "albedo_resolve_within",
+  "albedo_http_json_object",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",

@@ -273,8 +273,6 @@ def credential_identity(provider: str, credential: dict[str, Any]) -> str | None
         return text(credential.get("email")).lower() or text(
             credential.get("accountId")
         )
-    if provider == "google-antigravity":
-        return text(credential.get("email"))
     if provider == "opencode-go":
         email = text(credential.get("email"))
         org = text(credential.get("orgName"))
@@ -291,7 +289,6 @@ def identity_candidates(
     stores = {
         "anthropic": "anthropic",
         "openai-codex": "openai-codex",
-        "google-antigravity": "google-antigravity",
         "opencode-go": "opencode-go",
     }
     for store, provider in stores.items():
@@ -326,7 +323,6 @@ def connected_accounts(
     aliases = {
         "claude": "anthropic",
         "codex": "openai-codex",
-        "antigravity": "google-antigravity",
     }
     inventory = array(auth.get("accounts"))
     keys = []
@@ -370,7 +366,6 @@ def connected_accounts(
                     in {
                         "anthropic",
                         "openai-codex",
-                        "google-antigravity",
                         "opencode-go",
                     }
                     else "quota_identity_ambiguous"

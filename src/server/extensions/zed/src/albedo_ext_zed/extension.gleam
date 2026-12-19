@@ -104,6 +104,7 @@ fn login() -> oauth.Login {
     exchange: fn(_, _, _) { Error("Zed uses native browser sign-in") },
     account: native_account,
     terms: None,
+    issuer: None,
   )
 }
 

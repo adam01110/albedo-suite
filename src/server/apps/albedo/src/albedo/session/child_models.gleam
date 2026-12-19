@@ -32,6 +32,7 @@ pub type Choice =
 type Lookup {
   Lookup(
     host: runtime.Runtime,
+    home: String,
     endpoints: dict.Dict(String, Option(String)),
     deadline: Int,
   )
@@ -42,6 +43,7 @@ type Lookup {
 fn lookup(host: runtime.Runtime, home: String) -> Lookup {
   Lookup(
     host,
+    home,
     session_provider.profile_endpoints(home),
     albedo_clock.monotonic_ms() + model_lists.first_wait_ms(),
   )
@@ -356,14 +358,18 @@ fn ready(lookup: Lookup, provider: configuration.Provider) -> Bool {
 }
 
 fn listed(lookup: Lookup, provider: configuration.Provider) -> List(String) {
-  list.unique([
-    provider.model,
-    ..runtime.model_names(
-      lookup.host,
-      provider.extension,
-      endpoint(lookup, provider),
-    )
-  ])
+  let models = case
+    session_provider.agent_offers(lookup.host, lookup.home, provider)
+  {
+    option.Some(offers) -> list.map(offers.models, fn(model) { model.value })
+    option.None ->
+      runtime.model_names(
+        lookup.host,
+        provider.extension,
+        endpoint(lookup, provider),
+      )
+  }
+  list.unique([provider.model, ..models])
 }
 
 /// A generic extension (openai) serves many gateways; the profile's endpoint

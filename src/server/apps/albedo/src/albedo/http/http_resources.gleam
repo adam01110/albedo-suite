@@ -2,6 +2,8 @@
 //// and usage totals.
 
 import albedo/accounts/quota
+import albedo/acp_client/offers
+import albedo/acp_client/wire
 import albedo/composition/selection
 import albedo/http/http_api
 import albedo/http/http_wire
@@ -1097,9 +1099,24 @@ fn catalogue_models(
   parameters: List(#(String, String)),
   profile: Option(String),
 ) -> List(runtime.ListedModel) {
-  let models = case list.key_find(parameters, "model") {
-    Error(_) -> runtime.listed_models(host, provider.0, provider.1)
-    Ok(id) -> {
+  let asked = list.key_find(parameters, "model") |> option.from_result
+  let offered =
+    option.then(profile, fn(name) {
+      configuration.named(config.home, name)
+      |> option.from_result
+      |> option.then(fn(saved) {
+        // Only a listing asks an agent nothing was reported for. A read
+        // about one model is made often, and must not start a program.
+        case asked {
+          None -> session_provider.asked_agent_offers(host, config.home, saved)
+          Some(_) -> session_provider.agent_offers(host, config.home, saved)
+        }
+      })
+    })
+  let models = case offered, asked {
+    Some(offers), _ -> agent_models(provider.0, offers, asked)
+    None, None -> runtime.listed_models(host, provider.0, provider.1)
+    None, Some(id) -> {
       let info =
         extension.model_info(
           runtime.global(host) |> result.unwrap([]),
@@ -1122,11 +1139,43 @@ fn catalogue_models(
       option.then(profile, fn(profile) {
         runtime.profile_effort_override(host, config.home, profile, model.id)
       })
-    case override {
-      Some(efforts) -> runtime.ListedModel(..model, efforts: efforts)
-      None -> model
-    }
+    let efforts = option.unwrap(override, model.efforts)
+    runtime.ListedModel(..model, efforts: case offered {
+      Some(offers) -> offers.efforts(offers, model.id, efforts)
+      None -> efforts
+    })
   })
+}
+
+/// The models of an agent profile, or the one `asked` for: each named as the
+/// agent names it, with no other fact. A window, a default effort or a price
+/// another catalog lists for the same id belongs to another provider.
+fn agent_models(
+  provider: String,
+  offers: offers.Offers,
+  asked: Option(String),
+) -> List(runtime.ListedModel) {
+  let named = fn(model: wire.Choice) {
+    runtime.ListedModel(
+      model.value,
+      Some(
+        extension.ModelInfo(
+          ..extension.blank_model(model.value, provider),
+          source: "acp profile",
+          display_name: Some(model.name),
+        ),
+      ),
+      [],
+    )
+  }
+  case asked {
+    None -> list.map(offers.models, named)
+    Some(id) -> [
+      list.find(offers.models, fn(model) { model.value == id })
+      |> result.unwrap(wire.Choice(id, id))
+      |> named,
+    ]
+  }
 }
 
 fn catalogue_provider(

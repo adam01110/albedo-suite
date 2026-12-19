@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(0, os.environ["ALBEDO_LINTER_SOURCE"])
+import albedo_api  # noqa: F401  # puts upstream's runtime/ and bindings/ roots on the path
 import albedo_linter as linter
 
 file_plugin: Any = importlib.import_module("albedo_plugins.files")
