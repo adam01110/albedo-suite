@@ -522,8 +522,6 @@ pub type Message {
   /// The runtime answered a context read's request for a kernel-free
   /// composition (albedo-suite); see `session_context_read`.
   ContextComposed(Result(runtime.Prepared, python.Error))
-  /// A context read's rebuild of the last request finished (albedo-suite).
-  ContextRebuilt(context_snapshot.Snapshot)
   /// The model wait a rest timer measured has passed; see `arm_rest`.
   RestKernel(String, Int)
   /// The kernel went unused for `idle_release_ms` since the timer `token`
@@ -2099,8 +2097,6 @@ fn handle(
       )
     ContextComposed(result) ->
       actor.continue(session_context_read.composed(state, result))
-    ContextRebuilt(snapshot) ->
-      actor.continue(session_context_read.rebuilt(state, snapshot))
     AcquireKernel(id, reply) ->
       session_kernel_boot.acquire_kernel(
         state,
@@ -2564,10 +2560,7 @@ fn handle(
     ReadContext(reply) ->
       session_shared.transition(
         reply,
-        session_context_read.read(
-          state,
-          session_context_read.Hooks(ContextComposed, ContextRebuilt),
-        ),
+        session_context_read.read(state, ContextComposed),
       )
     Finished(id, outcome) ->
       session_worker.handle_finished(state, id, outcome, turn_hooks())

@@ -77,12 +77,13 @@ measured or estimated size; parts are split from it by section bytes, so their
 counts are approximate.
 
 The daemon keeps a running turn's snapshot when the turn's idle kernel is
-released while it waits on the model, so `/context` stays ready mid-turn. A
-resting session without a composition, as after a daemon restart, prepares one
-without a kernel to rebuild its last request; the inspector reads a pending
-snapshot again every second until it is ready. A session that has sent nothing
-yet shows a preview of its first request: the instructions and tools that will
-be sent, without the conversation.
+released while it waits on the model, so `/context` stays ready mid-turn.
+Upstream rebuilds a resting session's last request from its transcript; the
+suite adds two cases it leaves empty. A session without a composition, as after
+a daemon restart, prepares one without a kernel first; the inspector reads a
+pending snapshot again every second until it is ready. A session that has sent
+nothing yet shows a preview of its first request: the instructions and tools
+that will be sent, without the conversation.
 
 ## Verification boundary
 

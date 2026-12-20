@@ -1,7 +1,8 @@
-//// The prepared request a client reads at rest (albedo-suite): a released
-//// session's last request rebuilt beside the actor, or a preview of the first
-//// one. The session actor owns the two messages that report back, through
-//// `Hooks`.
+//// The prepared request a client reads at rest (albedo-suite). Upstream's
+//// `session_progress.context_read` rebuilds a released session's last request;
+//// the suite adds a preview of the first request for a session that has sent
+//// nothing, and asks for a composition first when the session has none, as
+//// after a daemon restart.
 
 import albedo/context/provider_request
 import albedo/history/conversation
@@ -16,28 +17,17 @@ import albedo/session/session_state.{type State}
 import albedo/session/turn
 import albedo/storage/requests
 import albedo/usage/usage
+import gleam/bool
 import gleam/erlang/process
 import gleam/option.{None, Some}
 
-/// The session messages a context read answers with.
-pub type Hooks(message) {
-  Hooks(
-    composed: fn(Result(runtime.Prepared, python.Error)) -> message,
-    rebuilt: fn(context_snapshot.Snapshot) -> message,
-  )
-}
-
-/// The prepared request a client reads at rest. A released session holds none
-/// (its actor keeps no request sections), so the last turn call is rebuilt from
-/// the transcript, as the cache warmer does after a restart, and kept until the
-/// next release or history eviction so a polling client does not rebuild it.
-/// The rebuild projects the whole history and can outlast a reader's wait, so
-/// it runs beside the actor and readers see a pending snapshot until it lands
-/// (albedo-suite). A session without a composition, as after a daemon
-/// restart, asks for one first.
+/// The prepared request a client reads at rest. A session with a composition
+/// rebuilds its last request as upstream does, or previews its first; one
+/// without asks the runtime for a composition, answered through `composed`,
+/// and readers see a pending snapshot until it lands.
 pub fn read(
   state: State(message),
-  hooks: Hooks(message),
+  composed: fn(Result(runtime.Prepared, python.Error)) -> message,
 ) -> #(State(message), context_snapshot.Snapshot) {
   case
     context_snapshot.identity(state.context),
@@ -45,83 +35,75 @@ pub fn read(
     state.kernel
   {
     None, None, None ->
-      case state.suite.composing_context, session_state.composition(state) {
-        True, _ -> #(state, rebuilding_context())
-        False, Some(composition) -> #(
-          rebuild_context(state, composition, hooks),
-          rebuilding_context(),
-        )
-        False, None -> {
-          let self = state.self
-          runtime.prepare_session_async(
-            state.host,
-            state.info.id,
-            state.info.cwd,
-            fn(result) { process.send(self, hooks.composed(result)) },
-          )
-          #(
-            session_state.State(
-              ..state,
-              suite: session_state.Suite(..state.suite, composing_context: True),
-            ),
-            rebuilding_context(),
-          )
-        }
+      case session_state.composition(state) {
+        Some(composition) -> rebuild_or_preview(state, composition)
+        None -> #(compose(state, composed), composing())
       }
     _, _, _ -> #(state, state.context)
   }
 }
 
-fn rebuilding_context() -> context_snapshot.Snapshot {
-  context_snapshot.pending("rebuilding the last request; reading again shortly")
+fn composing() -> context_snapshot.Snapshot {
+  context_snapshot.pending(
+    "preparing the session's composition; reading again shortly",
+  )
 }
 
-/// Rebuilds the last request, or previews the first, in a process of its own
-/// that answers with `ContextRebuilt`. The worker's copy of the state is its
-/// own: the history it loads and any credentials it refreshes go with it.
-fn rebuild_context(
+fn compose(
   state: State(message),
-  composition: runtime.Prepared,
-  hooks: Hooks(message),
+  composed: fn(Result(runtime.Prepared, python.Error)) -> message,
 ) -> State(message) {
+  use <- bool.guard(state.suite.composing_context, state)
   let self = state.self
-  process.spawn_unlinked(fn() {
-    process.send(self, hooks.rebuilt(rebuilt_context(state, composition)))
-  })
+  runtime.prepare_session_async(
+    state.host,
+    state.info.id,
+    state.info.cwd,
+    fn(result) { process.send(self, composed(result)) },
+  )
   session_state.State(
     ..state,
     suite: session_state.Suite(..state.suite, composing_context: True),
   )
 }
 
-fn rebuilt_context(
+/// Upstream's rebuild of the last request, or else the first request's
+/// preview, kept like a rebuilt request until a turn records the real one.
+fn rebuild_or_preview(
   state: State(message),
   composition: runtime.Prepared,
-) -> context_snapshot.Snapshot {
-  // Upstream's in-actor rebuild, run here on the worker's copy of the state.
+) -> #(State(message), context_snapshot.Snapshot) {
   let #(state, snapshot) = session_progress.context_read(state)
   case context_snapshot.identity(snapshot) {
-    Some(_) -> snapshot
-    None -> preview_context(state, composition)
+    Some(_) -> #(state, snapshot)
+    None -> {
+      let #(state, preview) = preview_context(state, composition)
+      case context_snapshot.identity(preview) {
+        Some(_) -> #(session_state.State(..state, context: preview), preview)
+        None -> #(state, preview)
+      }
+    }
   }
 }
 
 /// What a session that has sent nothing would send first: its instructions
-/// and tools around an empty conversation (albedo-suite). Kept like a rebuilt
-/// request until the first turn records the real one. A session whose last
+/// and tools around an empty conversation (albedo-suite). A session whose last
 /// turn used another model stays pending: an empty conversation would
 /// misstate it.
 fn preview_context(
   state: State(message),
   composition: runtime.Prepared,
-) -> context_snapshot.Snapshot {
-  let unsent = fn(reason) {
-    context_snapshot.pending("cannot preview the first request: " <> reason)
+) -> #(State(message), context_snapshot.Snapshot) {
+  let unsent = fn(state, reason) {
+    #(
+      state,
+      context_snapshot.pending("cannot preview the first request: " <> reason),
+    )
   }
   case requests.last_turn(runtime.ledger(state.host), state.info.id) {
     Ok(None) ->
       case session_provider.configured_client(state) {
-        Error(reason) -> unsent(reason)
+        Error(reason) -> unsent(state, reason)
         Ok(#(state, upstream)) ->
           case
             provider_request.rebuild_observed(
@@ -136,8 +118,9 @@ fn preview_context(
               None,
             )
           {
-            Error(reason) -> unsent(reason)
-            Ok(#(request, _, observation)) ->
+            Error(reason) -> unsent(state, reason)
+            Ok(#(request, _, observation)) -> #(
+              state,
               context_snapshot.from_request(
                 Some(usage.now()),
                 state.info.provider,
@@ -150,39 +133,17 @@ fn preview_context(
                 ),
                 request,
                 observation,
-              )
+              ),
+            )
           }
       }
-    _ ->
+    _ -> #(
+      state,
       context_snapshot.pending(
         "no provider request to rebuild: the last turn used another model or provider",
-      )
-  }
-}
-
-/// Keeps a rebuilt snapshot unless a turn, a kernel or another snapshot came
-/// meanwhile, and has readers read again.
-pub fn rebuilt(
-  state: State(message),
-  snapshot: context_snapshot.Snapshot,
-) -> State(message) {
-  let state =
-    session_state.State(
-      ..state,
-      suite: session_state.Suite(..state.suite, composing_context: False),
+      ),
     )
-  case
-    context_snapshot.identity(state.context),
-    turn.running(state.activity),
-    state.kernel
-  {
-    None, None, None -> session_state.State(..state, context: snapshot)
-    _, _, _ -> state
   }
-  |> session_state.invalidate(
-    view.StaleContext,
-    "/sessions/" <> state.info.id <> "/context",
-  )
 }
 
 /// Keeps the composition a context read asked for, unless a kernel or turn
