@@ -217,6 +217,7 @@ fn settings_patch_fields(group: String) -> List(String) {
       "dismissed_notices",
       "web_allow",
       "proxy_allow",
+      "live_output",
     ]
   }
 }

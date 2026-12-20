@@ -295,6 +295,80 @@ func patchSessionWithHeaders(ctx context.Context, conn *Connection, id string, h
 	return result, err
 }
 
+// DefaultLiveOutput is the live output mode while nothing chose one.
+const DefaultLiveOutput = "capped"
+
+// LiveOutputMode is one live output mode and what it does in a few words.
+type LiveOutputMode struct{ Mode, Note string }
+
+// LiveOutputModes are the live output modes in the order clients offer them.
+var LiveOutputModes = []LiveOutputMode{
+	{"stream", "every frame"},
+	{"capped", "slow preview past 200 tok/s"},
+	{"off", "replies arrive whole; tool progress stays live"},
+}
+
+// LiveOutputResult is a session's live output: Session is its own mode, empty
+// while it follows Default, the shared settings' mode.
+type LiveOutputResult struct {
+	Session, Default, ETag string
+}
+
+// Message reads as "live output: off (this session)" or
+// "live output: capped (default)".
+func (r LiveOutputResult) Message() string {
+	if r.Session != "" {
+		return "live output: " + r.Session + " (this session)"
+	}
+	return "live output: " + r.Default + " (default)"
+}
+
+// ReadLiveOutput reports the session's live output, and the shared default
+// when the session follows it.
+func ReadLiveOutput(ctx context.Context, conn *Connection, session Session) (LiveOutputResult, error) {
+	configuration, err := GetSessionConfiguration(ctx, conn, session.ID)
+	if err != nil {
+		return LiveOutputResult{}, err
+	}
+	return liveOutputResult(ctx, conn, configuration)
+}
+
+// SelectLiveOutput saves stream, capped or off as the session's live output,
+// or with default clears it so the session follows the shared settings.
+func SelectLiveOutput(ctx context.Context, conn *Connection, session Session, raw string) (LiveOutputResult, error) {
+	choice := strings.ToLower(strings.TrimSpace(raw))
+	var mode *string
+	if choice != "default" {
+		if !slices.ContainsFunc(LiveOutputModes, func(m LiveOutputMode) bool { return m.Mode == choice }) {
+			return LiveOutputResult{}, errors.New("use /live-output [stream|capped|off|default]")
+		}
+		mode = &choice
+	}
+	etag := session.ETag
+	if etag == "" {
+		configuration, err := GetSessionConfiguration(ctx, conn, session.ID)
+		if err != nil {
+			return LiveOutputResult{}, err
+		}
+		etag = configuration.ETag
+	}
+	saved, err := patchSession(ctx, conn, session.ID, etag, protocol.SessionPatch{LiveOutput: nullablePatch(mode)})
+	if err != nil {
+		return LiveOutputResult{}, err
+	}
+	return liveOutputResult(ctx, conn, saved)
+}
+
+func liveOutputResult(ctx context.Context, conn *Connection, configuration SessionConfiguration) (LiveOutputResult, error) {
+	result := LiveOutputResult{Session: value(configuration.Value.LiveOutput), ETag: configuration.ETag}
+	if result.Session != "" {
+		return result, nil
+	}
+	ui, err := GetUI(ctx, conn)
+	result.Default = ui.LiveOutput
+	return result, err
+}
+
 func RenameSession(ctx context.Context, conn *Connection, id, name, etag string) (SessionConfiguration, error) {
 	return patchSession(ctx, conn, id, etag, protocol.SessionPatch{Name: protocol.SetNullablePatch(name)})
 }
@@ -399,7 +473,7 @@ func DeleteSession(ctx context.Context, conn *Connection, id string, tree bool, 
 }
 
 func ListSessions(ctx context.Context, conn *Connection) ([]Session, error) {
-	return listSessions(ctx, conn, protocol.ListSessionsParams{Scope: new("roots")})
+	return listSessions(ctx, conn, protocol.ListSessionsParams{Children: new(false)})
 }
 
 func listSessions(ctx context.Context, conn *Connection, query protocol.ListSessionsParams) ([]Session, error) {
@@ -480,7 +554,7 @@ func summaryValue(row protocol.SessionSummary) Session {
 }
 
 func ListAllSessions(ctx context.Context, conn *Connection) ([]Session, error) {
-	return listSessions(ctx, conn, protocol.ListSessionsParams{Scope: new("all")})
+	return listSessions(ctx, conn, protocol.ListSessionsParams{})
 }
 
 func capturedStatus(w protocol.Session) AgentStatus {
@@ -736,7 +810,7 @@ func SuggestSessionTokensAt(query string, cursor int) (start, end int, items []F
 
 // defaultsApply reports whether a query still lists under the saved default
 // filter: only while its search text is empty and it does not ask for
-// children, which mostly work in worktrees.
+// children, which the default hides.
 func defaultsApply(typed SessionFilter, text string) bool {
 	return strings.TrimSpace(text) == "" && (typed.Children == nil || !*typed.Children)
 }
@@ -759,29 +833,25 @@ func AppliedFilter(saved, typed SessionFilter, text string) SessionFilter {
 }
 
 // KeepsPins is whether a listing may add the pinned sessions it leaves out:
-// only a filter that is no more than leaving worktrees or empty sessions out,
-// so one that names a pin, an archive, or children stays exact.
+// only a filter that is no more than leaving worktrees, children, or empty
+// sessions out, so one that names a pin, an archive, or children stays exact.
 func (f SessionFilter) KeepsPins() bool {
 	hides := func(field *bool) bool { return field != nil && !*field }
 	asks := func(field *bool) bool { return field != nil && *field }
-	return (hides(f.Worktree) || hides(f.Empty)) && !asks(f.Worktree) && !asks(f.Empty) &&
-		f.Pinned == nil && !asks(f.Archived) && !asks(f.Children)
+	return (hides(f.Worktree) || hides(f.Children) || hides(f.Empty)) && !asks(f.Worktree) && !asks(f.Children) && !asks(f.Empty) &&
+		f.Pinned == nil && !asks(f.Archived)
 }
 
-// ListSessionsUnder lists sessions under the filter: roots, or only the
-// children it asks for. With keepPins, pinned sessions left out by the saved
-// worktree/empty exclusions come too, so a pin never disappears by default.
+// ListSessionsUnder lists sessions under the filter. With keepPins, pinned
+// sessions left out by the saved worktree, children, or empty exclusions come
+// too, so a pin never disappears by default.
 func ListSessionsUnder(ctx context.Context, conn *Connection, filter SessionFilter, keepPins bool) ([]Session, error) {
-	scope := "roots"
-	if filter.Children != nil && *filter.Children {
-		scope = "all"
-	}
-	query := protocol.ListSessionsParams{Scope: new(scope), Worktree: filter.Worktree, Pinned: filter.Pinned, Archived: filter.Archived, Children: filter.Children, Empty: filter.Empty}
+	query := protocol.ListSessionsParams{Worktree: filter.Worktree, Pinned: filter.Pinned, Archived: filter.Archived, Children: filter.Children, Empty: filter.Empty}
 	sessions, err := listSessions(ctx, conn, query)
 	if err != nil || !keepPins || !filter.KeepsPins() {
 		return sessions, err
 	}
-	pinned, err := listSessions(ctx, conn, protocol.ListSessionsParams{Scope: new("roots"), Pinned: new(true), Archived: filter.Archived, Children: filter.Children})
+	pinned, err := listSessions(ctx, conn, protocol.ListSessionsParams{Pinned: new(true), Archived: filter.Archived})
 	if err != nil {
 		return nil, err
 	}
@@ -861,7 +931,7 @@ type AgentsSnapshot struct {
 
 func StreamAgents(ctx context.Context, conn *Connection, onBatch func([]AgentEvent) error) error {
 	consumer := &agentStreamConsumer{first: true, onBatch: onBatch}
-	err := conn.followEvents(ctx, followCommand{Type: "sessions", Scope: "all"}, nil, consumer.consumePayload)
+	err := conn.followEvents(ctx, followCommand{Type: "sessions"}, nil, consumer.consumePayload)
 	return classifyStreamFailure(err)
 }
 
@@ -1064,7 +1134,7 @@ func GetAgents(ctx context.Context, conn *Connection, id string) (AgentsSnapshot
 	if err != nil {
 		return AgentsSnapshot{}, err
 	}
-	params := protocol.ListSessionsParams{Scope: new("all"), FamilyID: &selected.RootID, Limit: new(int64(200))}
+	params := protocol.ListSessionsParams{FamilyID: &selected.RootID, Limit: new(int64(200))}
 	result := AgentsSnapshot{Root: selected.RootID, Nodes: []AgentNode{}}
 	err = walkPages(func(next *string) (protocol.SessionPage, *string, error) {
 		params.Next = next
@@ -1744,7 +1814,7 @@ func (s Session) OutputBoundaries() []protocol.ACPOutputBoundary {
 
 // ListACPSessions reads one server-filtered page without acquiring attachments.
 func ListACPSessions(ctx context.Context, conn *Connection, cwd, cursor *string) (protocol.SessionPage, error) {
-	params := protocol.ListSessionsParams{Acp: new(true), Workspace: cwd, Limit: new(int64(50)), Next: cursor}
+	params := protocol.ListSessionsParams{Acp: new(true), Workspace: cwd, Children: new(false), Limit: new(int64(50)), Next: cursor}
 	var page protocol.SessionPage
 	err := executeRead(ctx, conn, operation{Name: "list ACP sessions", Policy: readRecovery, BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
 		return protocol.NewListSessionsRequest(base, &params)

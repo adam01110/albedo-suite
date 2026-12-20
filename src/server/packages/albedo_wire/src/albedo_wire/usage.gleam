@@ -299,3 +299,379 @@ pub fn encode_usage_profile(value: UsageProfile) -> json.Json {
     ),
   ])
 }
+
+/// The `StatsTotals` schema.
+pub type StatsTotals {
+  StatsTotals(
+    sessions: Int,
+    typed_messages: Int,
+    turns_completed: Int,
+    turns_failed: Int,
+    turns_interrupted: Int,
+    turns_abandoned: Int,
+    stops: Int,
+    cells: Int,
+    tool_calls: Int,
+    subagents: Int,
+    subagent_parents: Int,
+    max_agent_depth: Int,
+    thought_ms: Int,
+    active_days: Int,
+    longest_streak_days: Int,
+    provider_calls: Int,
+    provider_errors: Int,
+    input_tokens: Int,
+    cached_input_tokens: Int,
+    output_tokens: Int,
+    reasoning_tokens: Int,
+  )
+}
+
+pub fn encode_stats_totals(value: StatsTotals) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("sessions", json.int(value.sessions)),
+    albedo_wire.required("typed_messages", json.int(value.typed_messages)),
+    albedo_wire.required("turns_completed", json.int(value.turns_completed)),
+    albedo_wire.required("turns_failed", json.int(value.turns_failed)),
+    albedo_wire.required("turns_interrupted", json.int(value.turns_interrupted)),
+    albedo_wire.required("turns_abandoned", json.int(value.turns_abandoned)),
+    albedo_wire.required("stops", json.int(value.stops)),
+    albedo_wire.required("cells", json.int(value.cells)),
+    albedo_wire.required("tool_calls", json.int(value.tool_calls)),
+    albedo_wire.required("subagents", json.int(value.subagents)),
+    albedo_wire.required("subagent_parents", json.int(value.subagent_parents)),
+    albedo_wire.required("max_agent_depth", json.int(value.max_agent_depth)),
+    albedo_wire.required("thought_ms", json.int(value.thought_ms)),
+    albedo_wire.required("active_days", json.int(value.active_days)),
+    albedo_wire.required(
+      "longest_streak_days",
+      json.int(value.longest_streak_days),
+    ),
+    albedo_wire.required("provider_calls", json.int(value.provider_calls)),
+    albedo_wire.required("provider_errors", json.int(value.provider_errors)),
+    albedo_wire.required("input_tokens", json.int(value.input_tokens)),
+    albedo_wire.required(
+      "cached_input_tokens",
+      json.int(value.cached_input_tokens),
+    ),
+    albedo_wire.required("output_tokens", json.int(value.output_tokens)),
+    albedo_wire.required("reasoning_tokens", json.int(value.reasoning_tokens)),
+  ])
+}
+
+/// The `StatsDay` schema.
+pub type StatsDay {
+  StatsDay(date: String, turns: Int, typed_messages: Int)
+}
+
+pub fn encode_stats_day(value: StatsDay) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("date", json.string(value.date)),
+    albedo_wire.required("turns", json.int(value.turns)),
+    albedo_wire.required("typed_messages", json.int(value.typed_messages)),
+  ])
+}
+
+/// The `StatsStreak` schema.
+pub type StatsStreak {
+  StatsStreak(start: String, end: String)
+}
+
+pub fn encode_stats_streak(value: StatsStreak) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("start", json.string(value.start)),
+    albedo_wire.required("end", json.string(value.end)),
+  ])
+}
+
+/// The `StatsModel` schema.
+pub type StatsModel {
+  StatsModel(model: String, calls: Int, output_tokens: Int)
+}
+
+pub fn encode_stats_model(value: StatsModel) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("model", json.string(value.model)),
+    albedo_wire.required("calls", json.int(value.calls)),
+    albedo_wire.required("output_tokens", json.int(value.output_tokens)),
+  ])
+}
+
+/// The `StatsWorkspace` schema.
+pub type StatsWorkspace {
+  StatsWorkspace(path: String, sessions: Int)
+}
+
+pub fn encode_stats_workspace(value: StatsWorkspace) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("path", json.string(value.path)),
+    albedo_wire.required("sessions", json.int(value.sessions)),
+  ])
+}
+
+/// The `StatsTool` schema.
+pub type StatsTool {
+  StatsTool(name: String, calls: Int)
+}
+
+pub fn encode_stats_tool(value: StatsTool) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("name", json.string(value.name)),
+    albedo_wire.required("calls", json.int(value.calls)),
+  ])
+}
+
+/// The `StatsSession` schema.
+pub type StatsSession {
+  StatsSession(
+    id: common.ID,
+    title: String,
+    created_at: option.Option(common.Timestamp),
+    rows: Int,
+  )
+}
+
+pub fn encode_stats_session(value: StatsSession) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("id", common.encode_id(value.id)),
+    albedo_wire.required("title", json.string(value.title)),
+    albedo_wire.required(
+      "created_at",
+      json.nullable(value.created_at, common.encode_timestamp),
+    ),
+    albedo_wire.required("rows", json.int(value.rows)),
+  ])
+}
+
+/// A count an extension reports for the window through its stats contribution.
+///
+/// The `StatsExtensionFact` schema.
+pub type StatsExtensionFact {
+  StatsExtensionFact(extension: String, id: String, label: String, value: Int)
+}
+
+pub fn encode_stats_extension_fact(value: StatsExtensionFact) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("extension", json.string(value.extension)),
+    albedo_wire.required("id", json.string(value.id)),
+    albedo_wire.required("label", json.string(value.label)),
+    albedo_wire.required("value", json.int(value.value)),
+  ])
+}
+
+/// The `StatsReport` schema.
+pub type StatsReport {
+  StatsReport(
+    generated_at: common.Timestamp,
+    utc_offset_minutes: Int,
+    year: option.Option(Int),
+    first_activity_at: option.Option(common.Timestamp),
+    totals: StatsTotals,
+    longest_streak: option.Option(StatsStreak),
+    busiest_day: option.Option(StatsDay),
+    days: List(StatsDay),
+    hours: List(Int),
+    punchcard: List(List(Int)),
+    models: List(StatsModel),
+    workspaces: List(StatsWorkspace),
+    tools: List(StatsTool),
+    longest_sessions: List(StatsSession),
+    extension_facts: List(StatsExtensionFact),
+    progress: option.Option(WrappedProgress),
+  )
+}
+
+pub fn encode_stats_report(value: StatsReport) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required(
+      "generated_at",
+      common.encode_timestamp(value.generated_at),
+    ),
+    albedo_wire.required(
+      "utc_offset_minutes",
+      json.int(value.utc_offset_minutes),
+    ),
+    albedo_wire.required("year", json.nullable(value.year, json.int)),
+    albedo_wire.required(
+      "first_activity_at",
+      json.nullable(value.first_activity_at, common.encode_timestamp),
+    ),
+    albedo_wire.required("totals", encode_stats_totals(value.totals)),
+    albedo_wire.required(
+      "longest_streak",
+      json.nullable(value.longest_streak, encode_stats_streak),
+    ),
+    albedo_wire.required(
+      "busiest_day",
+      json.nullable(value.busiest_day, encode_stats_day),
+    ),
+    albedo_wire.required("days", json.array(value.days, encode_stats_day)),
+    albedo_wire.required("hours", json.array(value.hours, json.int)),
+    albedo_wire.required(
+      "punchcard",
+      json.array(value.punchcard, fn(item) { json.array(item, json.int) }),
+    ),
+    albedo_wire.required("models", json.array(value.models, encode_stats_model)),
+    albedo_wire.required(
+      "workspaces",
+      json.array(value.workspaces, encode_stats_workspace),
+    ),
+    albedo_wire.required("tools", json.array(value.tools, encode_stats_tool)),
+    albedo_wire.required(
+      "longest_sessions",
+      json.array(value.longest_sessions, encode_stats_session),
+    ),
+    albedo_wire.required(
+      "extension_facts",
+      json.array(value.extension_facts, encode_stats_extension_fact),
+    ),
+    albedo_wire.required(
+      "progress",
+      json.nullable(value.progress, encode_wrapped_progress),
+    ),
+  ])
+}
+
+/// The `WrappedKaomoji` schema.
+pub type WrappedKaomoji {
+  WrappedKaomoji(kaomoji: String, count: Int)
+}
+
+pub fn encode_wrapped_kaomoji(value: WrappedKaomoji) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("kaomoji", json.string(value.kaomoji)),
+    albedo_wire.required("count", json.int(value.count)),
+  ])
+}
+
+/// The `WrappedKaomojiTally` schema.
+pub type WrappedKaomojiTally {
+  WrappedKaomojiTally(total: Int, distinct: Int, top: List(WrappedKaomoji))
+}
+
+pub fn encode_wrapped_kaomoji_tally(value: WrappedKaomojiTally) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("total", json.int(value.total)),
+    albedo_wire.required("distinct", json.int(value.distinct)),
+    albedo_wire.required("top", json.array(value.top, encode_wrapped_kaomoji)),
+  ])
+}
+
+/// What the daemon is still doing before the numbers are whole: `gathering` fills the hourly counts from history recorded before they existed, once after the upgrade that added them; `counting` reads the year's assistant messages for kaomoji. `done` and `total` count rows of that phase.
+///
+/// The `WrappedProgress` schema.
+pub type WrappedProgress {
+  WrappedProgress(phase: WrappedProgressPhase, done: Int, total: Int)
+}
+
+pub fn encode_wrapped_progress(value: WrappedProgress) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("phase", encode_wrapped_progress_phase(value.phase)),
+    albedo_wire.required("done", json.int(value.done)),
+    albedo_wire.required("total", json.int(value.total)),
+  ])
+}
+
+pub type WrappedProgressPhase {
+  WrappedProgressPhaseGathering
+  WrappedProgressPhaseCounting
+}
+
+pub fn wrapped_progress_phase_to_string(value: WrappedProgressPhase) -> String {
+  case value {
+    WrappedProgressPhaseGathering -> "gathering"
+    WrappedProgressPhaseCounting -> "counting"
+  }
+}
+
+pub fn wrapped_progress_phase_from_string(
+  value: String,
+) -> Result(WrappedProgressPhase, Nil) {
+  case value {
+    "gathering" -> Ok(WrappedProgressPhaseGathering)
+    "counting" -> Ok(WrappedProgressPhaseCounting)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_wrapped_progress_phase(value: WrappedProgressPhase) -> json.Json {
+  json.string(wrapped_progress_phase_to_string(value))
+}
+
+/// The `WrappedState` schema.
+pub type WrappedState {
+  WrappedState(
+    year: Int,
+    status: WrappedStateStatus,
+    available: Bool,
+    seen: Bool,
+    seen_at: option.Option(common.Timestamp),
+    computed_at: option.Option(common.Timestamp),
+    report: option.Option(StatsReport),
+    kaomoji: option.Option(WrappedKaomojiTally),
+    failure: option.Option(common.SafeReason),
+    progress: option.Option(WrappedProgress),
+  )
+}
+
+pub fn encode_wrapped_state(value: WrappedState) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("year", json.int(value.year)),
+    albedo_wire.required("status", encode_wrapped_state_status(value.status)),
+    albedo_wire.required("available", json.bool(value.available)),
+    albedo_wire.required("seen", json.bool(value.seen)),
+    albedo_wire.required(
+      "seen_at",
+      json.nullable(value.seen_at, common.encode_timestamp),
+    ),
+    albedo_wire.required(
+      "computed_at",
+      json.nullable(value.computed_at, common.encode_timestamp),
+    ),
+    albedo_wire.required(
+      "report",
+      json.nullable(value.report, encode_stats_report),
+    ),
+    albedo_wire.required(
+      "kaomoji",
+      json.nullable(value.kaomoji, encode_wrapped_kaomoji_tally),
+    ),
+    albedo_wire.required(
+      "failure",
+      json.nullable(value.failure, common.encode_safe_reason),
+    ),
+    albedo_wire.required(
+      "progress",
+      json.nullable(value.progress, encode_wrapped_progress),
+    ),
+  ])
+}
+
+pub type WrappedStateStatus {
+  WrappedStateStatusReady
+  WrappedStateStatusComputing
+  WrappedStateStatusFailed
+}
+
+pub fn wrapped_state_status_to_string(value: WrappedStateStatus) -> String {
+  case value {
+    WrappedStateStatusReady -> "ready"
+    WrappedStateStatusComputing -> "computing"
+    WrappedStateStatusFailed -> "failed"
+  }
+}
+
+pub fn wrapped_state_status_from_string(
+  value: String,
+) -> Result(WrappedStateStatus, Nil) {
+  case value {
+    "ready" -> Ok(WrappedStateStatusReady)
+    "computing" -> Ok(WrappedStateStatusComputing)
+    "failed" -> Ok(WrappedStateStatusFailed)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_wrapped_state_status(value: WrappedStateStatus) -> json.Json {
+  json.string(wrapped_state_status_to_string(value))
+}

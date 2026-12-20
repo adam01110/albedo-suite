@@ -630,8 +630,11 @@ type SessionConfiguration struct {
 	Fast bool `json:"fast"`
 
 	// ID Opaque identity. Never infer a resource type or route from its contents.
-	ID    ID  `json:"id"`
-	Model *ID `json:"model" nullable:"true"`
+	ID ID `json:"id"`
+
+	// LiveOutput This session's live output mode. Null follows the live_output of the ui settings.
+	LiveOutput *LiveOutput `json:"live_output,omitempty" nullable:"true"`
+	Model      *ID         `json:"model" nullable:"true"`
 
 	// Name Explicit name. Null shows the automatic title for a root, or the family name for a child; the session representation carries the displayed name.
 	Name        *string `json:"name" nullable:"true"`
@@ -764,6 +767,9 @@ type SessionPatch struct {
 
 	// Fast Enable provider fast mode; enabling requires a supported capability and may affect billing.
 	Fast PatchField[bool] `json:"fast,omitempty"`
+
+	// LiveOutput Choose this session's live output mode; takes effect at its next streamed delta, also mid-turn. Null follows the live_output of the ui settings.
+	LiveOutput NullablePatchField[LiveOutput] `json:"live_output,omitempty" nullable:"true"`
 
 	// Model Opaque identity. Never infer a resource type or route from its contents.
 	Model       PatchField[ID]              `json:"model,omitempty"`
@@ -1055,7 +1061,6 @@ type Visit struct {
 
 // ListSessionsParams defines parameters for ListSessions.
 type ListSessionsParams struct {
-	Scope       *string    `form:"scope,omitempty" json:"scope,omitempty"`
 	ParentID    *ID        `form:"parent_id,omitempty" json:"parent_id,omitempty"`
 	FamilyID    *ID        `form:"family_id,omitempty" json:"family_id,omitempty"`
 	Workspace   *Workspace `form:"workspace,omitempty" json:"workspace,omitempty"`
@@ -1072,7 +1077,7 @@ type ListSessionsParams struct {
 	// Pinned true lists only pinned sessions, false only the others.
 	Pinned *bool `form:"pinned,omitempty" json:"pinned,omitempty"`
 
-	// Children true lists only sessions with a parent, false only roots. Requires scope all when true.
+	// Children true lists only sessions with a parent, false only roots.
 	Children *bool `form:"children,omitempty" json:"children,omitempty"`
 
 	// Empty true lists only sessions with no transcript rows, false only sessions with transcript rows.
@@ -1164,11 +1169,6 @@ func NewListSessionsRequest(server string, params *ListSessionsParams) (*http.Re
 		// styled parameters, preserving literal commas as delimiters
 		// per the OpenAPI spec (e.g. "color=blue,black,brown").
 		var rawQueryFragments []string
-		if params.Scope != nil {
-			if err = appendStyledQuery(&rawQueryFragments, "form", true, "scope", *params.Scope, "string", ""); err != nil {
-				return nil, err
-			}
-		}
 		if params.ParentID != nil {
 			if err = appendStyledQuery(&rawQueryFragments, "form", true, "parent_id", *params.ParentID, "string", ""); err != nil {
 				return nil, err

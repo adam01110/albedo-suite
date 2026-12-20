@@ -240,6 +240,48 @@ pub fn asked_agent_offers(
     profile.extension,
   ))
   use <- option.lazy_unwrap(offers.read(home, profile.name, agent.command))
+  case ask_agent(host, home, profile, agent, launch) {
+    Ok(offers.Offers(models: [], ..)) -> written(agent)
+    Ok(told) -> told
+    Error(why) -> {
+      log.warning("profile " <> profile.name <> "'s agent: " <> why)
+      written(agent)
+    }
+  }
+}
+
+/// Asks the agent of every saved agent profile what it offers and keeps the
+/// answer, so a picker stops listing what an agent reported before it gained
+/// or dropped a model. Returns one outcome per agent profile; a failed one
+/// keeps the profile's previous record.
+pub fn reask_agents(
+  host: runtime.Runtime,
+  home: String,
+) -> List(#(String, Result(Nil, String))) {
+  configuration.providers(home)
+  |> result.unwrap([])
+  |> list.filter_map(fn(profile) {
+    use agent <- result.try(option.to_result(profile.agent, Nil))
+    use launch <- result.map(option.to_result(
+      extension.agent_launch(runtime.installed(host), profile.extension),
+      Nil,
+    ))
+    #(
+      "agent " <> profile.name,
+      ask_agent(host, home, profile, agent, launch) |> result.replace(Nil),
+    )
+  })
+}
+
+/// What the agent of `profile` offers, asked of it now within `ask_wait_ms`
+/// and recorded by `enquiry.ask`. The agent is not asked to sign anyone in.
+fn ask_agent(
+  host: runtime.Runtime,
+  home: String,
+  profile: configuration.Provider,
+  agent: configuration.Agent,
+  launch: fn(configuration.Provider) -> Result(extension.AgentLaunch, String),
+) -> Result(offers.Offers, String) {
   let asked =
     within.run(ask_wait_ms, fn() {
       use launch <- result.try(launch(profile))
@@ -251,25 +293,9 @@ pub fn asked_agent_offers(
       )
     })
   case asked {
-    Ok(Ok(offers.Offers(models: [], ..))) -> written(agent)
-    Ok(Ok(told)) -> told
-    Ok(Error(why)) -> {
-      log.warning(
-        "profile "
-        <> profile.name
-        <> "'s agent was not asked its models: "
-        <> why,
-      )
-      written(agent)
-    }
-    Error(Nil) -> {
-      log.warning(
-        "profile "
-        <> profile.name
-        <> "'s agent did not say what it offers in time",
-      )
-      written(agent)
-    }
+    Ok(told) ->
+      result.map_error(told, fn(why) { "not asked its models: " <> why })
+    Error(Nil) -> Error("did not say what it offers in time")
   }
 }
 

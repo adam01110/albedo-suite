@@ -55,6 +55,14 @@ func (m *ChatModel) onlyGrew(before transcript.State, entries int) bool {
 		m.History.Len() == entries
 }
 
+// liveTime is the time on the clock a growing reply's draws are paced by.
+func (m *ChatModel) liveTime() time.Time {
+	if m.liveNow != nil {
+		return m.liveNow()
+	}
+	return time.Now()
+}
+
 // drawLiveLater redraws the growing reply once its interval has passed.
 func (m *ChatModel) drawLiveLater() tea.Cmd {
 	if m.liveDue {
@@ -62,7 +70,7 @@ func (m *ChatModel) drawLiveLater() tea.Cmd {
 	}
 	m.liveDue = true
 	id, generation := m.SessionID, m.Generation
-	return tea.Tick(time.Until(m.liveDrawn.Add(m.liveInterval)), func(time.Time) tea.Msg {
+	return tea.Tick(m.liveDrawn.Add(m.liveInterval).Sub(m.liveTime()), func(time.Time) tea.Msg {
 		return ChatLiveDrawMsg{SessionID: id, Generation: generation}
 	})
 }
@@ -1156,11 +1164,11 @@ func (m *ChatModel) rowsKey() burstRowsKey {
 // growing: the cost of the live reply follows what arrived, not its length.
 func (m *ChatModel) liveBlock(entry transcript.Entry) []string {
 	key := m.rowsKey()
-	start := time.Now()
+	drawn, start := m.liveTime(), time.Now()
 	var rows []string
 	m.Renderer, rows = m.Renderer.RenderLive(m.History.Entries(), entry, m.Flags, m.liveRowsContext == key)
 
-	m.liveRowsContext, m.liveDrawn = key, start
+	m.liveRowsContext, m.liveDrawn = key, drawn
 	m.liveInterval = max(liveFrame, 4*time.Since(start))
 	m.liveRows = rows
 	return m.liveRows

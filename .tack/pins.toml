@@ -14,7 +14,7 @@ recomposable = true
 [inputs.albedo]
 url = "tangled:did:plc:l7hhzcbqqvpcquau5waryzdu"
 group = "upstream"
-frozen = "3e8ba0b84e0e5a1370df6bb81994a8b27be2e494"
+frozen = "c838787d02713819d3af56529bf73e61a2b9e385"
 
 [inputs.flake-parts]
 url = "github:hercules-ci/flake-parts"

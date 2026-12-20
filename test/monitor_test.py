@@ -319,7 +319,7 @@ class MonitorTest(unittest.TestCase):
             )
         )
         self.assertNotIn("secret-prompt", json.dumps(result))
-        self.assertIn("scope=all", self.requests[-1][1])
+        self.assertIn("archived=false", self.requests[-1][1])
         self.assertTrue(all(row[0] == "GET" for row in self.requests))
         self.assertEqual(
             [row[1].split("?")[0] for row in self.requests],

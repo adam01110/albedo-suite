@@ -239,6 +239,8 @@ fn handle_headers(
         reducer,
         Thinking(0, sent, None),
         on_event,
+        sent,
+        False,
       )
       |> result.map(Some)
   }
@@ -253,8 +255,10 @@ fn pump(
   reducer: Reducer,
   thinking: Thinking,
   on_event: fn(types.Event) -> types.Control,
+  read: Int,
+  fast: Bool,
 ) -> Result(types.Turn, types.Error) {
-  use message <- result.try(receive(connection, wait, phase))
+  use message <- result.try(receive_body(connection, wait, phase, fast))
   case message {
     albedo_http.Data(bytes, final) -> {
       let now = albedo_clock.monotonic_ms()
@@ -275,6 +279,8 @@ fn pump(
         Some(turn), _ -> Ok(timed(turn, thinking, now))
         None, True ->
           finish_stream(wire, parser, reducer, thinking, now, on_event)
+        // A stream is fast while its events come under a millisecond apart,
+        // or several to a read.
         None, False ->
           pump(
             connection,
@@ -285,6 +291,9 @@ fn pump(
             reducer,
             thinking,
             on_event,
+            now,
+            phase == types.Streaming
+              && { now - read <= 1 || list.length(frames) > 1 },
           )
       }
     }
@@ -418,6 +427,30 @@ fn elapsed(thinking: Thinking, now: Int) -> Int {
 /// headers and first event must meet, and the budget that deadline came from.
 type Wait {
   Wait(idle_ms: Int, first_event: Option(#(Int, Int)))
+}
+
+/// How long a fast stream's next read waits so it takes several events at
+/// once. macOS stretches a short timer, so 1 ms comes to about 3 (7 at most).
+const gather_ms = 1
+
+/// `receive` for a stream's body. A `fast` stream gathers its next read; a
+/// quiet stream's first bytes are read the moment they come.
+fn receive_body(
+  connection: albedo_http.Connection,
+  wait: Wait,
+  phase: types.TimeoutPhase,
+  fast: Bool,
+) -> Result(albedo_http.Message, types.Error) {
+  case fast {
+    True ->
+      albedo_http.receive_gathered(
+        connection,
+        wait.idle_ms,
+        albedo_clock.monotonic_ms() + gather_ms,
+      )
+      |> result.map_error(transport_error(_, phase, wait.idle_ms))
+    False -> receive(connection, wait, phase)
+  }
 }
 
 /// The next message, within what is left of the first-event deadline while

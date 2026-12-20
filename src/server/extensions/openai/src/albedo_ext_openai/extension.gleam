@@ -364,15 +364,15 @@ fn pool_mode(
         request,
         fast_enabled,
       ))
-      use exchange <- result.try(albedo_openai.encode_request(
-        client,
-        request,
-        encoder(client),
-      ))
       let custom = case extra_headers {
         [] -> []
         _ -> headers.expand(extra_headers, session, session_name())
       }
+      use exchange <- result.try(albedo_openai.encode_request(
+        client,
+        request,
+        encoder(client, custom),
+      ))
       albedo_openai.exchange(
         albedo_openai.Exchange(
           ..exchange,
@@ -420,17 +420,33 @@ fn is_ascii_alnum_code(value: Int) -> Bool {
 /// The user agent of every request this extension sends.
 const user_agent = "albedo"
 
-/// The request encoder, sending zstd bodies where OpenAI documents them:
-/// Responses on its own API.
-fn encoder(
+/// Fireworks accepts gzip but rejects the zstd bodies OpenAI accepts.
+pub fn encoder(
   client: albedo_openai.Client,
+  custom: List(#(String, String)),
 ) -> fn(types.Protocol, types.Request) -> Result(StringTree, types.Error) {
-  case client.protocol == types.Responses && fast.canonical(client.base_url) {
+  let responses = client.protocol == types.Responses
+  let encoded =
+    list.any(custom, fn(header) {
+      string.lowercase(header.0) == "content-encoding"
+    })
+  case responses && fast.canonical(client.base_url) {
     True -> fn(protocol, request) {
       wire.encode(protocol, request) |> result.map(request_body.zstd)
     }
-    False -> wire.encode
+    False ->
+      case responses && fireworks(client.base_url) && !encoded {
+        True -> fn(protocol, request) {
+          wire.encode(protocol, request) |> result.map(request_body.gzip)
+        }
+        False -> wire.encode
+      }
   }
+}
+
+fn fireworks(endpoint: String) -> Bool {
+  endpoint == "https://api.fireworks.ai/inference/v1"
+  || endpoint == "https://api.fireworks.ai/inference/v1/"
 }
 
 fn explain(keyless: Bool, error: types.Error) -> Option(String) {

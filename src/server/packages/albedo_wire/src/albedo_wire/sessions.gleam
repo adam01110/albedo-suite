@@ -961,6 +961,7 @@ pub type SessionConfiguration {
     fast: Bool,
     cyber_access: option.Option(SessionConfigurationCyberAccess),
     context_window: option.Option(Int),
+    live_output: option.Option(common.LiveOutput),
     preferences: SessionConfigurationPreferences,
     selection: SelectionOverrides,
     revision: common.ID,
@@ -991,6 +992,11 @@ pub fn encode_session_configuration(value: SessionConfiguration) -> json.Json {
       encode_session_configuration_cyber_access,
     ),
     albedo_wire.optional("context_window", value.context_window, json.int),
+    albedo_wire.optional(
+      "live_output",
+      value.live_output,
+      common.encode_live_output,
+    ),
     albedo_wire.required(
       "preferences",
       encode_session_configuration_preferences(value.preferences),
@@ -1082,6 +1088,7 @@ pub type SessionPatch {
     fast: option.Option(Bool),
     cyber_access: albedo_wire.Patch(SessionPatchCyberAccess),
     context_window: albedo_wire.Patch(Int),
+    live_output: albedo_wire.Patch(common.LiveOutput),
     preferences: option.Option(PreferencePatch),
     selection: option.Option(SelectionPatch),
     prompts: albedo_wire.Patch(common.PromptSet),
@@ -1102,6 +1109,7 @@ pub fn session_patch_decoder() -> decode.Decoder(SessionPatch) {
       "fast",
       "cyber_access",
       "context_window",
+      "live_output",
       "preferences",
       "selection",
       "prompts",
@@ -1149,6 +1157,11 @@ pub fn session_patch_decoder() -> decode.Decoder(SessionPatch) {
           maximum: option.Some(100_000_000),
         )),
       )
+      use live_output <- decode.optional_field(
+        "live_output",
+        albedo_wire.Keep,
+        albedo_wire.patch_decoder(common.live_output_decoder()),
+      )
       use preferences <- decode.optional_field(
         "preferences",
         option.None,
@@ -1192,6 +1205,7 @@ pub fn session_patch_decoder() -> decode.Decoder(SessionPatch) {
         fast: fast,
         cyber_access: cyber_access,
         context_window: context_window,
+        live_output: live_output,
         preferences: preferences,
         selection: selection,
         prompts: prompts,

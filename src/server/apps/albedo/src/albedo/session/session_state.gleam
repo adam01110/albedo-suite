@@ -11,12 +11,14 @@ import albedo/observation/bus
 import albedo/observation/context_snapshot
 import albedo/observation/event_buffer
 import albedo/observation/events as view
+import albedo/observation/output_pace
 import albedo/observation/tool_progress
 import albedo/runtime
 import albedo/runtime/admission
 import albedo/session/session_activity
 import albedo/session/side_question
 import albedo/session/turn.{type Submission}
+import albedo/settings/live_output
 import albedo/storage/active_output_store
 import albedo/storage/mail
 import albedo/storage/operations
@@ -26,6 +28,7 @@ import albedo_model as types
 import albedo_sdk/queue
 import albedo_sdk/store
 import albedo_sdk/transcript
+import gleam/bool
 import gleam/dict
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -185,6 +188,12 @@ pub type State(message) {
     kernel_changed: message,
     /// The pending sidebar timer, armed only while a client watches.
     glance_timer: Option(process.Timer),
+    /// The session's own live output mode, or None to follow the home's
+    /// default (`live_output.effective`).
+    live_output: Option(live_output.Mode),
+    /// How fast the block streaming now arrives, which sets how long its
+    /// deltas are held and whether they are published at all.
+    output_pace: output_pace.Pace,
     /// Text and thinking deltas held for the end of the frame, newest first,
     /// the timer that publishes them, when output was last published, and
     /// the actor's own message that publishes them.
@@ -192,8 +201,6 @@ pub type State(message) {
     output_timer: Option(process.Timer),
     output_published_at: Int,
     publish_output: message,
-    draft_timer: Option(process.Timer),
-    flush_draft: message,
     /// Wraps what goes on after a write `write_then` queued.
     landed: fn(fn(State(message)) -> State(message)) -> message,
     /// Writes `write_then` queued whose `landed` step has not run yet, and
@@ -219,16 +226,12 @@ pub fn write_then(
   State(..state, writing: state.writing + 1)
 }
 
-/// Deltas reach a client at most once a frame; a terminal draws no faster.
-const frame_ms = 16
-
-/// How long unflushed text deltas wait before writing a recovery draft.
-const draft_ms = 1000
-
 /// Streaming clients are woken as each event is published. A text or thinking
-/// delta after a quiet frame goes out at once; later ones wait for the frame
-/// to end and go out merged. Every other event publishes the waiting deltas
-/// first, so the stream keeps its order.
+/// delta after a quiet interval goes out at once; later ones wait for the
+/// interval to end and go out merged. The interval is a frame, or a second
+/// for a block too fast to read or one not published (`output_pace`). Every
+/// other event publishes the waiting deltas first, so the stream keeps its
+/// order.
 pub fn emit(state: State(message), event: view.Event) -> State(message) {
   case event {
     // Internal worker signals never receive public stream sequence numbers.
@@ -244,24 +247,21 @@ pub fn emit(state: State(message), event: view.Event) -> State(message) {
 }
 
 fn hold(state: State(message), event: view.Event) -> State(message) {
-  let event = case event {
-    view.Text(run_id, message_id, text) ->
-      view.Text(
-        run_id,
-        active_output.namespace(state.active_output, message_id),
-        text,
-      )
-    view.Thinking(run_id, message_id, text, elapsed) ->
-      view.Thinking(
-        run_id,
-        active_output.namespace(state.active_output, message_id),
-        text,
-        elapsed,
-      )
-    _ -> event
-  }
   let now = albedo_clock.monotonic_ms()
-  case state.pending_output, now - state.output_published_at >= frame_ms {
+  let pace =
+    pace_of(
+      state.output_pace,
+      live_output.effective(state.home, state.live_output),
+      event,
+      now,
+    )
+  let state = case output_pace.changed(state.output_pace, pace) {
+    True -> flush_output(state)
+    False -> state
+  }
+  let state = State(..state, output_pace: pace)
+  let interval = output_pace.interval(pace)
+  case state.pending_output, now - state.output_published_at >= interval {
     [], True -> publish_output(State(..state, output_published_at: now), event)
     pending, _ -> {
       let timer = case state.output_timer {
@@ -269,7 +269,7 @@ fn hold(state: State(message), event: view.Event) -> State(message) {
         None ->
           albedo_clock.send_after(
             state.self,
-            int.max(0, state.output_published_at + frame_ms - now),
+            int.max(0, state.output_published_at + interval - now),
             state.publish_output,
           )
       }
@@ -279,6 +279,32 @@ fn hold(state: State(message), event: view.Event) -> State(message) {
         output_timer: Some(timer),
       )
     }
+  }
+}
+
+fn pace_of(
+  pace: output_pace.Pace,
+  mode: live_output.Mode,
+  event: view.Event,
+  now: Int,
+) -> output_pace.Pace {
+  case event {
+    view.Text(run, id, text) | view.Thinking(run, id, text, _) ->
+      output_pace.observe(pace, mode, run, id, now, string.code_unit_size(text))
+    _ -> pace
+  }
+}
+
+/// The frame timer fired: publish the held deltas, unless the timer that sent
+/// this was cancelled too late and a newer one is armed for them.
+pub fn publish_due(state: State(message)) -> State(message) {
+  case state.output_timer {
+    Some(timer) ->
+      case albedo_clock.pending(timer) {
+        True -> state
+        False -> flush_output(State(..state, output_timer: None))
+      }
+    None -> flush_output(state)
   }
 }
 
@@ -303,30 +329,70 @@ pub fn flush_output(state: State(message)) -> State(message) {
 }
 
 /// Newest-first deltas, oldest first with neighbours of one message merged.
-fn merge(
+/// Each merged text is joined once, so a long backlog costs its length.
+@internal
+pub fn merge(
   newest: List(view.Event),
   merged: List(view.Event),
 ) -> List(view.Event) {
-  case newest, merged {
-    [], _ -> merged
-    [view.Text(run, id, text), ..rest], [view.Text(r, i, later), ..others]
-      if r == run && i == id
-    -> merge(rest, [view.Text(run, id, text <> later), ..others])
-    [view.Thinking(run, id, text, elapsed), ..rest],
-      [view.Thinking(r, i, later, closed), ..others]
-      if r == run && i == id
-    ->
+  case newest {
+    [] -> merged
+    [view.Text(run, id, text), ..rest] -> {
+      let #(texts, rest) = older_text(rest, run, id, [text])
+      merge(rest, [view.Text(run, id, string.concat(texts)), ..merged])
+    }
+    [view.Thinking(run, id, text, elapsed), ..rest] -> {
+      let #(texts, elapsed, rest) =
+        older_thinking(rest, run, id, [text], elapsed)
       merge(rest, [
-        view.Thinking(run, id, text <> later, option.or(closed, elapsed)),
-        ..others
+        view.Thinking(run, id, string.concat(texts), elapsed),
+        ..merged
       ])
-    [event, ..rest], _ -> merge(rest, [event, ..merged])
+    }
+    [event, ..rest] -> merge(rest, [event, ..merged])
+  }
+}
+
+/// The texts of the text deltas of message `id` right before `texts`, oldest
+/// first, and the deltas before those.
+fn older_text(
+  newest: List(view.Event),
+  run: String,
+  id: String,
+  texts: List(String),
+) -> #(List(String), List(view.Event)) {
+  case newest {
+    [view.Text(r, i, text), ..rest] if r == run && i == id ->
+      older_text(rest, run, id, [text, ..texts])
+    _ -> #(texts, newest)
+  }
+}
+
+/// `older_text` for thinking, with the latest thinking time among them.
+fn older_thinking(
+  newest: List(view.Event),
+  run: String,
+  id: String,
+  texts: List(String),
+  elapsed: Option(Int),
+) -> #(List(String), Option(Int), List(view.Event)) {
+  case newest {
+    [view.Thinking(r, i, text, earlier), ..rest] if r == run && i == id ->
+      older_thinking(
+        rest,
+        run,
+        id,
+        [text, ..texts],
+        option.or(elapsed, earlier),
+      )
+    _ -> #(texts, elapsed, newest)
   }
 }
 
 fn publish_output(state: State(message), event: view.Event) -> State(message) {
   case event {
     view.Text(run_id, message_id, text) -> {
+      let message_id = active_output.namespace(state.active_output, message_id)
       let output =
         active_output.observe(
           state.active_output,
@@ -336,12 +402,14 @@ fn publish_output(state: State(message), event: view.Event) -> State(message) {
           text,
           None,
         )
-      let state = arm_draft(State(..state, active_output: output))
-      list.fold(chunks(text), announce_status(state), fn(state, text) {
+      let state = announce_status(State(..state, active_output: output))
+      use <- bool.guard(output_pace.silent(state.output_pace), state)
+      list.fold(chunks(text), state, fn(state, text) {
         publish(state, view.Text(run_id, message_id, text))
       })
     }
     view.Thinking(run_id, message_id, text, elapsed) -> {
+      let message_id = active_output.namespace(state.active_output, message_id)
       let output =
         active_output.observe(
           state.active_output,
@@ -351,23 +419,22 @@ fn publish_output(state: State(message), event: view.Event) -> State(message) {
           text,
           elapsed,
         )
+      let state = announce_status(State(..state, active_output: output))
+      use <- bool.guard(output_pace.silent(state.output_pace), state)
       let pieces = chunks(text)
       let last = list.length(pieces) - 1
       pieces
       |> list.index_map(fn(text, index) { #(index, text) })
-      |> list.fold(
-        announce_status(State(..state, active_output: output)),
-        fn(state, piece) {
-          let #(index, text) = piece
-          publish(
-            state,
-            view.Thinking(run_id, message_id, text, case index == last {
-              True -> elapsed
-              False -> None
-            }),
-          )
-        },
-      )
+      |> list.fold(state, fn(state, piece) {
+        let #(index, text) = piece
+        publish(
+          state,
+          view.Thinking(run_id, message_id, text, case index == last {
+            True -> elapsed
+            False -> None
+          }),
+        )
+      })
     }
     _ -> publish(state, event)
   }
@@ -379,21 +446,6 @@ fn chunks(text: String) -> List(String) {
   case string.code_unit_size(text) <= 32_768 {
     True -> [text]
     False -> scalar_chunks(string.to_utf_codepoints(text), []) |> list.reverse
-  }
-}
-
-fn arm_draft(state: State(message)) -> State(message) {
-  case state.draft_timer, active_output.draft_dirty(state.active_output) {
-    None, True ->
-      State(
-        ..state,
-        draft_timer: Some(albedo_clock.send_after(
-          state.self,
-          draft_ms,
-          state.flush_draft,
-        )),
-      )
-    _, _ -> state
   }
 }
 
@@ -409,6 +461,13 @@ fn scalar_chunks(
         ..acc
       ])
   }
+}
+
+/// The block streaming in ended while the response goes on, as when a call's
+/// arguments start: what it streamed goes to the crash-recovery draft.
+pub fn end_block(state: State(message)) -> State(message) {
+  let state = flush_output(state)
+  State(..state, active_output: active_output.flush_blocks(state.active_output))
 }
 
 /// A status transition is observed at the same owner boundary as the event

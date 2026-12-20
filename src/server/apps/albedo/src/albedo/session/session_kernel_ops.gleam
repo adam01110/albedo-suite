@@ -804,14 +804,13 @@ pub fn handle_close(
   reply: Subject(Nil),
   cleanup_registrations: fn(String) -> Nil,
 ) -> actor.Next(State(message), message) {
-  let _cancelled = option.map(state.draft_timer, process.cancel_timer)
   let state = session_naming.cancel(state)
   session_side.cancel_side_worker(state)
   session_shell.stop_shell_worker(state)
   case turn.running(state.activity) {
     Some(run) -> {
       let state = session_state.flush_output(state)
-      let _flushed = active_output.flush_text(state.active_output)
+      let _flushed = active_output.flush_blocks(state.active_output)
       session_shared.interrupt_kernel(state)
       session_shared.kill(run.pid)
       stop_line(state, restart_log.User)

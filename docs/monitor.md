@@ -102,7 +102,7 @@ The helper never creates a session or attaches a session client. Existing live
 daemons are observed directly, never passed through native CLI startup. Requests
 are authenticated GETs to loopback only: `/server`, `/auth`, `/usage/quota`
 (the daemon's cached readings) and paginated
-`/sessions?scope=all&archived=false`. No provider quota requests are triggered.
+`/sessions?archived=false`. No provider quota requests are triggered.
 Redirects and proxies are not followed. Discovery is capped at 64 KiB, each HTTP
 response at 8 MiB, credentials at 1 MiB and session collection at 20 pages of 100.
 The daemon's `/usage/quota` currently caps quota readings at 200; reaching this limit

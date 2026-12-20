@@ -24,7 +24,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-const DefaultFilter = "-is:worktree -is:empty"
+const DefaultFilter = "-is:children -is:empty"
 
 // Sections of the session list, in navigation order. Pinned and most used
 // sessions lead the dated groups.

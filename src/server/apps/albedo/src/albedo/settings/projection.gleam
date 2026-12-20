@@ -1,6 +1,7 @@
 //// Read-only projections at the native settings document boundary.
 //// Values not validated by the original reader remain raw until encoding.
 
+import albedo/settings/live_output
 import albedo_model as types
 import albedo_sdk/credential_store
 import albedo_sdk/extension
@@ -38,6 +39,7 @@ type UI {
     dismissed_notices: List(String),
     web_allow: List(String),
     proxy_allow: List(String),
+    live_output: live_output.Mode,
   )
 }
 
@@ -93,6 +95,11 @@ pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
       [],
       decode.list(text),
     )
+    use mode <- decode.optional_field(
+      "live_output",
+      live_output.default_mode,
+      live_output.decoder(),
+    )
     decode.success(UI(
       assistant_name,
       thinking,
@@ -100,6 +107,7 @@ pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
       notices,
       web_allow,
       proxy_allow,
+      mode,
     ))
   }
   use ui <- result.try(
@@ -126,6 +134,7 @@ pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
             "proxy_allow",
             dynamic.list(list.map(ui.proxy_allow, dynamic.string)),
           ),
+          #("live_output", dynamic.string(live_output.name(ui.live_output))),
         ]),
       )
   }

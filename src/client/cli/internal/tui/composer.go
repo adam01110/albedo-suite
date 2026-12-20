@@ -685,7 +685,7 @@ func (m *ChatModel) isRecognizedCommand(input string) bool {
 	token, typed := fields[0], len(fields) > 1
 	switch token {
 	case "/a", "/agents", "/sessions", "/q", "/quit", "/exit", "/new", "/persona", "/personas", "/model", "/extensions",
-		"/plugins", "/tree", "/fork", "/btw", "/quota", "/usage", "/context", "/t", "/thinking", "/v", "/verbose",
+		"/plugins", "/tree", "/fork", "/btw", "/quota", "/usage", "/stats", "/wrapped", "/context", "/t", "/thinking", "/v", "/verbose",
 		"/status", "/login", "/accounts", "/mouse", "/skills", "/instructions", "/mcp", "/cd", "/effort", "/compact", "/kernel", "/reload",
 		"/work", "/paperclips", "/webhooks", "/discord", "/config", "/settings":
 		return true
@@ -877,6 +877,8 @@ var staticSlashCommands = map[string]tea.Msg{
 	"/fork":         ChatOpenForkPickerMsg{},
 	"/quota":        ChatOpenQuotaMsg{},
 	"/usage":        ChatOpenUsageMsg{},
+	"/stats":        ChatOpenStatsMsg{},
+	"/wrapped":      ChatOpenWrappedMsg{},
 	"/context":      ChatOpenContextInspectorMsg{},
 	"/ttl":          ChatOpenPageMsg{Command: "/ttl"},
 	"/requests":     ChatOpenPageMsg{Command: "/requests"},

@@ -17,6 +17,7 @@ import (
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/terminalclient/widgets"
 	"albedo/cli/internal/terminalui"
+	"albedo/cli/internal/tui/screens/screenstate"
 )
 
 // usageProfileDays is the profile's calendar: a year of whole weeks, the most
@@ -639,12 +640,12 @@ func (m *Model) withYear(cmd tea.Cmd, refresh bool) (Model, tea.Cmd) {
 	gen, conn := m.Generation, m.Conn
 	read := func() tea.Msg {
 		if conn == nil {
-			return usageYearMsg{Err: errors.New(usageUnreachable), Gen: gen}
+			return usageYearMsg{Err: errors.New(screenstate.Unreachable), Gen: gen}
 		}
 		_, seconds := time.Now().Zone()
 		year, err := daemon.GetUsage(context.Background(), conn, daemon.UsageQuery{Days: usageProfileDays, UTCOffsetMinutes: seconds / 60})
 		if err != nil {
-			return usageYearMsg{Err: usageError{err}, Gen: gen}
+			return usageYearMsg{Err: screenstate.ReadError{Cause: err}, Gen: gen}
 		}
 		return usageYearMsg{Year: year, Gen: gen}
 	}

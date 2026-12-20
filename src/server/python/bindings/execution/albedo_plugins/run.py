@@ -56,7 +56,15 @@ from albedo_api import (
 )
 from albedo_output import JobOutput, plain, read_window
 from albedo_plugins import run_shell, run_shims
-lazy from albedo_plugins.run_process import Command, Data, Feed, Outlet, spawn
+lazy from albedo_plugins.run_process import (
+    PRIORITIES,
+    Command,
+    Data,
+    Feed,
+    Outlet,
+    Priority,
+    spawn,
+)
 
 
 class _JobBook:
@@ -275,8 +283,10 @@ class Job(JobOutput):
         service: bool = False,
         requested_argv: list[str] | None = None,
         hooked: hook.Call | None = None,
+        priority: Priority = "low",
     ) -> None:
         self.service = service  # expected to run on; its end is not what we wait for
+        self.priority: Priority = priority
         self.traced = traced  # a plugin's own job is not the session's to list
         self.source: Job | None = (
             stdin if isinstance(stdin, Job) else None
@@ -342,10 +352,11 @@ class Job(JobOutput):
             stdin=stdin,
             outlet=self.outlet,
             feed=feed,
+            priority=self.priority,
         )
 
     def _reader(self) -> Feed:
-        """A feed of this job's output for another job's stdin: what it wrote
+        """A feed of this job's stdout for another job's stdin: what it wrote
         so far, then the rest as it comes. Piping it retires its own wake; the
         reader's notice names the pipeline."""
         if self._routed:
@@ -356,28 +367,18 @@ class Job(JobOutput):
             # Dataflow producers must emit original bytes, never RTK summaries.
             self._executed_argv = list(self.argv)
             self._routed = False
-        replayable = len(self.capture.data)
-        if self.capture.seen > replayable:
-            retained = self.capture.retained
-            recovery = (
-                (
-                    "All output written so far is retained. Once the job finishes, "
-                    "use saved_path = await job.save(path), then pass the filename "
-                    "to a program on the same host."
-                )
-                if retained == self.capture.seen
-                else (
-                    f"Only {retained} of {self.capture.seen} output bytes are retained."
-                )
-            )
+        replayable = len(self.outlet.data)
+        if self.outlet.seen > replayable:
             raise ValueError(
                 f"job {self.id} exceeded the pipe replay limit "
-                f"({replayable} bytes in memory). "
-                f"{recovery} To stream from the start, attach the pipe in the same "
-                "expression: run(...).pipe(...)."
+                f"({replayable} bytes of stdout in memory). "
+                "Once the job finishes, job.save(path) keeps its whole output "
+                "(stdout and stderr joined, within the retention cap); pass the "
+                "filename to a program on the same host. To stream stdout from the "
+                "start, attach the pipe in the same expression: run(...).pipe(...)."
             )
         self._read = True
-        return self.outlet.reader(bytes(self.capture.data))
+        return self.outlet.reader()
 
     def pipe(
         self,
@@ -386,13 +387,23 @@ class Job(JobOutput):
         cwd: str | os.PathLike[str] | None = None,
         env: dict[str, object] | None = None,
         timeout: float | None = None,
+        priority: Priority | None = None,
     ) -> Job:
-        """Start a program reading this job's output, like a shell `|`:
-        run("git", "log").pipe("rg", "fix"). Returns the reader's handle,
-        which keeps this job's timeout unless given its own. Await
-        stage_outcomes() on the returned handle to check every stage."""
-        timeout = self.timeout if timeout is None else timeout
-        return run(program, *args, cwd=cwd, env=env, stdin=self, timeout=timeout)
+        """Start a program reading this job's stdout, like a shell `|`:
+        run("git", "log").pipe("rg", "fix"). Only stdout is piped; this job's
+        own output still joins its stderr to stdout. Returns the reader's
+        handle, which keeps this job's timeout and priority unless given its
+        own. Await stage_outcomes() on the returned handle to check every
+        stage."""
+        return run(
+            program,
+            *args,
+            cwd=cwd,
+            env=env,
+            stdin=self,
+            timeout=self.timeout if timeout is None else timeout,
+            priority=self.priority if priority is None else priority,
+        )
 
     @property
     @override
@@ -810,6 +821,8 @@ class Job(JobOutput):
         self._stages_unavailable = True
         self.outlet.close()
         self.id, self.capture = saved["id"], capture
+        # Its stdout went with the old kernel: a pipe from it names save().
+        self.outlet.seen = capture.seen
         self.cell = saved.get("cell")
         self.argv, self.command = list(saved["argv"]), saved["command"]
         # Nothing is left to route: the process went with the old kernel.
@@ -820,6 +833,8 @@ class Job(JobOutput):
         self.exit_code = saved["exit_code"]
         self.timed_out = saved["timed_out"]
         self.timeout = float(saved.get("timeout", 300))
+        # A pipe from it runs as run() would; its own process is gone.
+        self.priority: Priority = "low"
         self.duration = float(saved["duration"])
         self.started = loop.time() - (time.time() - float(saved["started"]))
         self.termination = albedo_proc.Termination(None, (), gone=True)
@@ -1171,6 +1186,7 @@ def run(
     stdin: Data | Job | None = None,
     timeout: float = 300,
     service: bool = False,
+    priority: Priority = "low",
 ) -> Job:
     """Start one program, without a shell, and return its handle immediately:
     run("go", "test", "./...", cwd="cli"). It starts at once, at low priority.
@@ -1180,9 +1196,14 @@ def run(
     argv/command identify the requested program. Attach pipes before launch
     to preserve dataflow; attaching a pipe after launch may fail.
 
+    On macOS low priority coarsens the program's timers, so a 4 ms sleep
+    takes about 15. Pass priority="normal" to time or benchmark something:
+    it runs at the kernel's own priority.
+
     `env` adds to the kernel's environment. `stdin` is text or bytes to feed
-    the program, a path to read, or another job, whose output streams in like
-    a shell pipe (job.pipe(...) says the same). stderr joins stdout.
+    the program, a path to read, or another job, whose stdout streams in like
+    a shell pipe (job.pipe(...) says the same). Each job's own output joins
+    stderr to stdout; a pipe carries stdout only.
 
     Output stays on the handle: job.tail(lines=20) and job.head(lines=20) for
     its ends, output.read(job.id) for the retained whole. Jobs survive cell
@@ -1239,6 +1260,7 @@ def run(
         stdin=stdin,
         service=service,
         hooked=hooked,
+        priority=priority,
     )
 
 
@@ -1251,6 +1273,7 @@ def _start_routed(
     stdin: Data | Job | None,
     service: bool,
     hooked: hook.Call,
+    priority: Priority,
 ) -> Job:
     """run()'s job, with supported commands routed through RTK."""
     try:
@@ -1264,6 +1287,7 @@ def _start_routed(
             service=service,
             requested_argv=argv,
             hooked=hooked,
+            priority=priority,
         )
     except Exception as error:
         # Routing can refuse after the hooks saw the call; they hear how it ended.
@@ -1282,8 +1306,11 @@ def start(
     service: bool = False,
     requested_argv: list[str] | None = None,
     hooked: hook.Call | None = None,
+    priority: Priority = "low",
 ) -> Job:
     """A job for argv as given, for run() and for plugins' own supervised work."""
+    if priority not in PRIORITIES:
+        raise ValueError(f"priority is 'low' or 'normal', not {priority!r}")
     if len(_STATE.book.active) >= ACTIVE_LIMIT:
         raise RuntimeError(f"{ACTIVE_LIMIT} jobs are active; await or stop one first")
     return Job(
@@ -1296,6 +1323,7 @@ def start(
         service=service,
         requested_argv=requested_argv,
         hooked=hooked,
+        priority=priority,
     )
 
 

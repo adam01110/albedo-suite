@@ -24,6 +24,7 @@ import (
 	contextscreen "albedo/cli/internal/tui/screens/inspect/context"
 	"albedo/cli/internal/tui/screens/inspect/page"
 	"albedo/cli/internal/tui/screens/inspect/quota"
+	statsscreen "albedo/cli/internal/tui/screens/inspect/stats"
 	"albedo/cli/internal/tui/screens/inspect/usage"
 	"albedo/cli/internal/tui/screens/pickers/folder"
 	"albedo/cli/internal/tui/screens/pickers/folder/transfer"
@@ -62,6 +63,8 @@ const (
 	AppStateUsage            = terminalclient.Usage
 	AppStatePersonaPicker    = terminalclient.PersonaPicker
 	AppStatePersonasPage     = terminalclient.PersonasPage
+	AppStateStats            = terminalclient.Stats
+	AppStateWrapped          = terminalclient.Wrapped
 )
 
 type pendingSessionIntents struct {
@@ -97,6 +100,8 @@ type Workspace struct {
 	// signIns are the daemon's sign-ins, read once for their terms warnings.
 	signIns          []daemon.SignIn
 	Usage            usage.Model
+	Stats            statsscreen.Model
+	Wrapped          statsscreen.Player
 	Quota            quota.Model
 	ContextInspector contextscreen.Model
 	ConfigPage       fields.Model
@@ -152,6 +157,10 @@ type Workspace struct {
 	// answer arrives.
 	refreshingSession     bool
 	sessionRefreshPending bool
+	// recapReturn is the screen /stats and /wrapped go back to.
+	recapReturn AppState
+	// greeting is the startup check for a wrapped nobody has seen yet.
+	greeting wrappedGreeting
 }
 
 func (m *Workspace) newChatModel(session *daemon.Session) ChatModel {
@@ -216,7 +225,7 @@ func NewLoginWorkspace(conn *daemon.Connection, bootstrap Bootstrap, workspace, 
 }
 
 func (m *Workspace) Start() tea.Cmd {
-	return tea.Batch(m.initScreen(), m.loadTermsCmd())
+	return tea.Batch(m.initScreen(), m.loadTermsCmd(), m.greetWrapped())
 }
 
 func (m *Workspace) AddNotice(message string) {
@@ -273,6 +282,9 @@ func (m *Workspace) receiveWorkflowMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return cmd, true
 	}
 	if cmd, handled := m.handleTerms(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleWrappedGreeting(msg); handled {
 		return cmd, true
 	}
 	if cmd, handled := m.handleSessionResults(msg); handled {
@@ -565,6 +577,14 @@ func (m *Workspace) handlePageAndInspectorMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return m.openQuota(), true
 	case ChatOpenUsageMsg:
 		return m.openUsage(), true
+	case ChatOpenStatsMsg:
+		return m.openStats(0), true
+	case ChatOpenWrappedMsg:
+		return m.openWrapped(), true
+	case statsscreen.OpenStatsMsg:
+		return m.openStats(msg.Year), true
+	case statsscreen.CloseMsg:
+		return m.closeRecap(), true
 	case ChatSideQuestionOpenMsg:
 		return m.handleSideQuestionOpenMsg(msg), true
 	case ChatOpenContextInspectorMsg:
@@ -840,6 +860,17 @@ func (m *Workspace) mount() {
 		terminalclient.Quota:        terminalclient.BindPage(&m.Quota),
 		terminalclient.Usage:        terminalclient.BindPage(&m.Usage),
 		terminalclient.PersonasPage: terminalclient.BindPage(&m.PersonasPage),
+		terminalclient.Stats:        terminalclient.BindPage(&m.Stats),
+		terminalclient.Wrapped: {
+			Keys:   func(w int, r chrome.FooterRenderer) string { return m.Wrapped.Keys(w, r) },
+			Draw:   func(r chrome.FooterRenderer) string { return m.Wrapped.ViewWithFooter(r) },
+			Resize: m.Wrapped.SetSize,
+			Input: func(msg tea.Msg) tea.Cmd {
+				next, cmd := m.Wrapped.Update(msg)
+				m.Wrapped = next
+				return cmd
+			},
+		},
 		terminalclient.PersonaPicker: {
 			Keys:   func(w int, r chrome.FooterRenderer) string { return m.PersonaPicker.Keys(w, r) },
 			Draw:   func(r chrome.FooterRenderer) string { return m.PersonaPicker.ViewWithFooter(r) },
@@ -922,6 +953,7 @@ type commandExecutedMsg struct {
 	Gen                 int
 	EffortChanged       bool
 	WindowChanged       bool
+	LiveOutputSet       bool
 }
 
 type profilesLoadedMsg struct {
@@ -1125,7 +1157,7 @@ func (m *Workspace) initScreen() tea.Cmd {
 		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateDiscordPage,
 		AppStateConfigPage, AppStateAgents, AppStateFolderPicker, AppStateQuota,
 		AppStateUsage, AppStateSettings, AppStatePersonaPicker, AppStatePersonasPage,
-		terminalclient.RouteCount:
+		AppStateStats, AppStateWrapped, terminalclient.RouteCount:
 		return nil
 	}
 	return nil

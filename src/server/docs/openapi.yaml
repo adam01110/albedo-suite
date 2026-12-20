@@ -1233,7 +1233,7 @@ paths:
 
         {key,type:"session",session_id,tail?,after_generation?,after_seq?},
 
-        {key,type:"sessions",scope:"roots" or "all"}, {key,type:"stop"}, or
+        {key,type:"sessions"}, {key,type:"stop"}, or
 
         {type:"ping"}. Keys contain 1 to 128 UTF-8 bytes. tail and after_seq are
 
@@ -2144,6 +2144,182 @@ paths:
             type: string
       x-albedo-audience: client
       x-albedo-recovery: safe-read
+  /stats:
+    get:
+      operationId: getStats
+      summary: Read what this daemon remembers doing, for a year or all time
+      tags:
+        - usage
+      description:
+        "Facts only: clients write their own words around them. Counts come from
+        hourly aggregates kept by insert triggers and from the session rows, so
+        a read costs the same however long the history is; nothing here scans
+        transcript payloads. Typed messages are the person's own messages in
+        sessions without a parent: scheduled prompts, letters, notes and agent
+        tasks are not counted. Hours and days follow `utc_offset_minutes`.
+        Requires capability `stats: 1`."
+      parameters:
+        - name: year
+          in: query
+          required: false
+          description:
+            The client's calendar year to cover. Without it the report covers
+            all time.
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 9999
+        - name: utc_offset_minutes
+          in: query
+          required: false
+          description:
+            How far ahead of UTC the client's clock runs, which decides where
+            its days, hours and years begin.
+          schema:
+            type: integer
+            minimum: -720
+            maximum: 840
+            default: 0
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsReport'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /wrapped:
+    get:
+      operationId: getWrapped
+      summary: Read a year's wrapped facts and whether the person has seen them
+      tags:
+        - usage
+      description:
+        "The report is a stored snapshot that a background job computes, because
+        the kaomoji count reads every assistant message of the year. The first
+        read of a year, or a read whose snapshot is more than a day old or was
+        made for another `utc_offset_minutes`, starts that job and answers with
+        the old snapshot or `status: computing`. A client polls until `status`
+        is `ready`. A year is `available` from 1 December of that year in the
+        client's clock, once it has at least 14 active days; a client shows it
+        unprompted only when it is available and not `seen`. Requires capability
+        `stats: 1`."
+      parameters:
+        - name: year
+          in: query
+          required: false
+          description: The client's calendar year; defaults to the current one.
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 9999
+        - name: utc_offset_minutes
+          in: query
+          required: false
+          description:
+            How far ahead of UTC the client's clock runs, which decides where
+            its days, hours and years begin.
+          schema:
+            type: integer
+            minimum: -720
+            maximum: 840
+            default: 0
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WrappedState'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /wrapped/{year}/seen:
+    put:
+      operationId: markWrappedSeen
+      summary: Record that the person has been shown a year's wrapped
+      tags:
+        - usage
+      description:
+        'Idempotent: the first call keeps its time and later calls change
+        nothing. A client calls it once the first card is on screen, so every
+        other client stops offering it. Requires capability `stats: 1`.'
+      parameters:
+        - name: year
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 9999
+      responses:
+        '204':
+          description: Recorded.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: repeat-identical-intent
+    delete:
+      operationId: clearWrappedSeen
+      summary: Forget that a year's wrapped was shown, so it is offered again
+      tags:
+        - usage
+      description: 'Idempotent. Requires capability `stats: 1`.'
+      parameters:
+        - name: year
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 9999
+      responses:
+        '204':
+          description: Cleared.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: repeat-identical-intent
   /storage:
     get:
       operationId: getStorage
@@ -2297,21 +2473,13 @@ paths:
         '404':
           $ref: '#/components/responses/Problem404'
       description:
-        JSON defaults to roots, or all with parent/family. Parent and family are
-        exclusive. Explicit roots with either is invalid. `children` lists child
-        sessions, which needs scope all. `search` matches a title, an id prefix,
-        or the last segment of the working directory. A `sessions` follow on GET
-        /events watches the list. Subscribe, wait for ready, then read pages.
-        Closure or overflow repeats this flow.
+        Parent and family are exclusive. `children=true` lists only child
+        sessions and `children=false` only roots; omitted lists both. `search`
+        matches a title, an id prefix, or the last segment of the working
+        directory. A `sessions` follow on GET /events watches the list.
+        Subscribe, wait for ready, then read pages. Closure or overflow repeats
+        this flow.
       parameters:
-        - name: scope
-          in: query
-          required: false
-          schema:
-            type: string
-            enum:
-              - roots
-              - all
         - name: parent_id
           in: query
           required: false
@@ -2369,9 +2537,7 @@ paths:
         - name: children
           in: query
           required: false
-          description:
-            true lists only sessions with a parent, false only roots. Requires
-            scope all when true.
+          description: true lists only sessions with a parent, false only roots.
           schema:
             type: boolean
         - name: empty
@@ -13764,6 +13930,15 @@ components:
         known model window caps the saved value. Null clears it. Only
         raised_caps and compact_at are writable.
       additionalProperties: false
+    LiveOutput:
+      type: string
+      enum: [stream, capped, off]
+      description: >-
+        How a reply's text and thinking reach watchers while it streams. stream
+        publishes every 16 ms frame. capped does too, but a reply faster than
+        about 200 tokens a second is published about once a second until it
+        drops under about 150. off publishes no text or thinking deltas; the
+        reply appears when it commits. Tool progress stays live in every mode.
     UISettings:
       type: object
       properties:
@@ -13806,6 +13981,11 @@ components:
             minLength: 1
             maxLength: 64
           maxItems: 64
+        live_output:
+          $ref: '#/components/schemas/LiveOutput'
+          description:
+            The live output mode of sessions that do not choose their own.
+            capped when never set.
       required: [thinking, tools, dismissed_notices]
       additionalProperties: false
     UISettingsPatch:
@@ -13850,6 +14030,11 @@ components:
             minLength: 1
             maxLength: 64
           maxItems: 64
+        live_output:
+          $ref: '#/components/schemas/LiveOutput'
+          description:
+            The live output mode of sessions that do not choose their own.
+            capped when never set.
       additionalProperties: false
     DeclaredSetting:
       type: object
@@ -14454,6 +14639,453 @@ components:
           longest_streak_days,
           current_streak_days,
           longest_turn_ms,
+        ]
+      additionalProperties: false
+    StatsTotals:
+      type: object
+      properties:
+        sessions:
+          type: integer
+          minimum: 0
+          description: Sessions created in the window, subagents included.
+        typed_messages:
+          type: integer
+          minimum: 0
+          description: Messages the person typed in sessions without a parent.
+        turns_completed:
+          type: integer
+          minimum: 0
+          description: Turns that ended normally.
+        turns_failed:
+          type: integer
+          minimum: 0
+          description: Turns that ended in an error.
+        turns_interrupted:
+          type: integer
+          minimum: 0
+          description: Turns the person or a restart stopped.
+        turns_abandoned:
+          type: integer
+          minimum: 0
+          description: Turns left unfinished at recovery.
+        stops:
+          type: integer
+          minimum: 0
+          description: Times the person stopped a response.
+        cells:
+          type: integer
+          minimum: 0
+          description: Python cells run.
+        tool_calls:
+          type: integer
+          minimum: 0
+          description: Tool calls of every name, python included.
+        subagents:
+          type: integer
+          minimum: 0
+          description: Sessions started as another session's agent.
+        subagent_parents:
+          type: integer
+          minimum: 0
+          description: Distinct sessions that started an agent.
+        max_agent_depth:
+          type: integer
+          minimum: 0
+          description: Deepest agent nesting reached; 0 without agents.
+        thought_ms:
+          type: integer
+          minimum: 0
+          description: Milliseconds providers reported spending on reasoning.
+        active_days:
+          type: integer
+          minimum: 0
+          description: Days with at least one turn.
+        longest_streak_days:
+          type: integer
+          minimum: 0
+          description: Longest run of consecutive active days.
+        provider_calls:
+          type: integer
+          minimum: 0
+          description: Provider requests of every kind.
+        provider_errors:
+          type: integer
+          minimum: 0
+          description: Provider requests that failed.
+        input_tokens:
+          type: integer
+          minimum: 0
+          description: Input tokens as reported; includes cached input.
+        cached_input_tokens:
+          type: integer
+          minimum: 0
+          description: Input tokens read from a prompt cache.
+        output_tokens:
+          type: integer
+          minimum: 0
+          description: Output tokens as reported.
+        reasoning_tokens:
+          type: integer
+          minimum: 0
+          description: Reasoning tokens where the provider reports them.
+      required:
+        [
+          sessions,
+          typed_messages,
+          turns_completed,
+          turns_failed,
+          turns_interrupted,
+          turns_abandoned,
+          stops,
+          cells,
+          tool_calls,
+          subagents,
+          subagent_parents,
+          max_agent_depth,
+          thought_ms,
+          active_days,
+          longest_streak_days,
+          provider_calls,
+          provider_errors,
+          input_tokens,
+          cached_input_tokens,
+          output_tokens,
+          reasoning_tokens,
+        ]
+      additionalProperties: false
+    StatsDay:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+          description: The client's day.
+        turns:
+          type: integer
+          minimum: 0
+          description: Turns started that day.
+        typed_messages:
+          type: integer
+          minimum: 0
+          description: Messages the person typed that day.
+      required: [date, turns, typed_messages]
+      additionalProperties: false
+    StatsStreak:
+      type: object
+      properties:
+        start:
+          type: string
+          format: date
+        end:
+          type: string
+          format: date
+      required: [start, end]
+      additionalProperties: false
+    StatsModel:
+      type: object
+      properties:
+        model:
+          type: string
+          maxLength: 256
+        calls:
+          type: integer
+          minimum: 0
+          description: Provider requests.
+        output_tokens:
+          type: integer
+          minimum: 0
+          description: Output tokens.
+      required: [model, calls, output_tokens]
+      additionalProperties: false
+    StatsWorkspace:
+      type: object
+      properties:
+        path:
+          type: string
+          maxLength: 4096
+        sessions:
+          type: integer
+          minimum: 0
+          description: Sessions created there.
+      required: [path, sessions]
+      additionalProperties: false
+    StatsTool:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 256
+        calls:
+          type: integer
+          minimum: 0
+          description: Calls.
+      required: [name, calls]
+      additionalProperties: false
+    StatsSession:
+      type: object
+      properties:
+        id:
+          $ref: '#/components/schemas/ID'
+        title:
+          type: string
+          maxLength: 4096
+        created_at:
+          anyOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        rows:
+          type: integer
+          minimum: 0
+          description: Transcript rows.
+      required: [id, title, created_at, rows]
+      additionalProperties: false
+    StatsExtensionFact:
+      type: object
+      description:
+        A count an extension reports for the window through its stats
+        contribution.
+      properties:
+        extension:
+          type: string
+          maxLength: 128
+        id:
+          type: string
+          maxLength: 128
+          description: Stable within the extension, such as `artifacts.created`.
+        label:
+          type: string
+          maxLength: 256
+          description: A plain description a client may show as is.
+        value:
+          type: integer
+          minimum: 0
+          description: The count.
+      required: [extension, id, label, value]
+      additionalProperties: false
+    StatsReport:
+      type: object
+      properties:
+        generated_at:
+          $ref: '#/components/schemas/Timestamp'
+        utc_offset_minutes:
+          type: integer
+        year:
+          description: The calendar year covered, or null for all time.
+          anyOf:
+            - type: integer
+            - type: 'null'
+        first_activity_at:
+          description: The earliest turn this daemon remembers, in any window.
+          anyOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        totals:
+          $ref: '#/components/schemas/StatsTotals'
+        longest_streak:
+          anyOf:
+            - $ref: '#/components/schemas/StatsStreak'
+            - type: 'null'
+        busiest_day:
+          anyOf:
+            - $ref: '#/components/schemas/StatsDay'
+            - type: 'null'
+        days:
+          type: array
+          maxItems: 366
+          description:
+            Days with any activity, oldest first. For all time, the latest 366
+            of them.
+          items:
+            $ref: '#/components/schemas/StatsDay'
+        hours:
+          type: array
+          minItems: 24
+          maxItems: 24
+          description:
+            Typed messages by the client's hour of day, midnight first.
+          items:
+            type: integer
+            minimum: 0
+        punchcard:
+          type: array
+          minItems: 7
+          maxItems: 7
+          description:
+            Typed messages by weekday, Monday first, each split by hour as
+            `hours` is.
+          items:
+            type: array
+            minItems: 24
+            maxItems: 24
+            items:
+              type: integer
+              minimum: 0
+        models:
+          type: array
+          maxItems: 10
+          description: Most calls first.
+          items:
+            $ref: '#/components/schemas/StatsModel'
+        workspaces:
+          type: array
+          maxItems: 10
+          description: Most sessions first.
+          items:
+            $ref: '#/components/schemas/StatsWorkspace'
+        tools:
+          type: array
+          maxItems: 20
+          description: Most calls first, python included.
+          items:
+            $ref: '#/components/schemas/StatsTool'
+        longest_sessions:
+          type: array
+          maxItems: 5
+          description:
+            Sessions created in the window with the most transcript rows.
+          items:
+            $ref: '#/components/schemas/StatsSession'
+        extension_facts:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/StatsExtensionFact'
+        progress:
+          description:
+            While the daemon is still gathering the hourly counts from older
+            history, how far it has got; the totals miss what it has not reached
+            yet. Null once every count is whole.
+          anyOf:
+            - $ref: '#/components/schemas/WrappedProgress'
+            - type: 'null'
+      required:
+        [
+          generated_at,
+          utc_offset_minutes,
+          year,
+          first_activity_at,
+          totals,
+          longest_streak,
+          busiest_day,
+          days,
+          hours,
+          punchcard,
+          models,
+          workspaces,
+          tools,
+          longest_sessions,
+          extension_facts,
+          progress,
+        ]
+      additionalProperties: false
+    WrappedKaomoji:
+      type: object
+      properties:
+        kaomoji:
+          type: string
+          maxLength: 64
+        count:
+          type: integer
+          minimum: 0
+          description: Times it appeared.
+      required: [kaomoji, count]
+      additionalProperties: false
+    WrappedKaomojiTally:
+      type: object
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          description: Kaomoji in assistant messages of the year.
+        distinct:
+          type: integer
+          minimum: 0
+          description: Different kaomoji among them.
+        top:
+          type: array
+          maxItems: 10
+          description: Most used first.
+          items:
+            $ref: '#/components/schemas/WrappedKaomoji'
+      required: [total, distinct, top]
+      additionalProperties: false
+    WrappedProgress:
+      type: object
+      description:
+        "What the daemon is still doing before the numbers are whole:
+        `gathering` fills the hourly counts from history recorded before they
+        existed, once after the upgrade that added them; `counting` reads the
+        year's assistant messages for kaomoji. `done` and `total` count rows of
+        that phase."
+      properties:
+        phase:
+          type: string
+          enum: [gathering, counting]
+        done:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+      required: [phase, done, total]
+      additionalProperties: false
+    WrappedState:
+      type: object
+      properties:
+        year:
+          type: integer
+        status:
+          type: string
+          enum: [ready, computing, failed]
+          description:
+            '`computing` while the background job runs, with the previous
+            snapshot in `report` if there is one.'
+        available:
+          type: boolean
+          description:
+            "Whether the year may be offered unprompted: from 1 December of it
+            in the client's clock, with at least 14 active days."
+        seen:
+          type: boolean
+        seen_at:
+          anyOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        computed_at:
+          anyOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        report:
+          anyOf:
+            - $ref: '#/components/schemas/StatsReport'
+            - type: 'null'
+        kaomoji:
+          anyOf:
+            - $ref: '#/components/schemas/WrappedKaomojiTally'
+            - type: 'null'
+        failure:
+          anyOf:
+            - $ref: '#/components/schemas/SafeReason'
+            - type: 'null'
+        progress:
+          description:
+            While `status` is `computing`, what the job is doing and how far it
+            has got; null otherwise.
+          anyOf:
+            - $ref: '#/components/schemas/WrappedProgress'
+            - type: 'null'
+      required:
+        [
+          year,
+          status,
+          available,
+          seen,
+          seen_at,
+          computed_at,
+          report,
+          kaomoji,
+          failure,
+          progress,
         ]
       additionalProperties: false
     StorageSession:
@@ -15340,6 +15972,13 @@ components:
               minimum: 1
               maximum: 100000000
             - type: 'null'
+        live_output:
+          description:
+            This session's live output mode. Null follows the live_output of the
+            ui settings.
+          anyOf:
+            - $ref: '#/components/schemas/LiveOutput'
+            - type: 'null'
         preferences:
           type: object
           properties:
@@ -15443,6 +16082,14 @@ components:
             - type: integer
               minimum: 1
               maximum: 100000000
+            - type: 'null'
+        live_output:
+          description:
+            Choose this session's live output mode; takes effect at its next
+            streamed delta, also mid-turn. Null follows the live_output of the
+            ui settings.
+          anyOf:
+            - $ref: '#/components/schemas/LiveOutput'
             - type: 'null'
         preferences:
           $ref: '#/components/schemas/PreferencePatch'

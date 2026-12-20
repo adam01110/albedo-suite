@@ -4,7 +4,6 @@ package usage
 import (
 	"context"
 	"errors"
-	"net/url"
 	"time"
 
 	"albedo/cli/internal/terminalclient/widgets"
@@ -20,12 +19,6 @@ import (
 const usageDays = 7
 
 type CancelMsg struct{}
-
-// usageError is a failed read in the words the footer can show.
-type usageError struct{ cause error }
-
-func (e usageError) Error() string { return usageFailure(e.cause) }
-func (e usageError) Unwrap() error { return e.cause }
 
 type usageLoadedMsg struct {
 	Err error
@@ -72,7 +65,7 @@ func (m *Model) loadCmd(gen int) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
 		if conn == nil {
-			return usageLoadedMsg{Err: errors.New(usageUnreachable), Gen: gen}
+			return usageLoadedMsg{Err: errors.New(screenstate.Unreachable), Gen: gen}
 		}
 		_, seconds := time.Now().Zone()
 		// A day is the terminal's own, so the daemon is told how far ahead of
@@ -85,38 +78,14 @@ func (m *Model) loadCmd(gen int) tea.Cmd {
 		// even when midnight fell between the two reads.
 		week, err := daemon.GetUsage(context.Background(), conn, daemon.UsageQuery{Days: usageDays, UTCOffsetMinutes: offset})
 		if err != nil {
-			return usageLoadedMsg{Err: usageError{err}, Gen: gen}
+			return usageLoadedMsg{Err: screenstate.ReadError{Cause: err}, Gen: gen}
 		}
 		today, err := daemon.GetUsage(context.Background(), conn, daemon.UsageQuery{Days: 1, UTCOffsetMinutes: offset})
 		if err != nil {
-			return usageLoadedMsg{Err: usageError{err}, Gen: gen}
+			return usageLoadedMsg{Err: screenstate.ReadError{Cause: err}, Gen: gen}
 		}
 		return usageLoadedMsg{Today: today, Week: week, Gen: gen}
 	}
-}
-
-// usageUnreachable is a read that could not reach the daemon at all, in the
-// words every screen gives a connection that is not there.
-const usageUnreachable = "daemon connection unavailable"
-
-// usageFailure is why a read failed, in the words a footer has room for. A dial
-// that fails is said the way every screen says it, without the URL and socket
-// the transport's sentence would name; the daemon's own message is written to be
-// read, so it is shown as it comes.
-func usageFailure(err error) string {
-	switch {
-	case err == nil:
-		return ""
-	case errors.Is(err, context.DeadlineExceeded):
-		return "the daemon didn't answer in time"
-	}
-	if _, dial := errors.AsType[*url.Error](err); dial {
-		return usageUnreachable
-	}
-	if _, garbled := errors.AsType[*daemon.ProtocolError](err); garbled {
-		return "couldn't read what the daemon answered"
-	}
-	return err.Error()
 }
 
 func (m *Model) Update(msg tea.Msg) (Model, tea.Cmd) {

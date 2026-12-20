@@ -14,9 +14,11 @@ import albedo/session/session_collection
 import albedo/session/session_lookup
 import albedo/session/session_provider
 import albedo/storage/storage_report
+import albedo/usage/stats
 import albedo/usage/usage
 import albedo/usage/usage_hours
 import albedo/usage/usage_profile
+import albedo/usage/wrapped
 import albedo/workspace/changes
 import albedo/workspace/folders
 import albedo/workspace/hosts
@@ -46,6 +48,7 @@ import gleam/bytes_tree
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
+import gleam/http
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -311,6 +314,106 @@ pub fn usage_summary(
     ))
   }
   http_api.answer(outcome)
+}
+
+/// `GET /stats`: the facts of a calendar year of the client's, or of all time.
+pub fn stats_report(
+  registry: Subject(Message),
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  let outcome = {
+    use parameters <- result.try(
+      http_api.json_parameters(req, ["year", "utc_offset_minutes"]),
+    )
+    use year <- result.try(case list.key_find(parameters, "year") {
+      Ok(value) -> year_value(value) |> result.map(Some)
+      Error(Nil) -> Ok(None)
+    })
+    use offset <- result.try(utc_offset(parameters))
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    use report <- result.try(
+      stats.report(
+        runtime.ledger(host),
+        runtime.stats_contributions(host),
+        albedo_clock.system_ms(),
+        year,
+        offset,
+      )
+      |> result.map_error(refusal.unavailable),
+    )
+    Ok(sdk_http_api.reply(200, wire_usage.encode_stats_report(report)))
+  }
+  http_api.answer(outcome)
+}
+
+/// `GET /wrapped`: a year's wrapped snapshot, starting the job that computes
+/// it when it has none fresh for the client's clock.
+pub fn wrapped_state(
+  registry: Subject(Message),
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  let outcome = {
+    use parameters <- result.try(
+      http_api.json_parameters(req, ["year", "utc_offset_minutes"]),
+    )
+    use offset <- result.try(utc_offset(parameters))
+    let now = albedo_clock.system_ms()
+    use year <- result.try(case list.key_find(parameters, "year") {
+      Ok(value) -> year_value(value)
+      Error(Nil) -> Ok(stats.current_year(now, offset))
+    })
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    use state <- result.try(
+      wrapped.state(
+        runtime.ledger(host),
+        runtime.stats_contributions(host),
+        now,
+        year,
+        offset,
+      )
+      |> result.map_error(refusal.unavailable),
+    )
+    Ok(sdk_http_api.reply(200, wire_usage.encode_wrapped_state(state)))
+  }
+  http_api.answer(outcome)
+}
+
+/// `PUT` and `DELETE /wrapped/{year}/seen`: whether a year's wrapped was
+/// shown. Both are idempotent.
+pub fn wrapped_seen(
+  registry: Subject(Message),
+  year: String,
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  let outcome = {
+    use _ <- result.try(http_api.json_parameters(req, []))
+    use _ <- result.try(sdk_http_api.empty_body(req))
+    use year <- result.try(year_value(year))
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    let ledger = runtime.ledger(host)
+    use _ <- result.map(
+      case req.method {
+        http.Delete -> wrapped.clear_seen(ledger, year)
+        _ -> wrapped.mark_seen(ledger, albedo_clock.system_ms(), year)
+      }
+      |> result.map_error(refusal.unavailable),
+    )
+    sdk_http_api.no_content()
+  }
+  http_api.answer(outcome)
+}
+
+fn year_value(value: String) -> Result(Int, sdk_http_api.Failure) {
+  case int.parse(value) {
+    Ok(year) if year >= 2000 && year <= 9999 -> Ok(year)
+    _ -> Error(sdk_http_api.invalid("year must be between 2000 and 9999"))
+  }
 }
 
 fn usage_day(day: usage_hours.Day) -> wire_usage.UsageDay {

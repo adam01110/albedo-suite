@@ -26,6 +26,7 @@ import albedo/observation/bus
 import albedo/observation/context_snapshot
 import albedo/observation/event_buffer
 import albedo/observation/events as view
+import albedo/observation/output_pace
 import albedo/observation/tool_progress as tool_progress_state
 import albedo/refusal.{type Refusal}
 import albedo/runtime
@@ -389,8 +390,6 @@ pub type Message {
   ProgressFlush(Int)
   /// The frame's held text and thinking deltas are due.
   PublishOutput
-  /// Unflushed text deltas are due for crash-recovery draft persistence.
-  FlushDraft
   /// A debounced background Python state checkpoint is due.
   CheckpointKernel(Int)
   /// The background Python state checkpoint completed.
@@ -808,6 +807,10 @@ fn initialise_session(
     info.id,
   ))
   use shells <- result.try(shell_commands.pending(runtime.ledger(host), info.id))
+  use chosen_output <- result.try(session_configuration.live_output(
+    runtime.ledger(host),
+    info.id,
+  ))
   process.send(self, FlushAttached)
   case conversation.resumable(info.stage) {
     True -> process.send(self, Resume)
@@ -913,12 +916,12 @@ fn initialise_session(
       glances_due: GlancesDue,
       kernel_changed: KernelJobs,
       glance_timer: None,
+      live_output: chosen_output,
+      output_pace: output_pace.new(),
       pending_output: [],
       output_timer: None,
       output_published_at: albedo_clock.monotonic_ms(),
       publish_output: PublishOutput,
-      draft_timer: None,
-      flush_draft: FlushDraft,
       landed: Landed,
       writing: 0,
       captures: [],
@@ -2476,18 +2479,7 @@ fn handle(
         ProgressFlush,
       )
     ProgressFlush(token) -> session_progress.tool_progress_flush(state, token)
-    PublishOutput ->
-      actor.continue(session_state.flush_output(
-        session_state.State(..state, output_timer: None),
-      ))
-    FlushDraft ->
-      actor.continue(
-        session_state.State(
-          ..state,
-          draft_timer: None,
-          active_output: active_output.flush_text(state.active_output),
-        ),
-      )
+    PublishOutput -> actor.continue(session_state.publish_due(state))
     CheckpointKernel(token) ->
       session_kernel_ops.handle_checkpoint_kernel(state, token, Checkpointed)
     Checkpointed -> session_kernel_ops.handle_checkpointed(state)
@@ -2990,8 +2982,11 @@ fn command_op(
       })
       |> result.map_error(command.Other)
     // Catalog fetches read no session state, so they stay off the actor.
+    // An agent profile's offers are asked again too: they are kept until
+    // replaced, so an agent's new model would otherwise stay unlisted.
     command.ReloadCatalogs ->
       runtime.reload_catalogs(host, id)
+      |> result.map(list.append(_, session_provider.reask_agents(host, home)))
       |> result.map(command.CatalogsReloaded)
       |> result.map_error(command.Other)
     command.Accounts ->

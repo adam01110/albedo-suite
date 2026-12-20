@@ -470,6 +470,183 @@ type QuotaPage struct {
 	Next  *PageToken         `json:"next" nullable:"true"`
 }
 
+// StatsDay defines model for StatsDay.
+type StatsDay struct {
+	// Date The client's day.
+	Date string `json:"date"`
+
+	// Turns Turns started that day.
+	Turns int64 `json:"turns"`
+
+	// TypedMessages Messages the person typed that day.
+	TypedMessages int64 `json:"typed_messages"`
+}
+
+// StatsExtensionFact A count an extension reports for the window through its stats contribution.
+type StatsExtensionFact struct {
+	Extension string `json:"extension"`
+
+	// ID Stable within the extension, such as `artifacts.created`.
+	ID string `json:"id"`
+
+	// Label A plain description a client may show as is.
+	Label string `json:"label"`
+
+	// Value The count.
+	Value int64 `json:"value"`
+}
+
+// StatsModel defines model for StatsModel.
+type StatsModel struct {
+	// Calls Provider requests.
+	Calls int64  `json:"calls"`
+	Model string `json:"model"`
+
+	// OutputTokens Output tokens.
+	OutputTokens int64 `json:"output_tokens"`
+}
+
+// StatsReport defines model for StatsReport.
+type StatsReport struct {
+	BusiestDay *StatsDay `json:"busiest_day" nullable:"true"`
+
+	// Days Days with any activity, oldest first. For all time, the latest 366 of them.
+	Days           []StatsDay           `json:"days"`
+	ExtensionFacts []StatsExtensionFact `json:"extension_facts"`
+
+	// FirstActivityAt The earliest turn this daemon remembers, in any window.
+	FirstActivityAt *Timestamp `json:"first_activity_at" nullable:"true"`
+
+	// GeneratedAt UTC RFC 3339.
+	GeneratedAt Timestamp `json:"generated_at"`
+
+	// Hours Typed messages by the client's hour of day, midnight first.
+	Hours []int64 `json:"hours"`
+
+	// LongestSessions Sessions created in the window with the most transcript rows.
+	LongestSessions []StatsSession `json:"longest_sessions"`
+	LongestStreak   *StatsStreak   `json:"longest_streak" nullable:"true"`
+
+	// Models Most calls first.
+	Models []StatsModel `json:"models"`
+
+	// Progress While the daemon is still gathering the hourly counts from older history, how far it has got; the totals miss what it has not reached yet. Null once every count is whole.
+	Progress *WrappedProgress `json:"progress" nullable:"true"`
+
+	// Punchcard Typed messages by weekday, Monday first, each split by hour as `hours` is.
+	Punchcard [][]int64 `json:"punchcard"`
+
+	// Tools Most calls first, python included.
+	Tools            []StatsTool `json:"tools"`
+	Totals           StatsTotals `json:"totals"`
+	UtcOffsetMinutes int64       `json:"utc_offset_minutes"`
+
+	// Workspaces Most sessions first.
+	Workspaces []StatsWorkspace `json:"workspaces"`
+
+	// Year The calendar year covered, or null for all time.
+	Year *int64 `json:"year" nullable:"true"`
+}
+
+// StatsSession defines model for StatsSession.
+type StatsSession struct {
+	CreatedAt *Timestamp `json:"created_at" nullable:"true"`
+
+	// ID Opaque identity. Never infer a resource type or route from its contents.
+	ID ID `json:"id"`
+
+	// Rows Transcript rows.
+	Rows  int64  `json:"rows"`
+	Title string `json:"title"`
+}
+
+// StatsStreak defines model for StatsStreak.
+type StatsStreak struct {
+	End   string `json:"end"`
+	Start string `json:"start"`
+}
+
+// StatsTool defines model for StatsTool.
+type StatsTool struct {
+	// Calls Calls.
+	Calls int64  `json:"calls"`
+	Name  string `json:"name"`
+}
+
+// StatsTotals defines model for StatsTotals.
+type StatsTotals struct {
+	// ActiveDays Days with at least one turn.
+	ActiveDays int64 `json:"active_days"`
+
+	// CachedInputTokens Input tokens read from a prompt cache.
+	CachedInputTokens int64 `json:"cached_input_tokens"`
+
+	// Cells Python cells run.
+	Cells int64 `json:"cells"`
+
+	// InputTokens Input tokens as reported; includes cached input.
+	InputTokens int64 `json:"input_tokens"`
+
+	// LongestStreakDays Longest run of consecutive active days.
+	LongestStreakDays int64 `json:"longest_streak_days"`
+
+	// MaxAgentDepth Deepest agent nesting reached; 0 without agents.
+	MaxAgentDepth int64 `json:"max_agent_depth"`
+
+	// OutputTokens Output tokens as reported.
+	OutputTokens int64 `json:"output_tokens"`
+
+	// ProviderCalls Provider requests of every kind.
+	ProviderCalls int64 `json:"provider_calls"`
+
+	// ProviderErrors Provider requests that failed.
+	ProviderErrors int64 `json:"provider_errors"`
+
+	// ReasoningTokens Reasoning tokens where the provider reports them.
+	ReasoningTokens int64 `json:"reasoning_tokens"`
+
+	// Sessions Sessions created in the window, subagents included.
+	Sessions int64 `json:"sessions"`
+
+	// Stops Times the person stopped a response.
+	Stops int64 `json:"stops"`
+
+	// SubagentParents Distinct sessions that started an agent.
+	SubagentParents int64 `json:"subagent_parents"`
+
+	// Subagents Sessions started as another session's agent.
+	Subagents int64 `json:"subagents"`
+
+	// ThoughtMs Milliseconds providers reported spending on reasoning.
+	ThoughtMs int64 `json:"thought_ms"`
+
+	// ToolCalls Tool calls of every name, python included.
+	ToolCalls int64 `json:"tool_calls"`
+
+	// TurnsAbandoned Turns left unfinished at recovery.
+	TurnsAbandoned int64 `json:"turns_abandoned"`
+
+	// TurnsCompleted Turns that ended normally.
+	TurnsCompleted int64 `json:"turns_completed"`
+
+	// TurnsFailed Turns that ended in an error.
+	TurnsFailed int64 `json:"turns_failed"`
+
+	// TurnsInterrupted Turns the person or a restart stopped.
+	TurnsInterrupted int64 `json:"turns_interrupted"`
+
+	// TypedMessages Messages the person typed in sessions without a parent.
+	TypedMessages int64 `json:"typed_messages"`
+}
+
+// StatsWorkspace defines model for StatsWorkspace.
+type StatsWorkspace struct {
+	Path string `json:"path"`
+
+	// Sessions Sessions created there.
+	Sessions int64 `json:"sessions"`
+}
+
 // UsageDay One day of the client's, with what the provider calls used in it.
 type UsageDay struct {
 	CacheCreationTokens Counter `json:"cache_creation_tokens"`
@@ -551,6 +728,51 @@ type UsageSummary struct {
 	UtcOffsetMinutes int64 `json:"utc_offset_minutes"`
 }
 
+// WrappedKaomoji defines model for WrappedKaomoji.
+type WrappedKaomoji struct {
+	// Count Times it appeared.
+	Count   int64  `json:"count"`
+	Kaomoji string `json:"kaomoji"`
+}
+
+// WrappedKaomojiTally defines model for WrappedKaomojiTally.
+type WrappedKaomojiTally struct {
+	// Distinct Different kaomoji among them.
+	Distinct int64 `json:"distinct"`
+
+	// Top Most used first.
+	Top []WrappedKaomoji `json:"top"`
+
+	// Total Kaomoji in assistant messages of the year.
+	Total int64 `json:"total"`
+}
+
+// WrappedProgress What the daemon is still doing before the numbers are whole: `gathering` fills the hourly counts from history recorded before they existed, once after the upgrade that added them; `counting` reads the year's assistant messages for kaomoji. `done` and `total` count rows of that phase.
+type WrappedProgress struct {
+	Done  int64  `json:"done"`
+	Phase string `json:"phase"`
+	Total int64  `json:"total"`
+}
+
+// WrappedState defines model for WrappedState.
+type WrappedState struct {
+	// Available Whether the year may be offered unprompted: from 1 December of it in the client's clock, with at least 14 active days.
+	Available  bool                 `json:"available"`
+	ComputedAt *Timestamp           `json:"computed_at" nullable:"true"`
+	Failure    *SafeReason          `json:"failure" nullable:"true"`
+	Kaomoji    *WrappedKaomojiTally `json:"kaomoji" nullable:"true"`
+
+	// Progress While `status` is `computing`, what the job is doing and how far it has got; null otherwise.
+	Progress *WrappedProgress `json:"progress" nullable:"true"`
+	Report   *StatsReport     `json:"report" nullable:"true"`
+	Seen     bool             `json:"seen"`
+	SeenAt   *Timestamp       `json:"seen_at" nullable:"true"`
+
+	// Status `computing` while the background job runs, with the previous snapshot in `report` if there is one.
+	Status string `json:"status"`
+	Year   int64  `json:"year"`
+}
+
 // ListProxyFilesParams defines parameters for ListProxyFiles.
 type ListProxyFilesParams struct {
 	// Beta Accepted and ignored, as Anthropic's SDKs send it.
@@ -613,6 +835,15 @@ type ListModelsParams struct {
 	Next     *Next   `form:"next,omitempty" json:"next,omitempty"`
 }
 
+// GetStatsParams defines parameters for GetStats.
+type GetStatsParams struct {
+	// Year The client's calendar year to cover. Without it the report covers all time.
+	Year *int64 `form:"year,omitempty" json:"year,omitempty"`
+
+	// UtcOffsetMinutes How far ahead of UTC the client's clock runs, which decides where its days, hours and years begin.
+	UtcOffsetMinutes *int64 `form:"utc_offset_minutes,omitempty" json:"utc_offset_minutes,omitempty"`
+}
+
 // GetUsageParams defines parameters for GetUsage.
 type GetUsageParams struct {
 	// Days How many days to cover, the current one included.
@@ -644,6 +875,15 @@ type GetQuotaHistoryParams struct {
 
 	// QuotaSince Filter quota history to observations at or after this RFC 3339 UTC timestamp. Requires the limit filter trio.
 	QuotaSince *Timestamp `form:"quota_since,omitempty" json:"quota_since,omitempty"`
+}
+
+// GetWrappedParams defines parameters for GetWrapped.
+type GetWrappedParams struct {
+	// Year The client's calendar year; defaults to the current one.
+	Year *int64 `form:"year,omitempty" json:"year,omitempty"`
+
+	// UtcOffsetMinutes How far ahead of UTC the client's clock runs, which decides where its days, hours and years begin.
+	UtcOffsetMinutes *int64 `form:"utc_offset_minutes,omitempty" json:"utc_offset_minutes,omitempty"`
 }
 
 // BeginAgentEnquiryJSONRequestBody defines body for BeginAgentEnquiry for application/json ContentType.
@@ -1045,6 +1285,38 @@ func NewListModelsRequest(server string, params *ListModelsParams) (*http.Reques
 	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
 }
 
+// NewGetStatsRequest constructs an http.Request for the GetStats method
+func NewGetStatsRequest(server string, params *GetStatsParams) (*http.Request, error) {
+	queryURL, err := parseOperationURL(server, "/stats")
+	if err != nil {
+		return nil, err
+	}
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+		if params.Year != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "year", *params.Year, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if params.UtcOffsetMinutes != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "utc_offset_minutes", *params.UtcOffsetMinutes, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
 // NewGetUsageRequest constructs an http.Request for the GetUsage method
 func NewGetUsageRequest(server string, params *GetUsageParams) (*http.Request, error) {
 	queryURL, err := parseOperationURL(server, "/usage")
@@ -1146,4 +1418,62 @@ func NewGetQuotaHistoryRequest(server string, params *GetQuotaHistoryParams) (*h
 		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewGetWrappedRequest constructs an http.Request for the GetWrapped method
+func NewGetWrappedRequest(server string, params *GetWrappedParams) (*http.Request, error) {
+	queryURL, err := parseOperationURL(server, "/wrapped")
+	if err != nil {
+		return nil, err
+	}
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+		if params.Year != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "year", *params.Year, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if params.UtcOffsetMinutes != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "utc_offset_minutes", *params.UtcOffsetMinutes, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewClearWrappedSeenRequest constructs an http.Request for the ClearWrappedSeen method
+func NewClearWrappedSeenRequest(server string, year int64) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "year", year, "integer", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/wrapped/"+pathParam0+"/seen")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+}
+
+// NewMarkWrappedSeenRequest constructs an http.Request for the MarkWrappedSeen method
+func NewMarkWrappedSeenRequest(server string, year int64) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "year", year, "integer", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/wrapped/"+pathParam0+"/seen")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodPut, queryURL.String(), nil)
 }

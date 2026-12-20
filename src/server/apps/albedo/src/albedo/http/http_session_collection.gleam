@@ -35,17 +35,10 @@ fn collection_filter(
   let value = fn(name) { list.key_find(parameters, name) |> option.from_result }
   let parent = value("parent_id")
   let family = value("family_id")
-  let scope = default_scope(value("scope"), parent, family)
   let sort = option.unwrap(value("sort"), "activity")
   use children <- result.try(http_api.boolean_parameter(parameters, "children"))
   use empty <- result.try(http_api.boolean_parameter(parameters, "empty"))
-  use _ <- result.try(validate_scope_and_sort(
-    scope,
-    sort,
-    parent,
-    family,
-    children,
-  ))
+  use _ <- result.try(validate_filter(sort, parent, family))
   use _ <- result.try(validate_parameter_lengths(parameters))
   use archived <- result.try(http_api.boolean_parameter(parameters, "archived"))
   use acp <- result.try(http_api.boolean_parameter(parameters, "acp"))
@@ -61,7 +54,6 @@ fn collection_filter(
     needs_reload,
   ))
   Ok(session_collection.Filter(
-    scope == "roots",
     parent,
     family,
     value("workspace"),
@@ -78,34 +70,17 @@ fn collection_filter(
   ))
 }
 
-fn default_scope(
-  explicit: Option(String),
-  parent: Option(String),
-  family: Option(String),
-) -> String {
-  option.unwrap(explicit, case parent != None || family != None {
-    True -> "all"
-    False -> "roots"
-  })
-}
-
-fn validate_scope_and_sort(
-  scope: String,
+fn validate_filter(
   sort: String,
   parent: Option(String),
   family: Option(String),
-  children: Option(Bool),
 ) -> Result(Nil, sdk_http_api.Failure) {
-  let has_relation = parent != None || family != None
   let bad_relation = parent != None && family != None
-  let bad_scope =
-    !list.contains(["roots", "all"], scope)
-    || { scope == "roots" && { has_relation || children == Some(True) } }
   let bad_sort = !list.contains(["activity", "frequent"], sort)
-  case bad_relation || bad_scope || bad_sort {
+  case bad_relation || bad_sort {
     True ->
       Error(sdk_http_api.invalid(
-        "choose roots/all, one parent or family filter, and an activity/frequent sort; children needs all",
+        "choose one parent or family filter, and an activity/frequent sort",
       ))
     False -> Ok(Nil)
   }
@@ -162,7 +137,6 @@ pub fn read(
   let outcome = {
     use parameters <- result.try(
       sdk_http_api.parameters(req, [
-        "scope",
         "parent_id",
         "family_id",
         "workspace",

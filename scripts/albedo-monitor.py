@@ -463,7 +463,7 @@ def collect_sessions(client: Client, sessions: list[dict[str, str | None]]) -> N
     cursor = None
     seen = set()
     for _ in range(20):
-        query = {"scope": "all", "archived": "false", "limit": 100}
+        query = {"archived": "false", "limit": 100}
         if cursor:
             query["next"] = cursor
         page = client.get("/sessions?" + urlencode(query))

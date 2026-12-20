@@ -13,6 +13,7 @@
 //// connection check is `422` with the code for what kind of failure it was,
 //// and nothing is saved.
 
+import albedo/settings/live_output
 import albedo/settings/projection
 import albedo_json
 import albedo_model as types
@@ -245,9 +246,17 @@ pub fn patch_group(
         use checked <- result.try(checked_candidates(patch, next))
         Ok(Probe(patch, checked))
       }
-      False ->
-        publish(inputs, documents, next, validation, revisions)
-        |> result.map(Complete)
+      False -> {
+        use response <- result.try(publish(
+          inputs,
+          documents,
+          next,
+          validation,
+          revisions,
+        ))
+        follow_live_output(home, group, patch)
+        Ok(Complete(response))
+      }
     }
   }
   case captured {
@@ -271,6 +280,19 @@ pub fn patch_group(
       )
       publish(inputs, documents, next, validation, revisions)
     }
+  }
+}
+
+/// Sessions read the home's live output default from memory, so a saved
+/// change replaces it there too.
+fn follow_live_output(home: String, group: String, patch: Object) -> Nil {
+  case group, dict.get(patch, "live_output") {
+    "ui", Ok(value) ->
+      case decode.run(value, live_output.decoder()) {
+        Ok(mode) -> live_output.saved_default(home, mode)
+        Error(_) -> Nil
+      }
+    _, _ -> Nil
   }
 }
 
@@ -1289,7 +1311,7 @@ fn ui_candidate(
   use _ <- result.try(
     patch.fields(patch, [
       "assistant_name", "thinking", "tools", "dismissed_notices", "web_allow",
-      "proxy_allow",
+      "proxy_allow", "live_output",
     ]),
   )
   use _ <- result.try(
@@ -1301,6 +1323,10 @@ fn ui_candidate(
           strings(field.1, 1000, 512) |> result.replace(Nil)
         "web_allow" | "proxy_allow" ->
           strings(field.1, 64, 64) |> result.replace(Nil)
+        "live_output" ->
+          decode.run(field.1, live_output.decoder())
+          |> result.replace(Nil)
+          |> result.replace_error(patch.invalid())
         _ ->
           decode.run(field.1, decode.bool)
           |> result.replace(Nil)

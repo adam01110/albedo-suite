@@ -51,13 +51,15 @@ class SessionCostTests(unittest.TestCase):
             return json.load(response)["usage"]["session_cost_usd"]
 
     def listed_cost(self) -> float | None:
-        with self.app.api("/sessions?scope=all") as response:
+        with self.app.api("/sessions") as response:
             items = json.load(response)["items"]
         return next(item for item in items if item["id"] == self.session)[
             "session_cost_usd"
         ]
 
-    def total_cost(self, query: str = "scope=roots&archived=false") -> dict[str, float]:
+    def total_cost(
+        self, query: str = "children=false&archived=false"
+    ) -> dict[str, float]:
         with self.app.api(f"/sessions?{query}") as response:
             return json.load(response)["total_cost"]
 
@@ -89,8 +91,8 @@ class SessionCostTests(unittest.TestCase):
         self.app.prompt(other, "three").close()
         self.app.idle(other)
         for query in (
-            "scope=roots&archived=false",
-            "scope=all&archived=true",
+            "children=false&archived=false",
+            "archived=true",
             "search=no-such-session",
         ):
             total = self.total_cost(query)

@@ -23,6 +23,7 @@ type (
 	ReloadResult       struct{ Message, Warning string }
 	UIPreferencesPatch struct {
 		AssistantName *string `json:"assistant_name,omitempty"`
+		LiveOutput    *string `json:"live_output,omitempty"`
 		Thinking      *bool   `json:"thinking,omitempty"`
 		Tools         *bool   `json:"tools,omitempty"`
 		Pinned        *bool   `json:"pinned,omitempty"`
@@ -32,7 +33,9 @@ type (
 )
 
 type UIPreferences struct {
-	AssistantName    string
+	AssistantName string
+	// LiveOutput is the live output mode of sessions without their own.
+	LiveOutput       string
 	DismissedNotices []string
 	WebAllow         []string
 	ProxyAllow       []string
@@ -471,14 +474,14 @@ func DismissNotice(ctx context.Context, conn *Connection, id string) (UIPreferen
 }
 
 func uiPreferences(wire protocol.UISettings, etag string) UIPreferences {
-	return UIPreferences{AssistantName: value(wire.AssistantName), DismissedNotices: wire.DismissedNotices, WebAllow: wire.WebAllow, ProxyAllow: wire.ProxyAllow, Thinking: wire.Thinking, Tools: wire.Tools, ETag: etag}
+	return UIPreferences{AssistantName: value(wire.AssistantName), LiveOutput: cmp.Or(value(wire.LiveOutput), DefaultLiveOutput), DismissedNotices: wire.DismissedNotices, WebAllow: wire.WebAllow, ProxyAllow: wire.ProxyAllow, Thinking: wire.Thinking, Tools: wire.Tools, ETag: etag}
 }
 
 // PatchSessionUI pins or archives one session. Session lists carry no ETag,
 // so a caller without one has the session's current ETag read first.
 func PatchSessionUI(ctx context.Context, conn *Connection, session string, patch UIPreferencesPatch) (UIPreferences, error) {
-	if patch.AssistantName != nil || patch.Thinking != nil || patch.Tools != nil {
-		return UIPreferences{}, errors.New("thinking and tools are shared preferences")
+	if patch.AssistantName != nil || patch.LiveOutput != nil || patch.Thinking != nil || patch.Tools != nil {
+		return UIPreferences{}, errors.New("only pin and archive are session preferences")
 	}
 	if patch.ETag == "" {
 		current, err := GetSessionConfiguration(ctx, conn, session)

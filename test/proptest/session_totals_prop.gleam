@@ -312,11 +312,10 @@ fn bool_text(value: Bool) -> String {
 }
 
 fn filters(c: Case) -> List(#(String, String)) {
-  let search = case c.search {
+  case c.search {
     None -> []
     Some(value) -> [#("search", value)]
   }
-  list.append([#("scope", "all")], search)
 }
 
 fn matches_search(c: Case, id: String) -> Bool {
@@ -466,11 +465,7 @@ pub fn main() -> Nil {
 
       // A filter that matches nothing still totals the whole ledger.
       let none =
-        listing(cfg, reg, [
-          #("scope", "all"),
-          #("search", "no-such-session"),
-          #("limit", "50"),
-        ])
+        listing(cfg, reg, [#("search", "no-such-session"), #("limit", "50")])
       assert none.items == []
       expect_total("empty filter", none.total, wanted)
 

@@ -75,8 +75,9 @@ type burstRowsKey struct {
 	epoch    int
 }
 
-// liveFrame is the shortest wait between two renderings of a growing reply.
-const liveFrame = 120 * time.Millisecond
+// liveFrame is the shortest wait between two renderings of a growing reply:
+// 20 a second, where painting the frame costs more than rendering what arrived.
+const liveFrame = 50 * time.Millisecond
 
 type ChatModel struct {
 	chatSuite
@@ -98,6 +99,9 @@ type ChatModel struct {
 	artifactConn      *daemon.Connection
 	openBrowser       func(string)
 	statusNow         func() time.Time
+	// liveNow is the clock a growing reply's draws are paced by; nil reads
+	// the real one.
+	liveNow func() time.Time
 	// termsFor is the terms warning a message on a profile still owes, if
 	// any; terms holds termsHeld back until it is answered.
 	termsFor func(profile string) *daemon.Terms
@@ -520,7 +524,7 @@ func (m *ChatModel) handleStreamEventMsg(msg ChatStreamEventMsg) tea.Cmd {
 		shellRefresh = m.shellOutputCmd(refreshShellID)
 	}
 	var draw tea.Cmd
-	if m.onlyGrew(before, entries) && time.Since(m.liveDrawn) < m.liveInterval {
+	if m.onlyGrew(before, entries) && m.liveTime().Sub(m.liveDrawn) < m.liveInterval {
 		draw = m.drawLiveLater()
 	} else {
 		m.refreshViewportContent()
@@ -728,6 +732,11 @@ type ChatOpenQuotaMsg struct{}
 
 type ChatOpenUsageMsg struct{}
 
+type (
+	ChatOpenStatsMsg   struct{}
+	ChatOpenWrappedMsg struct{}
+)
+
 type ChatOpenContextInspectorMsg struct{}
 
 type ChatOpenPageMsg struct {
@@ -928,9 +937,13 @@ func (m *ChatModel) restoreComposer(draft, returned string) {
 func (m *ChatModel) attachWorkspace(conn *daemon.Connection, browser func(string), terms func(string) *daemon.Terms, prefs daemon.UIPreferences, notices Notices, graphemes bool, pending pendingSessionIntents) {
 	m.artifactConn, m.openBrowser, m.termsFor = conn, browser, terms
 	m.Flags.AssistantName, m.Flags.Thinking, m.Flags.Tools = prefs.AssistantName, prefs.Thinking, prefs.Tools
+	m.CommandMenu.SetChoiceNotes("/live-output", liveOutputNotes(prefs.LiveOutput))
 	m.Notices, m.graphemes = slices.Clone(notices), graphemes
 	m.pendingUsers = slices.Clone(pending.users)
 	m.pendingContinuations = maps.Clone(pending.continuations)
+	if !daemon.StatsSupported(conn) {
+		m.CommandMenu.Hide("/stats", "/wrapped")
+	}
 }
 
 func (m *ChatModel) savedIntents() (pendingSessionIntents, bool) {
@@ -1019,6 +1032,17 @@ func (m *ChatModel) applyDisplayPreferences(prefs daemon.UIPreferences, nameChan
 		m.refreshViewportContent()
 	}
 	m.Flags.Thinking, m.Flags.Tools = prefs.Thinking, prefs.Tools
+	m.CommandMenu.SetChoiceNotes("/live-output", liveOutputNotes(prefs.LiveOutput))
+}
+
+// liveOutputNotes explain each /live-output choice; default names the mode
+// the session would follow.
+func liveOutputNotes(shared string) map[string]string {
+	notes := map[string]string{"default": "follow the settings: " + cmp.Or(shared, daemon.DefaultLiveOutput)}
+	for _, mode := range daemon.LiveOutputModes {
+		notes[mode.Mode] = mode.Note
+	}
+	return notes
 }
 
 func (m *ChatModel) paneActivity() string {
