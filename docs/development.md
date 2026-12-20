@@ -58,8 +58,7 @@ nix fmt
 ```
 
 The checks exercise Home Manager options, source checksums, package contents,
-Python formatter, LSP and MCP bindings, RTK routing and FFF search, and the
-shell helpers. `checks.source-baseline` builds the overlaid tree and fails when
+Python formatter, LSP and MCP bindings, and the shell helpers. `checks.source-baseline` builds the overlaid tree and fails when
 a file under `src/` replaces an upstream path without a line in
 `upstream/*.sha256`, or a line names no replacement.
 
@@ -91,10 +90,7 @@ Upstream's own flake checks also run over the overlaid tree: every workspace
 package's Gleam build, format check and tests, the minimal daemon, Go lint,
 deadcode and the gomod2nix lock, the Python type, layer, dead-code, complexity
 and uv lock checks, and upstream's treefmt and Home Manager checks, as
-`upstream-treefmt` and `upstream-home-manager`. `python-types` type-checks a
-copy without the harness tests `HARNESS_UNSUPPORTED` deselects
-(`nix/drop-deselected-tests.py`), since those use files.py internals the suite
-removes. The suite's own treefmt run
+`upstream-treefmt` and `upstream-home-manager`. The suite's own treefmt run
 excludes `src/`; `upstream-treefmt` holds those files to upstream's formatting.
 `go-lint` runs errchkjson only over the lines the suite adds to the pristine
 client (`--new-from-patch`), since the suite's newer golangci-lint flags
@@ -143,9 +139,8 @@ run.
 `--harness` runs upstream's Python harness tests (`test/harness`) on the same
 source and package instead, as upstream's `test.sh harness` does, with a
 writable copy of the package's compiled applications as the daemon snapshot.
-`HARNESS_UNSUPPORTED` deselects the tests that contradict a suite change (file
-searches need the daemon's FFF worker and the suite has no rg fallback; RTK
-condenses `cargo build` output) or that a packaged run cannot pass (Python 3.15's
+`HARNESS_UNSUPPORTED` deselects the tests that contradict a suite change or
+that a packaged run cannot pass (Python 3.15's
 non-recursive JSON reader, NixOS envfs, `albedo@@main`), each with its reason;
 `SCENARIO_UNSUPPORTED` does the same for single scenario tests, such as one
 that builds a reference daemon from a git checkout.
@@ -160,11 +155,6 @@ shipment's `albedo:main()` rather than a source build's `albedo@@main`. These
 upstream fixtures are checksum-guarded (`test/fixtures/*-fixtures.json`) and
 require review when changed. Skill discovery uses upstream's native catalog
 filter.
-
-Additional supervised RTK/FFF tests run in the flake Python check.
-`test/fff_test.py` exercises search through the production Erlang registry;
-`test/fff_stdio_test.py` checks protocol bounds, root eviction, idle exit and
-watchdog deadlines. See [RTK and FFF](tool-parity.md) for worker behavior.
 
 ## Agent context
 

@@ -13,15 +13,11 @@
     "prompt_context_e2e_test.py",
     "provider_availability_e2e_test.py",
     "session_cost_e2e_test.py",
-    "tool_backends_e2e_test.py",
     "tool_images_e2e_test.py",
-    "usage_profile_e2e_test.py",
     "zed_e2e_test.py"
   ],
   "python": [
     "e2e_runner_test.py",
-    "fff_stdio_test.py",
-    "fff_test.py",
     "files_check_test.py",
     "formatter_python_test.py",
     "lazy_mcp_python_test.py",
@@ -30,21 +26,14 @@
     "prompt_context_python_test.py",
     "remote_path_test.py",
     "remote_staging_test.py",
-    "rtk_e2e_test.py",
-    "rtk_python_test.py"
+    "run_jobs_test.py"
   ],
   "properties": [
     "api_docs_property_test.py",
-    "escaping_sweep_test.py",
-    "fff_property_test.py",
-    "fff_query_property_test.py",
-    "fff_scope_property_test.py",
     "files_check_property_test.py",
-    "files_line_number_prop_test.py",
-    "glob_translation_property_test.py",
     "lsp_position_proptest.py",
     "monitor_property_test.py",
-    "proptest/py_lsp_formatter_rtk.py",
+    "proptest/py_lsp_formatter.py",
     "update_upstream_property_test.py"
   ],
   "dedicated": [

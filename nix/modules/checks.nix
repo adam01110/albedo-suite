@@ -89,19 +89,13 @@
           # keep-sorted start
           erlang
           pkgs.git
-          pkgs.nodejs
           pkgs.ripgrep
-          pkgs.rtk
           pkgs.treefmt
           python
           # keep-sorted end
         ];
         # keep-sorted start
         ALBEDO_E2E_RUNNER = ../../scripts/test-e2e.py;
-        ALBEDO_FFF_COMMAND = "${suitePackages.albedo-fff}/bin/albedo-fff";
-        ALBEDO_FFF_ERLANG = ../../src/server/extensions/files/src/albedo_fff.erl;
-        ALBEDO_FFF_SCRIPT = "${pythonSources}/albedo_fff.mjs";
-        ALBEDO_FFF_SOURCE = pythonSources;
         ALBEDO_FORMATTER_SOURCE = pythonSources;
         ALBEDO_LINTER_SOURCE = pythonSources;
         ALBEDO_LSP_SOURCE = pythonSources;
@@ -109,10 +103,8 @@
         ALBEDO_OVERLAY_TREE = ../../scripts/overlay-tree.sh;
         ALBEDO_PYTHON_SOURCE = pythonSources;
         ALBEDO_PY_SOURCE = "${suiteTree}/src/server/python";
-        ALBEDO_RTK_SOURCE = pythonSources;
         ALBEDO_UPDATER = ../../scripts/update-upstream.py;
         ALBEDO_UPSTREAM_SOURCE = runtime.upstream;
-        PROPTEST_FIND_READ_LINES = "1";
         PYTHONDONTWRITEBYTECODE = "1";
         PYTHONPATH = pythonSources;
         # keep-sorted end
@@ -224,7 +216,6 @@
       suitePackages.albedo-patched.client
       # keep-sorted end
     ];
-    assert pkgs.lib.licenses.toSPDX suitePackages.albedo-fff.meta.license == "(AGPL-3.0-only WITH Classpath-exception-2.0) AND MIT";
       runCommand "albedo-package-license-tests" {
         nativeBuildInputs = [python];
         ALBEDO_LICENSE_PACKAGES = builtins.toJSON {
@@ -232,7 +223,6 @@
           client = "${runtime.client}";
           client-patched = "${suitePackages.albedo-patched.client}";
           defaults = "${runtime}";
-          fff = "${suitePackages.albedo-fff}";
           patched = "${suitePackages.albedo-patched}";
           render = "${runtime.render}";
           server = "${runtime.server}";
@@ -257,9 +247,6 @@
           test -f ${runtime}/lib/albedo/albedo/priv/python/albedo_plugins/linter.py
           test -f ${runtime}/lib/albedo/albedo/priv/python/albedo_lsp.py
           test -f ${runtime}/lib/albedo/albedo/priv/python/albedo_plugins/lsp.py
-          test -f ${runtime}/lib/albedo/albedo/priv/python/albedo_rtk.py
-          test -f ${runtime}/lib/albedo/albedo/priv/python/albedo_fff.mjs
-          test -x ${suitePackages.albedo-fff}/bin/albedo-fff
           # The python check tests this tree before the package exists.
           # The shipment leaves out the Nix recipe beside the kernel Python.
           diff -r -x __pycache__ -x package.nix ${pythonSources} ${runtime}/lib/albedo/albedo/priv/python
@@ -290,7 +277,7 @@
     checks.python = pythonTests "albedo-python-tests" manifest.python;
 
     # A check of its own, so the property files never compete with the
-    # deadline-sensitive LSP and FFF tests in the python check. Each runs at
+    # deadline-sensitive LSP tests in the python check. Each runs at
     # its own default example count and prints the seeds hypothesis reports.
     checks.python-properties = pythonTests "albedo-python-property-tests" manifest.properties;
   };

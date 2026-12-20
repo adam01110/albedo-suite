@@ -48,8 +48,8 @@ bash scripts/overlay-tree.sh sync client /tmp/albedo-overlay-client-<name>
   ./internal/app ./internal/cli -run '^TestProp' -count=1
 ```
 
-Environment knobs: `VIM_PROP_CASES`, `VIM_PROP_SEED`, `VIM_PARITY=1`,
-`BH_PROP_CASES` and `USAGE_PROP_CASES`. `sync` leaves test files from earlier
+Environment knobs: `VIM_PROP_CASES`, `VIM_PROP_SEED`, `VIM_PARITY=1` and
+`BH_PROP_CASES`. `sync` leaves test files from earlier
 changes in the tree, so delete them when you switch changes.
 
 ## Python
@@ -64,17 +64,13 @@ Set `PYTHONPATH` and `ALBEDO_PYTHON_SOURCE` to a writable copy of upstream
 ```console
 python3 -m unittest discover -s test -p update_upstream_property_test.py  # updater and overlay models
 python3 test/monitor_property_test.py
-python3 test/glob_translation_property_test.py
-python3 -m unittest discover -s test -p escaping_sweep_test.py
 python3 -m unittest discover -s test -p api_docs_property_test.py
-python3 test/proptest/py_lsp_formatter_rtk.py
-PROPTEST_FIND_READ_LINES=1 python3 test/files_line_number_prop_test.py  # needs the FFF env from its docstring
+python3 test/proptest/py_lsp_formatter.py
 ```
 
 The `python-properties` check in `nix/modules/checks.nix` sets the environment
-these files need, and also runs the FFF, LSP and `files.check` property files
-there. `glob_translation_property_test.py` needs Python 3.13 or newer for its
-`pathlib` cross-check. Every hypothesis file loads the same profiles, so
+these files need, and also runs the LSP and `files.check` property files
+there. Every hypothesis file loads the same profiles, so
 `ALBEDO_PROPERTY_SEED` and `ALBEDO_PROPERTY_CASES` apply to all of them.
 
 ## Known upstream limitations

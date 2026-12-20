@@ -105,17 +105,6 @@ class PackageLicenseTests(unittest.TestCase):
                     digest.update(chunk)
         self.assertEqual(seal, digest.hexdigest() + "\n")
 
-    def test_fff_retains_agpl_adapter_and_mit_dependency_licenses(self) -> None:
-        package = PACKAGES["fff"]
-        doc = package / "share/licenses/albedo-fff"
-        self.assert_agpl_with_classpath_exception(doc)
-        self.assertIn("libexec/albedo-fff.mjs", (doc / "SOURCE.md").read_text())
-        self.assertIn("Permission is hereby granted", (doc / "fff-LICENSE").read_text())
-        self.assertIn(
-            "Permission is hereby granted", (doc / "ffi-rs-LICENSE").read_text()
-        )
-        self.assertTrue((package / "libexec/albedo-fff.mjs").is_file())
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

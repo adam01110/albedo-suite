@@ -1,4 +1,4 @@
-"""Hypothesis discovery properties for the Python LSP, formatter, and RTK helpers.
+"""Hypothesis discovery properties for the Python LSP and formatter helpers.
 
 It imports the suite-owned sources from src/server/python, or from the directory
 ALBEDO_PY_SOURCE names, and loads upstream's hypothesis profiles from the
@@ -6,7 +6,7 @@ pristine tree ALBEDO_UPSTREAM_SOURCE names. The `python-properties` check runs
 it; by hand, with a Python that has hypothesis:
 
   ALBEDO_UPSTREAM_SOURCE=$(nix eval --raw .#albedo-defaults.upstream) \
-      python3 test/proptest/py_lsp_formatter_rtk.py [-k <substring>]
+      python3 test/proptest/py_lsp_formatter.py [-k <substring>]
 
 Reference models here are deliberately independent of the production helpers:
 UTF-16 boundaries come from encode("utf-16-le") prefix decoding, document
@@ -49,7 +49,6 @@ sys.path.insert(0, str(SOURCE))
 
 import albedo_formatter  # noqa: E402  # imports from the tree put on sys.path above
 import albedo_lsp  # noqa: E402  # imports from the tree put on sys.path above
-import albedo_rtk  # noqa: E402  # imports from the tree put on sys.path above
 from hypothesis import HealthCheck, given, settings  # noqa: E402  # ty: ignore[import-not-found]
 from hypothesis import strategies as st  # noqa: E402  # imports from the tree put on sys.path above
 
@@ -829,139 +828,6 @@ class FormatterReadRaceTests(unittest.IsolatedAsyncioTestCase):
             type(stored), str, f"record accepted a replaced inode: {stored!r}"
         )
         self.assertIn("changed while reading", str(stored))
-
-
-class RtkRoutingTests(unittest.TestCase):
-    """route() is identity or an RTK exec prefix, and probes RTK only when supported."""
-
-    @FAST
-    @given(
-        program=st.sampled_from(
-            [
-                "cargo",
-                "go",
-                "git",
-                "ls",
-                "pytest",
-                "rg",
-                "wc",
-                "rtk",
-                "/usr/bin/cargo",
-                "./git",
-            ]
-        ),
-        args=st.lists(
-            st.sampled_from(
-                [
-                    "test",
-                    "--",
-                    "a b",
-                    "-l",
-                    "-lah",
-                    "--json",
-                    "status",
-                    "diff",
-                    "--help",
-                    "-",
-                    "--porcelain",
-                    "--",
-                    "$(x)",
-                ]
-            ),
-            max_size=4,
-        ),
-        stdin=st.booleans(),
-        has_rtk=st.booleans(),
-    )
-    def test_route_projection(
-        self, program: str, args: list[str], stdin: bool, has_rtk: bool
-    ) -> None:
-        argv = [program, *args]
-        explicit = os.sep in program or program == "rtk"
-        supported = albedo_rtk.supported(argv, stdin=stdin)
-        if explicit:
-            # RTK resolves tools by basename, so these keep their own identity.
-            self.assertFalse(supported, f"explicit executable path routed: {argv}")
-            self.assertEqual(albedo_rtk.route(argv, None, stdin=stdin), argv)
-        probes = []
-
-        def which(name: str, path: str | None = None) -> str | None:
-            probes.append((name, path))
-            return "/tools/rtk" if has_rtk else None
-
-        with unittest.mock.patch.object(albedo_rtk.shutil, "which", which):
-            try:
-                routed = albedo_rtk.route(argv, {"PATH": "/custom/bin"}, stdin=stdin)
-            except FileNotFoundError:
-                self.assertTrue(supported)
-                self.assertFalse(has_rtk)
-                self.assertEqual(probes, [("rtk", "/custom/bin")])
-                return
-        if not supported:
-            self.assertEqual(routed, argv)
-            self.assertEqual(probes, [])
-        else:
-            self.assertEqual(routed, ["/tools/rtk", *argv])
-            self.assertEqual(probes, [("rtk", "/custom/bin")])
-
-    @FAST
-    @given(
-        program=st.sampled_from(["cargo", "go", "git", "ls", "pytest", "rg", "wc"]),
-        args=st.lists(st.sampled_from(["test", "-l", "a"]), max_size=3),
-    )
-    def test_only_stdin_preserving_filters_accept_stdin(
-        self, program: str, args: list[str]
-    ) -> None:
-        supported = albedo_rtk.supported([program, *args], stdin=True)
-        if program == "rg":
-            self.assertEqual(supported, bool(args), "rg needs a pattern to keep stdin")
-        elif program == "wc":
-            self.assertTrue(supported, "wc -l style filters keep stdin")
-        else:
-            self.assertFalse(supported, f"{program} would lose its stdin")
-
-    def test_documented_grammar_boundaries(self) -> None:
-        for argv, expected in (
-            (["cargo", "test"], True),
-            (["cargo", "build", "--", "--release"], True),
-            (["go", "vet"], True),
-            (["git", "log", "-1"], True),
-            (["git"], False),
-            (["git", "-C", "x", "status"], False),
-            (["cargo", "+nightly", "test"], False),
-            (["/usr/bin/cargo", "test"], False),
-            (["rtk", "ls"], False),
-            (["ls", "-la", "dir"], True),
-            (["ls", "-laR"], False),
-            (["pytest", "tests"], True),
-            (["pytest", "--", "tests"], False),
-            (["rg", "pattern"], True),
-            (["rg"], False),
-            (["wc", "-l", "a"], True),
-            (["wc", "-", "a"], False),
-            (["wc", "--files0-from", "x"], False),
-        ):
-            with self.subTest(argv=argv):
-                self.assertIs(albedo_rtk.supported(argv), expected)
-
-    def test_forbidden_flags_never_route(self) -> None:
-        for flag in (
-            "--json",
-            "--null",
-            "-0",
-            "-z",
-            "--message-format=json",
-            "--porcelain",
-            "--help",
-            "-h",
-            "--version",
-            "-V",
-            "--ultra-compact",
-        ):
-            for program in ("cargo", "git", "go", "rg", "ls", "wc", "pytest"):
-                with self.subTest(flag=flag, program=program):
-                    self.assertFalse(albedo_rtk.supported([program, "status", flag]))
-                    self.assertFalse(albedo_rtk.supported([program, flag, "status"]))
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"

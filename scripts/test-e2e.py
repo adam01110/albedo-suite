@@ -38,31 +38,7 @@ SCENARIO_UNSUPPORTED = {
 
 # Upstream harness tests that contradict an intentional suite change, or that
 # a packaged run on this interpreter or host cannot pass.
-SEARCHES = "searches need the daemon's FFF worker; the suite has no rg fallback"
 HARNESS_UNSUPPORTED = {
-    **{
-        f"test/harness/plugins/files_plugin_test.py::{name}": SEARCHES
-        for name in (
-            "test_a_clipped_search_returns_truncated_rows",
-            "test_an_empty_find_says_what_was_searched_and_skipped",
-            "test_fallback_search_globs_relative_and_absolute_targets",
-            "test_find_searches_workspace_and_returns_context",
-            "test_globbed_matches_ripgrep_relative_and_slashless_patterns",
-            "test_paths_globs_with_color_enabled_in_ripgrep_config",
-            "test_paths_searches_a_list_of_directories_with_a_list_of_globs",
-            "test_reads_and_searches_refuse_the_secret_store",
-        )
-    },
-    "test/harness/plugins/fx_plugins_test.py::"
-    "test_find_and_paths_accept_path_and_pathlike_in_kernel": SEARCHES,
-    "test/harness/kernel/plugin_rpc_contract_test.py::"
-    "test_find_reports_status_two_even_with_clipped_output": SEARCHES,
-    "test/harness/remote/remote_kernel_test.py::"
-    "test_typed_composites_carry_a_reference_and_their_value": SEARCHES,
-    "test/harness/jobs/run_environment_test.py::"
-    "test_cargo_runs_through_mbx_without_what_keeps_builds_apart": (
-        "the suite runs cargo build through RTK, which condenses its output"
-    ),
     "test/harness/kernel/kernel_link_test.py::"
     "test_a_frame_nested_past_the_reader_is_refused_as_invalid": (
         "Python 3.15's JSON reader no longer recurses on deep nesting"

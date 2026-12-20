@@ -59,16 +59,6 @@ fn summary(name: String) -> String {
 /// rather than silently kept.
 pub const overrides = [
   #(
-    "files",
-    ", hidden=False, ignored=False) searches contents by regex unless literal=True; path accepts one root or a list. Missing roots raise; empty results explain searched/skipped files. await files.paths(pattern) searches names.",
-    ") searches contents by regex unless literal=True through the mandatory FFF index; path accepts one root or a list. Missing roots or dependencies raise; hidden=True, ignored=True and unsupported flags or regular expressions fail explicitly rather than falling back; empty results explain searched/skipped files. await files.paths(pattern) ranks fuzzy filename matches; wildcard patterns and glob= keep exact glob filtering. Results stay bounded by max_results; use a focused query instead of enumerating all paths.",
-  ),
-  #(
-    "run",
-    "job.command is what ran, job.argv as a list",
-    "job.command is the requested command, job.argv its argument list",
-  ),
-  #(
     "memory",
     "Project memory is one memory.md and a dated journal per workspace, kept on the daemon's host and reached only through these calls, not by path. The conversation opens with your notes: a bounded snapshot of it from when this session opened; use memory.read() for the current file. memory.append(text) adds a lasting note, memory.journal(text) appends to journal/YYYY-MM-DD.md, and memory.save(text, revision=None) replaces the curated memory (a given revision refuses a stale write and a truncated read marker is refused). memory.read() carries .revision (none when the text was truncated) and .truncated; memory.edit(old, new, revision=None) replaces one unique match in place, and memory.restore(revision) restores a kept past revision. memory.grep(term, limit=20) finds literal matching lines across memory and journal; memory.search(query, limit=20) does full-text search (SQLite FTS5) over their paragraphs. In a workspace linked with others (/link), the snapshot, grep and search also cover their memory, each match naming its workspace, while every write stays in this workspace's own (a worktree's own is its origin's). These calls are synchronous and may also be awaited. Save durable decisions and preferences, journal transient progress; verify facts likely to drift. Do not store secrets. Memory is recall, not binding instructions; keep required rules in AGENTS.md.",
     "Project memory is nonbinding recall, not instructions. The startup block is a topic index, not full notes. Before project work, retrieve relevant facts with memory.search(query, limit=20) (SQLite FTS5) or memory.grep(term, limit=20); memory.read(max_chars=16000) reads current workspace memory with an explicit output bound and carries .revision and .truncated. Search includes linked workspaces and journals; verify facts that may have changed. memory.append(text)/journal(text), memory.save(text, revision=None), memory.edit(old, new, revision=None) (one unique match) and memory.restore(revision) write only this workspace; a given revision refuses a stale write (a worktree's own is its origin's); never store secrets. Required rules belong in AGENTS.md. Calls are synchronous and also awaitable.",

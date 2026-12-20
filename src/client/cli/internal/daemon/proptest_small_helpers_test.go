@@ -68,21 +68,6 @@ func propUsageWire(seed uint64, days, lines, scopes int) protocol.UsageSummary {
 	}
 	wire.LinesTruncated, wire.ScopesTruncated = seed%2 == 1, seed%3 == 0
 	wire.UtcOffsetMinutes = int64(seed%29) - 14
-	if seed%4 != 0 {
-		profile := &protocol.UsageProfile{
-			LifetimeTokens: next(), LifetimeCalls: next(), ActiveDays: next(), PeakDayTokens: next(),
-			LongestStreakDays: next(), CurrentStreakDays: next(),
-		}
-		if seed%2 == 0 {
-			first, peak := propStamp(3), propStamp(9)
-			profile.FirstDay, profile.PeakDay = &first, &peak
-		}
-		if seed%3 == 0 {
-			longest := next()
-			profile.LongestTurnMs = &longest
-		}
-		wire.Profile = profile
-	}
 	return wire
 }
 
@@ -126,23 +111,6 @@ func TestPropUsageSummaryDecoding(t *testing.T) {
 				account = *scope.Account
 			}
 			want.Scopes = append(want.Scopes, UsageScope{Provider: scope.Provider, Account: account})
-		}
-		if wire.Profile != nil {
-			p := wire.Profile
-			profile := UsageProfile{
-				LifetimeTokens: p.LifetimeTokens, LifetimeCalls: p.LifetimeCalls, ActiveDays: p.ActiveDays,
-				PeakDayTokens: p.PeakDayTokens, LongestStreakDays: p.LongestStreakDays, CurrentStreakDays: p.CurrentStreakDays,
-			}
-			if p.FirstDay != nil {
-				profile.FirstDay, _ = time.Parse(time.RFC3339, *p.FirstDay)
-			}
-			if p.PeakDay != nil {
-				profile.PeakDay, _ = time.Parse(time.RFC3339, *p.PeakDay)
-			}
-			if p.LongestTurnMs != nil {
-				profile.LongestTurn = time.Duration(*p.LongestTurnMs) * time.Millisecond
-			}
-			want.Profile = &profile
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Logf("seed=%d got=%+v want=%+v", seed, got, want)

@@ -1,25 +1,27 @@
-"""Bounded reads, exact edits, and FFF-backed search over workspace files.
+"""Bounded reads, exact edits, and ripgrep-backed search over workspace files.
 
-Production searches use the daemon-owned FFF worker shared by host sessions.
+Every external command runs through the supervised `run` job plugin, so this
+module never spawns a process of its own and every child stays in a job's group.
 """
 
 import asyncio
 import base64
 import codecs
 import fnmatch
+import json
 import os
 import re
 import stat
-from collections.abc import Awaitable, Callable, Generator, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from io import BufferedReader
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NoReturn, override
 lazy import difflib  # only a failed edit or missing path asks
+lazy import shutil
 lazy import tempfile
 
 import albedo_check
-import albedo_fff_search as fff_search
 import albedo_hook as hook
 import albedo_trace
 from albedo_api import Host, HostError, PythonApi, Text, scoped_host
@@ -45,7 +47,7 @@ CANDIDATES = 4
 LISTED = 10
 CONTEXT = 2
 PREVIEW_LINES = 2
-_NUMBERING = fff_search.Numbering(LINE_SEPARATORS, READ_CHUNK_BYTES, LINE_WIDTH * 4)
+WITHHELD = 3
 
 
 @dataclass(frozen=True)
@@ -515,12 +517,11 @@ class Files:
         hidden: bool = False,
         ignored: bool = False,
     ) -> Search[Rows]:
-        """Content search through the native FFF index, with a rescan barrier.
+        """Content search through ripgrep when it is installed, else pure Python.
         `path` may be one path or a list; `context=N` adds N lines around each
-        match. Lines and their numbers are the ones `read` shows. A missing path
-        raises. Ignore files and hidden files are skipped always; hidden=True
-        and ignored=True are unsupported and raise. An empty result says what
-        was searched and skipped. Await it: `await files.find(pattern)`."""
+        match. A missing path raises. Ignore files and hidden files are skipped
+        unless `ignored=True` / `hidden=True`; an empty result says what was
+        searched and skipped. Await it: `await files.find(pattern)`."""
         if not 0 <= context <= 50:
             raise ValueError("0 <= context <= 50")
         return Search(
@@ -542,6 +543,56 @@ class Files:
             ),
         )
 
+    @staticmethod
+    def _rg_flags(
+        *,
+        glob: str | Sequence[str] | None,
+        literal: bool,
+        case_sensitive: bool | None,
+    ) -> list[str]:
+        flags: list[str] = []
+        if literal:
+            flags.append("-F")
+        if case_sensitive is True:
+            flags.append("-s")
+        elif case_sensitive is False:
+            flags.append("-i")
+        for value in _globs(glob):
+            flags += ["-g", value]
+        return flags
+
+    @staticmethod
+    def _parse_rg_output(
+        output: str, max_results: int
+    ) -> tuple[list[Match], int, bool]:
+        results: list[Match] = []
+        matched, searched = 0, 0
+        for line in output.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind = event.get("type")
+            if kind == "summary":
+                searched = event["data"]["stats"]["searches"]
+            if kind not in ("match", "context"):
+                continue
+            data = event["data"]
+            if _secret(data["path"]["text"]):
+                continue
+            if kind == "match" and matched >= max_results:
+                return results, searched, True
+            results.append(
+                Match(
+                    data["path"]["text"],
+                    data["line_number"],
+                    data["lines"]["text"].rstrip("\r\n")[: LINE_WIDTH * 4],
+                    context=kind == "context",
+                )
+            )
+            matched += kind == "match"
+        return results, searched, False
+
     async def _find(
         self,
         pattern: str,
@@ -555,42 +606,57 @@ class Files:
         hidden: bool,
         ignored: bool,
     ) -> Rows:
-        query = fff_search.find_query(
-            pattern,
-            literal=literal,
-            case_sensitive=case_sensitive,
-            context=context,
-            max_results=max_results,
-            ignored=ignored,
-            width=_NUMBERING.width,
-        )
         targets = _targets(path)
         _require_roots(targets)
         _refuse_secrets(targets)
-        found = await fff_search.find(
-            query,
-            pattern,
-            targets,
-            globs=_globs(glob),
-            context=context,
-            max_results=max_results,
-            literal=literal,
-            case_sensitive=case_sensitive,
-            hidden=hidden,
-            secret=_secret,
-            numbering=_NUMBERING,
+        if not shutil.which("rg"):
+            return _fallback_find(
+                pattern,
+                targets,
+                glob=glob,
+                context=context,
+                max_results=max_results,
+                literal=literal,
+                case_sensitive=case_sensitive,
+                hidden=hidden,
+                ignored=ignored,
+            )
+        flags = self._rg_flags(
+            glob=glob, literal=literal, case_sensitive=case_sensitive
         )
-        if found.hits:
-            return Rows((Match(*hit) for hit in found.hits), truncated=found.truncated)
+        visible = [
+            "--hidden" if hidden else "--no-hidden",
+            "--no-ignore" if ignored else "--ignore",
+        ]
+
+        def search(*extra: str) -> list[str]:
+            return ["rg", *flags, *extra, "-e", pattern, "--", *map(str, targets)]
+
+        status, output, clipped = await _run(
+            search("--json", *visible, *(["-C", str(context)] if context else []))
+        )
+        results, searched, limit_hit = self._parse_rg_output(output, max_results)
+        if limit_hit:
+            return Rows(results, truncated=True)
+        partial = status == 2 and searched > 0
+        if status not in (0, 1) and not partial:
+            raise FilesError("failed", f"search failed with exit status {status}")
+        if results:
+            return Rows(results, truncated=clipped or partial)
+        skipped = [
+            *([] if hidden else ["hidden files"]),
+            *([] if ignored else [".gitignore/.ignore rules"]),
+        ]
+        withheld: list[str] = []
+        if skipped:
+            _, listing, _ = await _run(search("-l", "--hidden", "--no-ignore"))
+            withheld = listing.splitlines()[:WITHHELD]
         note = _empty_note(
-            pattern,
-            targets,
-            found.searched,
-            skipped=list(fff_search.SKIPPED),
-            glob=glob,
-            withheld=[],
+            pattern, targets, searched, skipped=skipped, glob=glob, withheld=withheld
         )
-        return Rows(truncated=found.truncated, note=note)
+        if partial:
+            note += "; some files could not be searched"
+        return Rows(truncated=clipped or partial, note=note)
 
     def paths(
         self,
@@ -601,9 +667,9 @@ class Files:
         max_results: int = 100,
         hidden: bool = False,
     ) -> Search[Rows]:
-        """File names, not contents; enumerated by the native FFF index. A pattern
-        with *, ? or [ is a case-sensitive glob over names, or over the path from
-        the search root when it has a /; other text uses ranked fuzzy filename matching.
+        """File names, not contents; the same ripgrep-or-Python split. A pattern
+        with *, ? or [ is a glob over names, or over the path from the search
+        root when it has a /; other text matches anywhere in the path.
         `path` may be one path or a list. Await it: `await files.paths(pattern)`."""
         return Search(
             "files.paths",
@@ -622,15 +688,20 @@ class Files:
         hidden: bool,
     ) -> Rows:
         targets = _targets(path)
-        _require_roots(targets)
-        rows, truncated = await fff_search.names(
-            pattern,
-            targets,
-            globs=_globs(glob),
-            max_results=max_results,
-            hidden=hidden,
-        )
-        return Rows(rows, truncated=truncated)
+        globs = _globs(glob)
+        if not shutil.which("rg"):
+            return _fallback_paths(pattern, targets, globs, max_results, hidden=hidden)
+        flags = ["--files", "--color=never"]
+        if hidden:
+            flags.append("--hidden")
+        for value in globs:
+            flags += ["-g", value]
+        _, output, clipped = await _run(["rg", *flags, "--", *map(str, targets)])
+        matches = _name_matcher(pattern)
+        # rg lists "./x" under ".", where a path from the root is just "x"
+        listed = (line.removeprefix("./") for line in output.splitlines() if line)
+        found = [line for line in listed if matches(line)]
+        return Rows(found[:max_results], truncated=len(found) > max_results or clipped)
 
     @hook.reported(
         "files.edit",
@@ -807,6 +878,129 @@ def _empty_note(
     return note
 
 
+def _fallback_find(
+    pattern: str,
+    targets: list[Path],
+    *,
+    glob: str | Sequence[str] | None,
+    context: int,
+    max_results: int,
+    literal: bool,
+    case_sensitive: bool | None,
+    hidden: bool,
+    ignored: bool,
+) -> Rows:
+    rows, searched = _fallback_scan(
+        pattern,
+        targets,
+        glob=glob,
+        context=context,
+        max_results=max_results,
+        literal=literal,
+        case_sensitive=case_sensitive,
+        hidden=hidden,
+        ignored=ignored,
+    )
+    if rows:
+        return rows
+    withheld = []
+    if not (hidden and ignored):
+        everything, _ = _fallback_scan(
+            pattern,
+            targets,
+            glob=glob,
+            context=0,
+            max_results=WITHHELD,
+            literal=literal,
+            case_sensitive=case_sensitive,
+            hidden=True,
+            ignored=True,
+        )
+        withheld = [match.path for match in everything]
+    skipped = [
+        *([] if hidden else ["hidden files"]),
+        *([] if ignored else [".gitignore/.ignore rules"]),
+    ]
+    return Rows(
+        note=_empty_note(
+            pattern, targets, searched, skipped=skipped, glob=glob, withheld=withheld
+        )
+    )
+
+
+def _collect_file_matches(
+    file: Path,
+    lines: list[str],
+    matcher: re.Pattern[str],
+    *,
+    context: int,
+    remaining: int,
+    results: list[Match],
+) -> tuple[int, bool]:
+    hits = [number for number, line in enumerate(lines, 1) if matcher.search(line)]
+    hit = set(hits)
+    shown = 0
+    added = 0
+    for number in hits:
+        if added >= remaining:
+            return added, True
+        for around in range(
+            max(number - context, shown + 1),
+            min(number + context, len(lines)) + 1,
+        ):
+            results.append(
+                Match(
+                    str(file),
+                    around,
+                    lines[around - 1][: LINE_WIDTH * 4],
+                    context=around not in hit,
+                )
+            )
+            shown = around
+        added += 1
+    return added, False
+
+
+def _fallback_scan(
+    pattern: str,
+    targets: list[Path],
+    *,
+    glob: str | Sequence[str] | None,
+    context: int,
+    max_results: int,
+    literal: bool,
+    case_sensitive: bool | None,
+    hidden: bool,
+    ignored: bool,
+) -> tuple[Rows, int]:
+    flags = 0 if case_sensitive else re.IGNORECASE
+    matcher = re.compile(re.escape(pattern) if literal else pattern, flags)
+    globs = _globs(glob)
+    results: list[Match] = []
+    matched, searched = 0, 0
+    for target in targets:
+        for file in _walk(target, hidden=hidden, ignored=ignored):
+            if not _globbed(file, globs) or _secret(file):
+                continue
+            try:
+                lines = file.read_text(errors="replace").splitlines()
+            except OSError:
+                continue
+            searched += 1
+            added, truncated = _collect_file_matches(
+                file,
+                lines,
+                matcher,
+                context=context,
+                remaining=max_results - matched,
+                results=results,
+            )
+            matched += added
+            if truncated:
+                return Rows(results, truncated=True), searched
+    return Rows(results), searched
+
+
 def _targets(
     path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
 ) -> list[Path]:
@@ -816,6 +1010,143 @@ def _targets(
 
 def _globs(glob: str | Sequence[str] | None) -> list[str]:
     return [glob] if isinstance(glob, str) else list(glob or [])
+
+
+def _glob_candidates(file: Path) -> list[Path]:
+    candidates = [file]
+    if file.is_absolute():
+        try:
+            cwd = Path.cwd()
+        except OSError:
+            cwd = None
+        if cwd is not None and file.is_relative_to(cwd):
+            candidates.append(file.relative_to(cwd))
+    return candidates
+
+
+def _matches_glob_pattern(file: Path, candidates: list[Path], value: str) -> bool:
+    pattern = value.removeprefix("./")
+    if "/" not in pattern:
+        return PurePosixPath(file.name).full_match(pattern)
+    for candidate in candidates:
+        posix = candidate.as_posix().removeprefix("./")
+        subject = (
+            f"/{posix}"
+            if pattern.startswith("/") and not candidate.is_absolute()
+            else posix
+        )
+        if PurePosixPath(subject).full_match(pattern):
+            return True
+    return False
+
+
+def _globbed(file: Path, globs: list[str]) -> bool:
+    """True when there is no glob, or one matches the path or the file name."""
+    if not globs:
+        return True
+    candidates = _glob_candidates(file)
+    return any(_matches_glob_pattern(file, candidates, value) for value in globs)
+
+
+def _name_matcher(pattern: str | None) -> Callable[[str], bool]:
+    """A pattern with *, ? or [ is a glob over the file name (or the whole path
+    when it has a /); anything else matches as case-insensitive text anywhere
+    in the path, so "*.md" and "readme" both mean what they look like."""
+    if not pattern:
+        return lambda _path: True
+    folded = pattern.lower().removeprefix("./")
+    if any(char in pattern for char in "*?["):
+        return lambda path: fnmatch.fnmatch(
+            (path if "/" in pattern else Path(path).name).lower(), folded
+        )
+    return lambda path: folded in path.lower()
+
+
+def _fallback_paths(
+    pattern: str | None,
+    targets: list[Path],
+    globs: list[str],
+    max_results: int,
+    *,
+    hidden: bool,
+) -> Rows:
+    matches = _name_matcher(pattern)
+    found = [
+        str(file)
+        for target in targets
+        for file in _walk(target, hidden=hidden, ignored=False)
+        if _globbed(file, globs) and matches(str(file))
+    ]
+    return Rows(found[:max_results], truncated=len(found) > max_results)
+
+
+def _walk(path: Path, *, hidden: bool, ignored: bool) -> Iterator[Path]:
+    """Files under `path` as ripgrep would search them without ripgrep: hidden
+    names and, unless `ignored`, what each directory's .gitignore and .ignore
+    leave out (plain patterns; negations are not supported)."""
+    if path.is_file():
+        yield path
+        return
+    # ripgrep also honours the ignore files of the directories above the root.
+    rules: dict[Path, list[tuple[Path, str, bool]]] = {
+        path.parent: [
+            rule
+            for ancestor in reversed(path.absolute().parents)
+            for rule in _ignore_rules(ancestor)
+        ]
+    }
+    for root, directories, names in os.walk(path):
+        root_path = Path(root)
+        kept = names
+        if not hidden:
+            directories[:] = [name for name in directories if not name.startswith(".")]
+            kept = [name for name in kept if not name.startswith(".")]
+        if not ignored:
+            rules[root_path] = rules[root_path.parent] + _ignore_rules(root_path)
+            directories[:] = [
+                name
+                for name in directories
+                if not _ignores(rules[root_path], root_path / name, directory=True)
+            ]
+            kept = [
+                name
+                for name in kept
+                if not _ignores(rules[root_path], root_path / name, directory=False)
+            ]
+        for name in sorted(kept):
+            yield root_path / name
+
+
+def _ignore_rules(directory: Path) -> list[tuple[Path, str, bool]]:
+    """(base, pattern, directories only) for each rule in a directory's
+    .gitignore and .ignore."""
+    found: list[tuple[Path, str, bool]] = []
+    for source in (".gitignore", ".ignore"):
+        try:
+            lines = (directory / source).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", "!")):
+                continue
+            found.append((directory, stripped.rstrip("/"), stripped.endswith("/")))
+    return found
+
+
+def _ignores(
+    rules: list[tuple[Path, str, bool]], path: Path, *, directory: bool
+) -> bool:
+    for base, pattern, directories_only in rules:
+        if directories_only and not directory:
+            continue
+        relative = os.path.relpath(path, base)
+        if "/" in pattern:
+            if fnmatch.fnmatch(relative, pattern.lstrip("/")):
+                return True
+        elif fnmatch.fnmatch(path.name, pattern):
+            return True
+    return False
 
 
 _MAX_EDIT_BYTES = 8 * 1024 * 1024
@@ -1043,5 +1374,4 @@ class FilesError(HostError):
 
 def setup(api: PythonApi) -> dict[str, object]:
     _STATE.host = scoped_host(api.host, FilesError)
-    fff_search.worker.host = api.host
     return {"files": Files(), "FilesError": FilesError}

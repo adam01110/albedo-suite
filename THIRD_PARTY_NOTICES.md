@@ -27,8 +27,6 @@ retain their own terms.
 
 Modifications add opt-in lazy MCP lifecycle/bindings, explicit staged formatting
 and local LSP batch checks, isolated local LSP compatibility tools,
-mandatory RTK command filtering and
-FFF search,
 a native Zed provider using existing protocol adapters and bounded NDJSON framing,
 Zed browser callback/account confirmation and account-scoped inference JWT renewal,
 narrow native OAuth confirmation and native HTTP transport integration,
@@ -48,7 +46,7 @@ provider-independent session token cost estimates beside the cached-token footer
 in the session list and as an all-session total on the session screen,
 zoxide suggestions and successful local move tracking in the folder picker,
 per-account availability toggles, session cost estimates in a fetched currency,
-a `/usage` profile tab, a memory heading index, terminal image previews of
+a memory heading index, terminal image previews of
 attachments and tool images, desktop turn notifications, configurable terminal
 icons, an agents sidebar, monitor snapshots of running agents and quotas,
 and optional default CLI diff visibility. README.md lists each change with its

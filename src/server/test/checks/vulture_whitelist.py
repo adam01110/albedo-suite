@@ -13,7 +13,6 @@ from pydantic import BaseModel
 
 import albedo_api
 import albedo_cells
-import albedo_fff_search
 import albedo_lsp
 import albedo_spill
 from albedo_plugins import (
@@ -208,12 +207,9 @@ def _external_wire_fields(
     )
 
 
-def _suite_symbols(
-    *, lsp: albedo_lsp.Lsp, fff: albedo_fff_search.Worker
-) -> tuple[object, ...]:
-    """albedo-suite: the model-facing LSP binding and the FFF worker id the
-    backend tests read."""
-    return (lsp.symbols, fff.worker_pid)
+def _suite_symbols(*, lsp: albedo_lsp.Lsp) -> tuple[object, ...]:
+    """albedo-suite: the model-facing LSP binding."""
+    return (lsp.symbols,)
 
 
 _ = (_framework_and_api_symbols, _external_wire_fields, _suite_symbols)

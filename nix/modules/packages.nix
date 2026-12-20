@@ -19,8 +19,6 @@
       attrNames
       elem
       fromJSON
-      head
-      match
       readDir
       readFile
       replaceStrings
@@ -36,7 +34,6 @@
       filter
       hasPrefix
       hasSuffix
-      makeBinPath
       mapAttrs'
       nameValuePair
       optionalString
@@ -56,13 +53,6 @@
     # Albedo's matching nested inputs follow the suite pins; its other pins stay upstream-locked.
     upstream = inputs.albedo;
     pin = fromJSON (readFile ../../upstream/pin.json);
-
-    toolPath = makeBinPath [
-      # keep-sorted start
-      pkgs.rtk
-      self.packages.${system}.albedo-fff
-      # keep-sorted end
-    ];
 
     license = import ../albedo-license.nix {inherit (pkgs) lib;};
 
@@ -125,7 +115,6 @@
         ))
       (built.checks.${system}
         // {
-          python-types = pythonTypes;
           go-lint = upstreamGoLint;
           treefmt = upstreamTreefmt;
         });
@@ -169,25 +158,6 @@
         old.buildCommand;
     });
 
-    # Upstream's ty check, without the harness tests the E2E runner deselects:
-    # they use files.py internals that the suite's FFF search removes.
-    pythonTypes = let
-      check = built.checks.${system}.python-types;
-      tree = match ".*\ncd (/nix/store/[^\n]*)\n.*" check.buildCommand;
-    in
-      assert assertMsg (tree != null) "upstream's python-types check no longer starts in its source tree";
-        check.overrideAttrs (old: {
-          buildCommand =
-            replaceStrings ["cd ${head tree}\n"] [
-              ''
-                cp -r --no-preserve=mode ${head tree} source
-                ${upstreamPackages.albedo-kernel-python-test}/bin/python3 ${../drop-deselected-tests.py} ${../../scripts/test-e2e.py} source
-                cd source
-              ''
-            ]
-            old.buildCommand;
-        });
-
     # Upstream client tests that the suite's changes break, by name, with the
     # reason; none at present.
     clientTestSkips = {};
@@ -203,11 +173,6 @@
           };
       })).overrideAttrs (old: {
         meta = old.meta // {inherit license;};
-        postInstall =
-          (old.postInstall or "")
-          + ''
-            wrapProgram "$out/bin/albedo-daemon" --prefix PATH : ${toolPath}
-          '';
       });
 
     client = showDiffs:
@@ -468,7 +433,6 @@
       (self.packages.${final.stdenv.hostPlatform.system})
       # keep-sorted start
       albedo-defaults
-      albedo-fff
       albedo-mcp-launcher
       albedo-monitor
       albedo-patched

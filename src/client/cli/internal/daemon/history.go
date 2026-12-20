@@ -935,7 +935,7 @@ func appendInspectorRow(doc *PageDocument, id, text, badge string, details any) 
 // client's own, so its offset is bounded to the offsets real clocks keep.
 const (
 	usageDefaultDays      = 7
-	usageMaxDays          = 371
+	usageMaxDays          = 90
 	usageMinOffsetMinutes = -12 * 60
 	usageMaxOffsetMinutes = 14 * 60
 )
@@ -994,9 +994,6 @@ type UsageSummary struct {
 	LinesTruncated bool
 	// ScopesTruncated says more scopes used the window than Scopes lists.
 	ScopesTruncated bool
-	// Profile is every call ever recorded, whatever the query narrowed; nil
-	// when the daemon does not report one.
-	Profile *UsageProfile
 }
 
 // UsageQuery is what a usage read counts: the window, the clock that decides
@@ -1090,9 +1087,6 @@ func usageSummary(w protocol.UsageSummary) (UsageSummary, error) {
 			account = *scope.Account
 		}
 		summary.Scopes = append(summary.Scopes, UsageScope{Provider: scope.Provider, Account: account})
-	}
-	if err := decodeUsageProfile(w.Profile, &summary); err != nil {
-		return UsageSummary{}, err
 	}
 	return summary, nil
 }

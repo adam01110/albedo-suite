@@ -1,6 +1,8 @@
-"""RTK argv grammar and supervised-job output regressions."""
+"""Supervised-job regressions in the overlaid run plugin: wait_for over split
+UTF-8 output, and finished jobs a restarted kernel restores (albedo-suite)."""
 
 import asyncio
+import importlib.util
 import os
 import sys
 import tempfile
@@ -9,93 +11,29 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-sys.path.insert(
-    0,
+SOURCE = Path(
     os.environ.get(
-        "ALBEDO_RTK_SOURCE",
-        str(Path(__file__).resolve().parents[1] / "src/server/python"),
-    ),
+        "ALBEDO_PYTHON_SOURCE",
+        Path(__file__).resolve().parents[1] / "src/server/python",
+    )
 )
-import albedo_rtk
+sys.path.insert(0, str(SOURCE))
+import albedo_api  # noqa: E402, F401  # puts upstream's runtime/ and bindings/ roots on the path
+import albedo_capture  # noqa: E402  # imports from the tree put on sys.path above
+
+spec = importlib.util.spec_from_file_location(
+    "run_under_test", SOURCE / "bindings/execution/albedo_plugins/run.py"
+)
+assert spec is not None and spec.loader is not None
+plugin: Any = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = plugin
+spec.loader.exec_module(plugin)
 
 
-class RtkRoutingTests(unittest.TestCase):
-    def test_agent_instructions_do_not_expose_routing(self) -> None:
-        # The run instructions are upstream's, with the suite's wording applied
-        # by the prompt_docs overrides.
-        prompt_docs = (
-            Path(__file__).resolve().parents[1]
-            / "src/server/apps/albedo/src/albedo/composition/prompt_docs.gleam"
-        )
-        if not prompt_docs.exists():
-            self.skipTest("source overlay is unavailable")
-        _, marker, overrides = prompt_docs.read_text().partition(
-            "pub const overrides ="
-        )
-        self.assertTrue(marker, "instruction overrides moved")
-        self.assertNotIn("rtk", overrides.partition("\n]\n")[0].lower())
+class PluginCase(unittest.IsolatedAsyncioTestCase):
+    """The run plugin with a fresh job book and no daemon behind it."""
 
-    def test_supported_grammar(self) -> None:
-        for argv in (
-            ["cargo", "test", "a b", "--", "--nocapture"],
-            ["go", "build", "./..."],
-            ["git", "diff", "--", "a b"],
-            ["rg", "-F", "$(touch PWN);*"],
-            ["wc", "-l"],
-            ["ls", "-lah", "a b"],
-            ["pytest", "tests/a b.py"],
-        ):
-            with (
-                self.subTest(argv=argv),
-                patch("albedo_rtk.shutil.which", return_value="/tools/rtk"),
-            ):
-                self.assertEqual(albedo_rtk.route(argv, None), ["/tools/rtk", *argv])
-
-    def test_native_identity_and_unsupported_grammar(self) -> None:
-        for argv in (
-            ["rtk", "ls"],
-            ["/tools/rtk", "ls"],
-            ["/tools/cargo", "test"],
-            ["cargo", "+nightly", "test"],
-            ["cargo", "metadata"],
-            ["git", "-C", "a b", "status"],
-            ["jj", "status"],
-            ["ls", "--", "-file"],
-            ["ls", "--sort", "size"],
-            ["pytest", "--", "-file"],
-            ["wc", "-"],
-            ["rg", "--help"],
-            ["ls", "--ultra-compact"],
-            ["rg", "--json", "x"],
-            ["cargo", "check", "--message-format=json"],
-            ["git", "status", "--porcelain"],
-        ):
-            with (
-                self.subTest(argv=argv),
-                patch(
-                    "albedo_rtk.shutil.which",
-                    side_effect=AssertionError("unexpected RTK probe"),
-                ),
-            ):
-                self.assertEqual(albedo_rtk.route(argv, {}), argv)
-
-    def test_missing_required_rtk_is_not_native_fallback(self) -> None:
-        with patch("albedo_rtk.shutil.which", return_value=None) as which:
-            with self.assertRaisesRegex(FileNotFoundError, "no native fallback"):
-                albedo_rtk.route(["ls"], {"PATH": "/empty"})
-            which.assert_called_once_with("rtk", path="/empty")
-
-    def test_stdin_grammar(self) -> None:
-        self.assertTrue(albedo_rtk.supported(["rg", "match"], stdin=True))
-        self.assertTrue(albedo_rtk.supported(["wc", "-l"], stdin=True))
-        for argv in (["cargo", "test"], ["go", "build"], ["ls"], ["pytest"]):
-            self.assertFalse(albedo_rtk.supported(argv, stdin=True))
-
-
-class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        from rtk_e2e_test import albedo_capture, plugin
-
         self.plugin = plugin
         state = patch.multiple(
             plugin,
@@ -131,6 +69,8 @@ class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
             announcer.cancel()
             await asyncio.gather(announcer, return_exceptions=True)
 
+
+class JobWaitForTests(PluginCase):
     async def partial_job(self, after: str) -> Any:
         job = self.plugin.start(
             [
@@ -166,52 +106,17 @@ class JobWaitForTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job.exit_code, 0)
 
 
-class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
+class RestoredJobTests(PluginCase):
     """A finished job that a restarted kernel restored from its spill file."""
 
     async def asyncSetUp(self) -> None:
-        from rtk_e2e_test import albedo_capture, plugin
-
-        self.plugin = plugin
         self.temp = tempfile.TemporaryDirectory(prefix="restored job ")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         # The kernel's own step: job output outlives it in this directory.
         albedo_capture.prune_spills(str(self.root / "spill"))
         self.addCleanup(albedo_capture.prune_spills, "")
-        state = patch.multiple(
-            plugin,
-            create=True,
-            loop=asyncio.get_running_loop(),
-            capture_factory=lambda id: albedo_capture.Capture(id, "job"),
-            preview_limit=65536,
-            send=lambda _frame: None,
-            host=None,
-            watch_output=None,
-            forget_output=None,
-            owed={},
-        )
-        state.start()
-        self.addCleanup(state.stop)
-        # Upstream keeps the job book and announcer in `_STATE`; the module
-        # names alias the book's dicts.
-        fresh = plugin._State()  # isolates the plugin's state per test
-        book = patch.multiple(
-            plugin,
-            _STATE=fresh,
-            jobs=fresh.book.jobs,
-            active=fresh.book.active,
-            retained=fresh.book.retained,
-        )
-        book.start()
-        self.addCleanup(book.stop)
-
-    async def asyncTearDown(self) -> None:
-        await self.plugin.close()
-        announcer = self.plugin._STATE.announcer  # the test's own state
-        if announcer is not None:
-            announcer.cancel()
-            await asyncio.gather(announcer, return_exceptions=True)
+        await super().asyncSetUp()
 
     async def restored_job(self) -> Any:
         job = self.plugin.run(
@@ -236,14 +141,11 @@ class RestoredJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.tail().strip(), "hello")
         return restored
 
-    async def test_restored_job_keeps_inert_routing_state(self) -> None:
+    async def test_restored_job_keeps_its_timeout(self) -> None:
         job = await self.restored_job()
-        self.assertFalse(job._routed)
         self.assertEqual(job.timeout, 30)
+        self.assertEqual(job.priority, "low")
         self.assertIsNone(job.cell)
-        self.assertEqual(job.requested_argv, job.argv)
-        self.assertEqual(job.requested_command, job.command)
-        self.assertEqual(job._executed_argv, job.argv)
 
     async def test_legacy_record_uses_default_pipeline_timeout(self) -> None:
         job = await self.restored_job()

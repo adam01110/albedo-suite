@@ -26,9 +26,6 @@ this guide describes the constraints to preserve, not a frozen file inventory.
   every edit or as a final-reply veto. LSP starts on demand. Both remain optional
   and isolated compatibility layers;
   disabling them must preserve ordinary file, Python, MCP and streaming behavior.
-- Supported commands use RTK; file search uses FFF. Preserve daemon-owned worker
-  sharing and local/SSH isolation, bounded indexes, timeouts and shutdown. Do not
-  silently substitute another search engine or create a worker per Python kernel.
 - Preserve OpenCode Go discovery, login and protocol routing. Provider state must
   reflect the selected protocol before history projection; routes come from the
   api the gateway lists, as upstream reads it.

@@ -41,7 +41,6 @@ import albedo_hook as hook
 import albedo_notices
 import albedo_proc
 import albedo_resources
-import albedo_rtk
 import albedo_shell
 import albedo_trace
 from albedo_api import (
@@ -281,7 +280,6 @@ class Job(JobOutput):
         stdin: Data | Job | None = None,
         traced: bool = True,
         service: bool = False,
-        requested_argv: list[str] | None = None,
         hooked: hook.Call | None = None,
         priority: Priority = "low",
     ) -> None:
@@ -298,12 +296,8 @@ class Job(JobOutput):
         )
         self.outlet = Outlet()
         self.id: str = secrets.token_hex(16)
-        self.requested_argv = list(argv if requested_argv is None else requested_argv)
-        self.requested_command = shlex.join(self.requested_argv)
-        self._routed = requested_argv is not None and argv != requested_argv
-        self._executed_argv = list(argv)
-        self.argv: list[str] = list(self.requested_argv)
-        self.command: str = self.requested_command
+        self.argv: list[str] = argv
+        self.command: str = shlex.join(argv)  # what ran, as one line to read
         self.process: Command | None = None
         self.group: albedo_proc.Group | None = None
         self.exit_code: int | None = None
@@ -345,7 +339,7 @@ class Job(JobOutput):
         self._starting = True
         return await spawn(
             loop,
-            self._executed_argv,
+            self.argv,
             self.capture,
             cwd=cwd,
             env=env,
@@ -359,14 +353,6 @@ class Job(JobOutput):
         """A feed of this job's stdout for another job's stdin: what it wrote
         so far, then the rest as it comes. Piping it retires its own wake; the
         reader's notice names the pipeline."""
-        if self._routed:
-            if self._starting:
-                raise RuntimeError(
-                    "cannot pipe output after launch: attach the pipe before launch"
-                )
-            # Dataflow producers must emit original bytes, never RTK summaries.
-            self._executed_argv = list(self.argv)
-            self._routed = False
         replayable = len(self.outlet.data)
         if self.outlet.seen > replayable:
             raise ValueError(
@@ -825,10 +811,6 @@ class Job(JobOutput):
         self.outlet.seen = capture.seen
         self.cell = saved.get("cell")
         self.argv, self.command = list(saved["argv"]), saved["command"]
-        # Nothing is left to route: the process went with the old kernel.
-        self.requested_argv = list(self.argv)
-        self.requested_command, self._executed_argv = self.command, list(self.argv)
-        self._routed = False
         self.process, self.group, self._hooked = None, None, None
         self.exit_code = saved["exit_code"]
         self.timed_out = saved["timed_out"]
@@ -1193,9 +1175,6 @@ def run(
     The timeout, in seconds and at most a day, counts wall time after the
     program starts.
 
-    argv/command identify the requested program. Attach pipes before launch
-    to preserve dataflow; attaching a pipe after launch may fail.
-
     On macOS low priority coarsens the program's timers, so a 4 ms sleep
     takes about 15. Pass priority="normal" to time or benchmark something:
     it runs at the kernel's own priority.
@@ -1252,7 +1231,7 @@ def run(
     command = hooked.arguments.get("command")
     if isinstance(command, str) and command != line:
         argv = shlex.split(command)
-    return _start_routed(
+    return start(
         argv,
         timeout,
         cwd=directory,
@@ -1264,37 +1243,6 @@ def run(
     )
 
 
-def _start_routed(
-    argv: list[str],
-    timeout: float,
-    *,
-    cwd: str | None,
-    env: dict[str, str] | None,
-    stdin: Data | Job | None,
-    service: bool,
-    hooked: hook.Call,
-    priority: Priority,
-) -> Job:
-    """run()'s job, with supported commands routed through RTK."""
-    try:
-        executed = albedo_rtk.route(argv, env, stdin=stdin is not None)
-        return start(
-            executed,
-            timeout,
-            cwd=cwd,
-            env=env,
-            stdin=stdin,
-            service=service,
-            requested_argv=argv,
-            hooked=hooked,
-            priority=priority,
-        )
-    except Exception as error:
-        # Routing can refuse after the hooks saw the call; they hear how it ended.
-        hook.after(hooked, f"{type(error).__name__}: {error}")
-        raise
-
-
 def start(
     argv: list[str],
     timeout: float,
@@ -1304,7 +1252,6 @@ def start(
     stdin: Data | Job | None = None,
     traced: bool = True,
     service: bool = False,
-    requested_argv: list[str] | None = None,
     hooked: hook.Call | None = None,
     priority: Priority = "low",
 ) -> Job:
@@ -1321,7 +1268,6 @@ def start(
         stdin=stdin,
         traced=traced,
         service=service,
-        requested_argv=requested_argv,
         hooked=hooked,
         priority=priority,
     )

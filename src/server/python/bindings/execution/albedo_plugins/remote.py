@@ -29,7 +29,6 @@ lazy from concurrent.futures import ThreadPoolExecutor
 
 import albedo_hook as hook
 import albedo_notices
-import albedo_rtk
 import albedo_shell
 import albedo_ssh
 from albedo_api import (
@@ -1259,12 +1258,6 @@ class RemoteConnection:
             hooked = hook.before("run", {"command": line, "host": self.host})
             command = str(hooked.arguments.get("command", line))
             argv = argv if command == line else shlex.split(command)
-            if albedo_rtk.supported(argv, stdin=stdin is not None):
-                raise RemoteError(
-                    "RTK routing requires the remote Python kernel; degraded SSH "
-                    "mode cannot verify remote RTK resolution (no native fallback "
-                    "for supported commands)"
-                )
             return FallbackJob(
                 _STATE.command_jobs,
                 self,
