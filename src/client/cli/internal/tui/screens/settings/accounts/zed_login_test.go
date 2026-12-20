@@ -118,7 +118,7 @@ func TestZedBrowserSignInClearsAStoredKey(t *testing.T) {
 			t.Error(err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		if err := json.NewEncoder(w).Encode(map[string]any{
 			"application": map[string]any{
 				"composition_changed": false,
 				"validation":          "not_applicable",
@@ -133,7 +133,9 @@ func TestZedBrowserSignInClearsAStoredKey(t *testing.T) {
 					"default_profile": "zed",
 				},
 			},
-		})
+		}); err != nil {
+			t.Error(err)
+		}
 	})
 
 	keyed := config.Settings{ //nolint:gosec // G101: synthetic test credential

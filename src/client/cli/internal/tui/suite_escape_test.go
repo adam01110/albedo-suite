@@ -71,7 +71,9 @@ func TestSuiteEscapeRestoresOnlyCancelledInputs(t *testing.T) {
 					t.Errorf("unexpected request %s", r.URL.Path)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"state": state, "run_id": "run", "cancelled_input_ids": []string{"q", "q2"}, "warnings": []string{}})
+				if err := json.NewEncoder(w).Encode(map[string]any{"state": state, "run_id": "run", "cancelled_input_ids": []string{"q", "q2"}, "warnings": []string{}}); err != nil {
+					t.Error(err)
+				}
 			}))
 			defer server.Close()
 			conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: server.Listener.Addr().(*net.TCPAddr).Port}, nil)

@@ -64,7 +64,9 @@ func accountToggleDaemon(t *testing.T) (Model, func() []map[string]any, func() [
 			}
 			for _, a := range accountsFixture() {
 				if a.ID == id {
-					_ = json.NewEncoder(w).Encode(wire(a))
+					if err := json.NewEncoder(w).Encode(wire(a)); err != nil {
+						t.Error(err)
+					}
 					return
 				}
 			}
@@ -77,9 +79,13 @@ func accountToggleDaemon(t *testing.T) (Model, func() []map[string]any, func() [
 			for _, a := range accountsFixture() {
 				accounts = append(accounts, wire(a))
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"providers": []any{}, "accounts": accounts})
+			if err := json.NewEncoder(w).Encode(map[string]any{"providers": []any{}, "accounts": accounts}); err != nil {
+				t.Error(err)
+			}
 		case r.URL.Path == "/settings":
-			_ = json.NewEncoder(w).Encode(testwire.Settings())
+			if err := json.NewEncoder(w).Encode(testwire.Settings()); err != nil {
+				t.Error(err)
+			}
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusNotFound)

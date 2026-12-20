@@ -131,14 +131,24 @@
         });
 
     # The suite's nixpkgs golangci-lint reports errchkjson findings across
-    # upstream's unchanged tests that upstream's locked version does not.
+    # upstream's unchanged tests that upstream's locked version does not, so
+    # errchkjson judges only the lines the suite adds to the pristine client.
     upstreamGoLint = let
       run = "golangci-lint run ./internal/... ./cmd/... ./test/...";
       check = built.checks.${system}.go-lint;
     in
       assert assertMsg (pkgs.lib.hasInfix run check.buildCommand) "upstream's go-lint no longer runs `${run}`";
         check.overrideAttrs (old: {
-          buildCommand = replaceStrings [run] ["${run} --disable errchkjson"] old.buildCommand;
+          buildCommand =
+            replaceStrings [run] [
+              ''
+                ${run} --disable errchkjson
+                # Git-style headers without timestamps, which --new-from-patch reads.
+                { diff -ruN -x vendor ${upstream}/cli . || [ $? -eq 1 ]; } \
+                  | sed -E 's#^\+\+\+ \./([^\t]*).*#+++ b/\1#; s#^--- [^\t]*\t.*#--- a/upstream#' >"$HOME/suite.patch"
+                ${run} --enable-only errchkjson --new-from-patch "$HOME/suite.patch"''
+            ]
+            old.buildCommand;
         });
 
     # Upstream's treefmt over the overlaid tree, judging only the suite's

@@ -17,7 +17,9 @@ func TestProviderAvailabilityToggleIsConditional(t *testing.T) {
 			t.Errorf("unexpected toggle %s %s If-Match=%q %s", r.Method, r.URL, r.Header.Get("If-Match"), data)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(testwire.SettingsChange("providers", map[string]any{"default_profile": nil, "profiles": map[string]any{}}))
+		if err := json.NewEncoder(w).Encode(testwire.SettingsChange("providers", map[string]any{"default_profile": nil, "profiles": map[string]any{}})); err != nil {
+			t.Error(err)
+		}
 	})
 	_ = SetProviderEnabled(t.Context(), conn, "claude", false, `"providers-1"`)
 }
@@ -34,7 +36,7 @@ func TestProviderAvailabilitySettingsRetainEnabledState(t *testing.T) {
 			for _, group := range []string{"providers", "mcp", "extensions", "extension_settings", "capabilities", "models", "ui"} {
 				groups[group] = map[string]any{"url": "/settings?group=" + group, "etag": `"` + group + `-1"`}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			if err := json.NewEncoder(w).Encode(map[string]any{
 				"providers":          map[string]any{"default_profile": "fixture", "profiles": map[string]any{"fixture": profile}},
 				"group_resources":    groups,
 				"mcp":                map[string]any{"definitions": map[string]any{}},
@@ -43,7 +45,9 @@ func TestProviderAvailabilitySettingsRetainEnabledState(t *testing.T) {
 				"capabilities":       map[string]any{"preferences": map[string]bool{}},
 				"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}},
 				"ui":                 map[string]any{"thinking": false, "tools": false, "dismissed_notices": []string{}, "web_allow": []string{}},
-			})
+			}); err != nil {
+				t.Error(err)
+			}
 		})
 		profiles, err := ProviderProfiles(t.Context(), conn)
 		if err != nil {

@@ -96,6 +96,9 @@ copy without the harness tests `HARNESS_UNSUPPORTED` deselects
 (`nix/drop-deselected-tests.py`), since those use files.py internals the suite
 removes. The suite's own treefmt run
 excludes `src/`; `upstream-treefmt` holds those files to upstream's formatting.
+`go-lint` runs errchkjson only over the lines the suite adds to the pristine
+client (`--new-from-patch`), since the suite's newer golangci-lint flags
+upstream's unchanged tests.
 
 The property suites run in the same places at small case counts, so every
 check exercises them: `checks.server-tests` runs each

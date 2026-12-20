@@ -177,13 +177,17 @@ func fakeDaemon(t *testing.T, rows []map[string]any, configured bool) (func(cont
 			for i := range rows {
 				items[i] = rows[i]
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "next": nil})
+			if err := json.NewEncoder(w).Encode(map[string]any{"items": items, "next": nil}); err != nil {
+				t.Error(err)
+			}
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/sessions/"):
 			id := strings.TrimPrefix(r.URL.Path, "/sessions/")
 			for _, row := range rows {
 				if row["id"] == id {
 					w.Header().Set("ETag", row["configuration_etag"].(string))
-					_ = json.NewEncoder(w).Encode(row)
+					if err := json.NewEncoder(w).Encode(row); err != nil {
+						t.Error(err)
+					}
 					return
 				}
 			}
@@ -193,7 +197,9 @@ func fakeDaemon(t *testing.T, rows []map[string]any, configured bool) (func(cont
 			if configured {
 				settings["providers"].(map[string]any)["default_profile"] = "work"
 			}
-			_ = json.NewEncoder(w).Encode(settings)
+			if err := json.NewEncoder(w).Encode(settings); err != nil {
+				t.Error(err)
+			}
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
 			http.NotFound(w, r)

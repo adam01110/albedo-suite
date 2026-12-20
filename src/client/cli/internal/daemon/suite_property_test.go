@@ -295,7 +295,9 @@ func TestPropSaveProviderPatch(t *testing.T) {
 				t.Errorf("body %s: %v", data, err)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(testwire.SettingsChange("providers", map[string]any{"default_profile": nil, "profiles": map[string]any{}}))
+			if err := json.NewEncoder(w).Encode(testwire.SettingsChange("providers", map[string]any{"default_profile": nil, "profiles": map[string]any{}})); err != nil {
+				t.Error(err)
+			}
 		})
 		save := SaveProvider
 		if clearKey {
@@ -418,7 +420,7 @@ func TestPropProviderProfileDecode(t *testing.T) {
 				groups[group] = map[string]any{"url": "/settings?group=" + group, "etag": `"` + group + `-1"`}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			if err := json.NewEncoder(w).Encode(map[string]any{
 				"providers":          map[string]any{"default_profile": name, "profiles": map[string]any{name: profile}},
 				"group_resources":    groups,
 				"mcp":                map[string]any{"definitions": map[string]any{}},
@@ -427,7 +429,9 @@ func TestPropProviderProfileDecode(t *testing.T) {
 				"capabilities":       map[string]any{"preferences": map[string]bool{}},
 				"models":             map[string]any{"raised_caps": map[string]bool{}, "compact_at": map[string]int{}},
 				"ui":                 map[string]any{"thinking": false, "tools": false, "dismissed_notices": []string{}, "web_allow": []string{}},
-			})
+			}); err != nil {
+				t.Error(err)
+			}
 		})
 		saved, err := ProviderProfiles(t.Context(), conn)
 		if err != nil {
