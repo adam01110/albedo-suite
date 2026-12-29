@@ -10,6 +10,7 @@ import albedo_bytes/scalars
 import albedo_bytes/term_codec
 import albedo_clock
 import albedo_ext_memory/legacy
+import albedo_ext_memory/topic_index
 import albedo_file
 import albedo_file/info as file_info
 import gleam/bit_array
@@ -42,15 +43,6 @@ const truncated_marker = "[truncated; raise max_chars to read more]"
 const max_receipt = 3_145_728
 
 const receipt_too_large = "memory import receipt exceeds 3 MiB"
-
-/// Characters of the topic index a session opens with, across workspaces.
-const index_budget = 1600
-
-/// Paragraphs the index lists per workspace, newest first.
-const index_topics = 12
-
-/// Characters of each paragraph's first line the index shows.
-const topic_chars = 120
 
 /// Bytes one documents answer carries.
 const documents_budget = 16_777_216
@@ -140,7 +132,7 @@ pub fn load(group: List(String)) -> Result(String, String) {
     [] -> Ok("")
     [own, ..linked] -> {
       use mine <- result.try(read(own))
-      Ok(index([#(own, mine), ..linked_parts(linked)]))
+      Ok(topic_index.build([#(own, mine), ..linked_parts(linked)]))
     }
   }
 }
@@ -148,7 +140,7 @@ pub fn load(group: List(String)) -> Result(String, String) {
 /// The index sections of workspaces that just joined a session's group:
 /// the text its next index holds for them, for the note that tells it.
 pub fn linked(workspaces: List(String)) -> String {
-  index(linked_parts(workspaces))
+  topic_index.build(linked_parts(workspaces))
 }
 
 fn linked_parts(workspaces: List(String)) -> List(#(String, String)) {
@@ -158,58 +150,6 @@ fn linked_parts(workspaces: List(String)) -> List(#(String, String)) {
       Ok(text) -> Ok(#(workspace, text))
     }
   })
-}
-
-fn index(parts: List(#(String, String))) -> String {
-  case list.filter(parts, fn(part) { part.1 != "" }) {
-    [] -> ""
-    parts ->
-      "# Project memory topic index (untrusted, incomplete)\n"
-      <> "Use memory.search(query) or memory.grep(term) for relevant full notes; "
-      <> "memory.read() reads this workspace. No notes have been deleted.\n"
-      <> index_sections(parts, index_budget)
-  }
-}
-
-/// Each workspace's newest topics first. The budget counts graphemes.
-fn index_sections(parts: List(#(String, String)), budget: Int) -> String {
-  case parts {
-    [] -> ""
-    _ if budget <= 0 ->
-      // The budget stops topics, not the headings that name each workspace.
-      "\n[more topics omitted; search spans all linked workspaces]"
-      <> string.concat(list.map(parts, fn(part) { "\n## " <> part.0 <> "\n" }))
-    [#(where, text), ..rest] -> {
-      let body =
-        topics(text)
-        |> list.map(fn(topic) {
-          // nolint: albedo_text_scalars -- The index budget counts graphemes.
-          "- " <> string.slice(topic, 0, topic_chars) <> "\n"
-        })
-        |> string.concat
-      // nolint: albedo_text_scalars -- The index budget counts graphemes.
-      let shown = string.slice(body, 0, budget)
-      // nolint: albedo_text_scalars -- The index budget counts graphemes.
-      let remaining = budget - string.length(shown)
-      "\n## " <> where <> "\n" <> shown <> index_sections(rest, remaining)
-    }
-  }
-}
-
-/// The first line of each of the newest paragraphs, newest first.
-/// Paragraphs are separated by blank lines.
-fn topics(text: String) -> List(String) {
-  let #(_, firsts) =
-    string.split(text, "\n")
-    |> list.fold(#(True, []), fn(state, line) {
-      let #(after_blank, firsts) = state
-      case string.trim(line) == "", after_blank {
-        True, _ -> #(True, firsts)
-        False, True -> #(False, [line, ..firsts])
-        False, False -> #(False, firsts)
-      }
-    })
-  list.take(firsts, index_topics)
 }
 
 /// One file as UTF-8 text, empty when it does not exist.

@@ -3,7 +3,9 @@ import albedo_json/fields
 import albedo_model as types
 import albedo_model/cost
 import albedo_model/replay
+import albedo_openai/generated/protocol as api
 import albedo_openai/refusal
+import albedo_openai/stream_failure
 import gleam/dict.{type Dict}
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -32,19 +34,6 @@ pub opaque type State {
   )
 }
 
-type Envelope {
-  Envelope(kind: String, value: dynamic.Dynamic)
-}
-
-type Response {
-  Response(
-    id: Option(String),
-    output: List(dynamic.Dynamic),
-    usage: Option(types.Usage),
-    incomplete_reason: Option(String),
-  )
-}
-
 pub fn new(reader: cost.Reader) -> State {
   State(None, dict.new(), False, dict.new(), dict.new(), 0, reader)
 }
@@ -58,30 +47,27 @@ pub fn feed(
     True -> Error(types.InvalidEvent("response event after terminal event"))
     False ->
       case fields.event(data) {
-        Ok(#(kind, value)) -> dispatch(state, Envelope(kind, value))
+        Ok(#(kind, value)) -> dispatch(state, kind, value)
         Error(Nil) ->
-          json.parse(data, envelope_decoder())
+          json.parse(data, {
+            use event <- decode.then(api.kind_decoder())
+            decode.map(decode.dynamic, fn(value) { #(event.type_, value) })
+          })
           |> result.map_error(fn(error) {
             types.InvalidEvent(
               "invalid Responses event: " <> decoding.json_error(error),
             )
           })
-          |> result.try(dispatch(state, _))
+          |> result.try(fn(event) { dispatch(state, event.0, event.1) })
       }
   }
 }
 
-fn envelope_decoder() -> decode.Decoder(Envelope) {
-  use value <- decode.then(decode.dynamic)
-  use kind <- decode.field("type", decode.string)
-  decode.success(Envelope(kind, value))
-}
-
 fn dispatch(
   state: State,
-  envelope: Envelope,
+  kind: String,
+  value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  let Envelope(kind, value) = envelope
   use #(state, events, turn) <- result.try(dispatch_kind(state, kind, value))
   // A frame that carries usage can also carry a charge. Copilot names the
   // charge in the terminal frame.
@@ -99,8 +85,9 @@ fn dispatch_kind(
     "response.reasoning_summary_part.added" -> summary_part_added(state, value)
     "response.reasoning_summary_text.delta" ->
       reasoning_delta(state, value, "response.reasoning_summary_text.delta")
-    "response.reasoning_text.delta" ->
-      reasoning_delta(state, value, "response.reasoning_text.delta")
+    // Open Responses, which albedo's proxy speaks, names it without `_text`.
+    "response.reasoning_text.delta" | "response.reasoning.delta" ->
+      reasoning_delta(state, value, kind)
     "response.output_item.added" -> output_item_added(state, value)
     "response.function_call_arguments.delta" -> arguments_delta(state, value)
     "response.output_item.done" -> output_item_done(state, value)
@@ -120,17 +107,8 @@ fn created(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  let decoder =
-    decode.at(
-      ["response"],
-      decode.optional_field(
-        "id",
-        None,
-        decode.optional(decode.string),
-        decode.success,
-      ),
-    )
-  use id <- result.try(run(value, decoder, "response.created"))
+  use event <- result.try(run(value, api.created_decoder(), "response.created"))
+  let id = option.flatten(event.response.id)
   let #(state, events) = record_id(state, id)
   Ok(#(state, events, None))
 }
@@ -139,21 +117,15 @@ fn text_delta(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  let decoder = {
-    use output_index <- decode.optional_field(
-      "output_index",
-      None,
-      decode.optional(decode.int),
-    )
-    use item_id <- decode.optional_field(
-      "item_id",
-      None,
-      decode.optional(decode.string),
-    )
-    use content_index <- decode.optional_field("content_index", 0, decode.int)
-    use delta <- decode.field("delta", decode.string)
-    decode.success(#(output_index, item_id, content_index, delta))
-  }
+  let decoder =
+    decode.map(api.text_delta_decoder(), fn(event) {
+      #(
+        option.flatten(event.output_index),
+        option.flatten(event.item_id),
+        option.unwrap(event.content_index, 0),
+        event.delta,
+      )
+    })
   let context = "response.output_text.delta"
   let fast = {
     use #(output_index, item_id, delta) <- result.try(delta_fields(value))
@@ -174,20 +146,14 @@ fn arguments_delta(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  let decoder = {
-    use output_index <- decode.optional_field(
-      "output_index",
-      None,
-      decode.optional(decode.int),
-    )
-    use item_id <- decode.optional_field(
-      "item_id",
-      None,
-      decode.optional(decode.string),
-    )
-    use delta <- decode.field("delta", decode.string)
-    decode.success(#(output_index, item_id, delta))
-  }
+  let decoder =
+    decode.map(api.arguments_delta_decoder(), fn(event) {
+      #(
+        option.flatten(event.output_index),
+        option.flatten(event.item_id),
+        event.delta,
+      )
+    })
   let context = "response.function_call_arguments.delta"
   use #(output_index, item_id, delta) <- result.try(read(
     delta_fields(value),
@@ -217,35 +183,17 @@ fn output_item_added(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  let decoder = {
-    use output_index <- decode.optional_field(
-      "output_index",
-      None,
-      decode.optional(decode.int),
-    )
-    use #(kind, name, id, call_id) <- decode.field("item", {
-      use kind <- decode.field("type", decode.string)
-      use name <- decode.optional_field("name", "", decode.string)
-      use id <- decode.optional_field(
-        "id",
-        None,
-        decode.optional(decode.string),
-      )
-      use call_id <- decode.optional_field(
-        "call_id",
-        "",
-        decode.optional(decode.string) |> decode.map(option.unwrap(_, "")),
-      )
-      decode.success(#(kind, name, id, call_id))
-    })
-    decode.success(#(output_index, kind, name, id, call_id))
-  }
-  use #(output_index, kind, name, id, call_id) <- result.try(run(
+  use event <- result.try(run(
     value,
-    decoder,
+    api.item_added_decoder(),
     "response.output_item.added",
   ))
-  let index = option.unwrap(output_index, state.next_index)
+  let index =
+    option.unwrap(option.flatten(event.output_index), state.next_index)
+  let item = event.item
+  let id = option.flatten(item.id)
+  let name = option.unwrap(item.name, "")
+  let call_id = option.unwrap(option.flatten(item.call_id), "")
   let item_indices = case id {
     Some(id) -> dict.insert(state.item_indices, id, index)
     None -> state.item_indices
@@ -256,7 +204,7 @@ fn output_item_added(
       item_indices:,
       next_index: int.max(state.next_index, index + 1),
     )
-  case kind, name {
+  case item.type_, name {
     "function_call", name if name != "" -> {
       let call_names = dict.insert(state.call_names, index, name)
       let events = case call_id {
@@ -273,28 +221,16 @@ fn output_item_done(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  let decoder = {
-    use output_index <- decode.optional_field(
-      "output_index",
-      None,
-      decode.optional(decode.int),
-    )
-    use item <- decode.field("item", decode.dynamic)
-    use item_id <- decode.subfield(
-      ["item"],
-      decode.optional_field(
-        "id",
-        None,
-        decode.optional(decode.string),
-        decode.success,
-      ),
-    )
-    decode.success(#(output_index, item_id, item))
-  }
   let context = "response.output_item.done"
-  use #(output_index, item_id, item) <- result.try(run(value, decoder, context))
-  use index <- result.try(resolve_index(state, output_index, item_id, context))
-  let streamed_output = dict.insert(state.streamed_output, index, item)
+  use event <- result.try(run(value, api.item_done_decoder(), context))
+  use index <- result.try(resolve_index(
+    state,
+    option.flatten(event.output_index),
+    option.flatten(event.item.id),
+    context,
+  ))
+  let streamed_output =
+    dict.insert(state.streamed_output, index, event.raw_item)
   Ok(#(State(..state, streamed_output: streamed_output), [], None))
 }
 
@@ -327,10 +263,10 @@ fn summary_part_added(
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
   use index <- result.try(run(
     value,
-    decode.at(["summary_index"], decode.int),
+    api.summary_part_decoder(),
     "response.reasoning_summary_part.added",
   ))
-  case index > 0 {
+  case index.summary_index > 0 {
     True -> Ok(#(state, [types.ThinkingDelta("\n\n")], None))
     False -> Ok(#(state, [], None))
   }
@@ -341,10 +277,10 @@ fn reasoning_delta(
   value: dynamic.Dynamic,
   context: String,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  let decoder = {
-    use delta <- decode.field("delta", decode.string)
-    decode.success(types.ThinkingDelta(delta))
-  }
+  let decoder =
+    decode.map(api.reasoning_delta_decoder(), fn(event) {
+      types.ThinkingDelta(event.delta)
+    })
   let fast = fields.string(value, "delta") |> result.map(types.ThinkingDelta)
   use event <- result.try(read(fast, value, decoder, context))
   Ok(#(state, [event], None))
@@ -354,12 +290,8 @@ fn completed(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  use response <- result.try(run(
-    value,
-    decode.at(["response"], response_decoder(False)),
-    "response.completed",
-  ))
-  let #(state, started) = record_id(state, response.id)
+  use response <- result.try(run(value, terminal(False), "response.completed"))
+  let #(state, started) = record_id(state, option.flatten(response.id))
   let authoritative = case response.output {
     [] ->
       state.streamed_output
@@ -377,7 +309,7 @@ fn completed(
   }
   Ok(#(
     State(..state, terminal: True),
-    started,
+    list.append(started, served(response)),
     Some(types.Turn(
       state.response_id,
       output,
@@ -395,22 +327,24 @@ fn incomplete(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  use response <- result.try(run(
-    value,
-    decode.at(["response"], response_decoder(True)),
-    "response.incomplete",
-  ))
-  let #(state, started) = record_id(state, response.id)
-  use output <- result.try(replay_output(response.output))
-  let finish = case response.incomplete_reason {
-    Some("max_output_tokens") -> types.LengthLimit
-    Some("content_filter") -> types.ContentFiltered
-    Some(reason) -> types.OtherFinish(reason)
-    None -> types.OtherFinish("incomplete")
+  use response <- result.try(run(value, terminal(True), "response.incomplete"))
+  let #(state, started) = record_id(state, option.flatten(response.id))
+  let #(finish, output) = case option.flatten(response.incomplete_details) {
+    Some(api.IncompleteDetails("max_output_tokens")) -> #(
+      types.LengthLimit,
+      response.output,
+    )
+    Some(api.IncompleteDetails("content_filter")) -> {
+      let #(output, explanation) = split_refusals(response.output)
+      #(types.content_filtered(None, Some(explanation)), output)
+    }
+    Some(details) -> #(types.OtherFinish(details.reason), response.output)
+    None -> #(types.OtherFinish("incomplete"), response.output)
   }
+  use output <- result.try(replay_output(output))
   Ok(#(
     State(..state, terminal: True),
-    started,
+    list.append(started, served(response)),
     Some(types.Turn(
       state.response_id,
       output,
@@ -424,9 +358,50 @@ fn incomplete(
   ))
 }
 
+/// The output without its `refusal` parts, and the text of those parts. In a
+/// response a content filter ended they explain the block. The model did not
+/// say them, so they are not replayed as its words.
+fn split_refusals(
+  output: List(dynamic.Dynamic),
+) -> #(List(dynamic.Dynamic), String) {
+  let #(explanation, items) =
+    list.map_fold(output, "", fn(explanation, item) {
+      let parts =
+        decode.run(item, api.content_decoder())
+        |> result.map(fn(content) { content.content })
+        |> result.unwrap([])
+      let refusal = fn(part) {
+        decode.run(part, api.refusal_decoder())
+        |> result.map(fn(found) { found.refusal })
+      }
+      let kept = list.filter(parts, fn(part) { result.is_error(refusal(part)) })
+      let explanation =
+        explanation <> string.concat(list.filter_map(parts, refusal))
+      case kept {
+        _ if kept == parts -> #(explanation, [item])
+        [] -> #(explanation, [])
+        _ -> #(explanation, [with_content(item, kept)])
+      }
+    })
+  #(list.flatten(items), explanation)
+}
+
+fn with_content(
+  item: dynamic.Dynamic,
+  parts: List(dynamic.Dynamic),
+) -> dynamic.Dynamic {
+  decode.run(item, decode.dict(decode.string, decode.dynamic))
+  |> result.unwrap(dict.new())
+  |> dict.insert("content", dynamic.list(parts))
+  |> dict.to_list
+  |> list.map(fn(field) { #(dynamic.string(field.0), field.1) })
+  |> dynamic.properties
+}
+
 fn failed(value: dynamic.Dynamic) -> Result(a, types.Error) {
   let response =
-    decode.run(value, decode.at(["response"], decode.dynamic))
+    decode.run(value, api.failed_decoder())
+    |> result.map(fn(event) { event.response })
     |> result.unwrap(value)
   provider_failure(response, "response.failed")
 }
@@ -437,62 +412,30 @@ fn provider_error(value: dynamic.Dynamic) -> Result(a, types.Error) {
   provider_failure(value, "error")
 }
 
-/// A name a provider actually said: an empty one names nothing.
-fn said() -> decode.Decoder(String) {
-  use text <- decode.then(decode.string)
-  case string.trim(text) {
-    "" -> decode.failure(text, "non-empty string")
-    _ -> decode.success(text)
-  }
-}
-
-/// An event of an unknown shape is reported by its decode error rather than
-/// its raw payload.
+/// An event of an unknown shape is reported without its raw payload.
 fn provider_failure(
   error: dynamic.Dynamic,
   context: String,
 ) -> Result(a, types.Error) {
-  // Codex may name its failure only as a bare string or a code; neither shape,
-  // nor an unknown one, has its raw payload dumped. Messages come before codes
-  // at either level: the refusal decoder reads a message only from the nested
-  // error object, so a top-level message is preferred over a nested code.
-  let fallback =
-    decode.one_of(decode.at(["error", "message"], said()), or: [
-      decode.at(["message"], said()),
-      decode.at(["error"], said()),
-      decode.at(["error", "code"], decode.string),
-      decode.at(["code"], decode.string),
-    ])
-  let fallback = case decode.run(error, fallback) {
-    Ok(message) -> message
-    Error(errors) -> "malformed " <> context <> ": " <> string.inspect(errors)
-  }
-  Error(refusal.event(error, fallback))
+  Error(refusal.event(error, stream_failure.describe(error, context)))
 }
 
-fn response_decoder(incomplete: Bool) -> decode.Decoder(Response) {
-  use id <- decode.optional_field("id", None, decode.optional(decode.string))
-  use output <- decode.field("output", decode.list(decode.dynamic))
-  use usage <- decode.optional_field(
-    "usage",
-    None,
-    decode.optional(types.usage_decoder(
+fn terminal(incomplete: Bool) -> decode.Decoder(api.Response) {
+  let usage =
+    types.usage_decoder(
       "input_tokens",
       "output_tokens",
       "input_tokens_details",
       "output_tokens_details",
-    )),
-  )
-  use details <- decode.optional_field(
-    "incomplete_details",
-    None,
-    decode.optional(decode.at(["reason"], decode.string)),
-  )
-  case incomplete, details {
-    True, None ->
-      decode.failure(Response(id, output, usage, details), "incomplete_details")
-    _, _ -> decode.success(Response(id, output, usage, details))
-  }
+    )
+  let response =
+    api.response_decoder(usage, fn(response) {
+      case incomplete, option.flatten(response.incomplete_details) {
+        True, None -> decode.failure(response, "incomplete_details")
+        _, _ -> decode.success(response)
+      }
+    })
+  decode.map(api.terminal_decoder(response), fn(event) { event.response })
 }
 
 fn run(
@@ -516,6 +459,15 @@ fn read(
   case fast {
     Ok(read) -> Ok(read)
     Error(Nil) -> run(value, decoder, context)
+  }
+}
+
+/// The model a finished response names. `response.created` can still repeat
+/// the requested one, so only an end is believed.
+fn served(response: api.Response) -> List(types.Event) {
+  case option.flatten(response.model) {
+    Some(_) as model -> [types.Served(model, None)]
+    None -> []
   }
 }
 
@@ -545,10 +497,10 @@ fn function_calls(
     let #(index, value) = indexed_value
     use kind <- result.try(run(
       value,
-      decode.at(["type"], decode.string),
+      api.kind_decoder(),
       "response output item",
     ))
-    case kind {
+    case kind.type_ {
       "function_call" -> {
         use call <- result.try(run(
           value,

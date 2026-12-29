@@ -17,6 +17,7 @@ import (
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/tui/chat/jobnote"
+	"albedo/cli/internal/tui/chat/started"
 
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
@@ -49,6 +50,8 @@ type Renderer struct {
 	// Workspace roots the paths trace rows name.
 	workspace string
 	bodyWidth int
+	// started are the sessions drawn among the entries.
+	started started.List
 }
 
 // Relocate discards cached paths shortened against the old workspace.
@@ -83,7 +86,7 @@ func speaker(entry Entry) string {
 		return cmp.Or(entry.Speaker, "You")
 	case EntryAssistant:
 		return cmp.Or(entry.Speaker, "albedo")
-	case EntryThinking, EntryTool, EntryShell, EntryNote, EntryError, EntryCompacted, EntryTurnEnd:
+	case EntryThinking, EntryTool, EntryShell, EntryNote, EntryError, EntryCompacted, EntryTurnEnd, EntryStarted:
 		return ""
 	default:
 		return ""
@@ -585,8 +588,8 @@ func (r Renderer) renderTraceActivity(act daemon.ToolActivity, width int) []stri
 		return []string{chrome.DefaultStyles.Faint.Render(skillRow(act.Target, width))}
 	}
 	rows := []string{chrome.DefaultStyles.Faint.Render(r.traceLine(act.Kind, act.Target, isPath(act), width))}
-	if act.Kind == "display" && act.Detail != "" {
-		rows = append(rows, r.renderDisplayRows(act.Target, act.Title, act.Description, act.Detail, width)...)
+	if act.Kind == "display" && chrome.Text(act.Detail) != "" {
+		rows = append(rows, r.renderDisplayRows(act.Target, chrome.Text(act.Title), chrome.Text(act.Description), *act.Detail, width)...)
 	}
 	return rows
 }
@@ -656,11 +659,16 @@ func (r Renderer) RenderAfter(before prior, entry Entry, flags DisplayFlags, wid
 		rows = []string{r.ErrorRow(entry.Text)}
 	case EntryCompacted:
 		rows = r.renderCompactedEntry(entry, flags, width)
+	case EntryStarted:
+		rows = r.renderStarted(entry, width)
 	}
 	return strings.Join(rows, "\n")
 }
 
 func (r Renderer) renderMessageEntry(before prior, entry Entry, flags DisplayFlags, width int) []string {
+	if r.fromSubagent(entry) {
+		return r.renderSubagentMail(before, entry, flags, width)
+	}
 	var rows []string
 	if plate := r.nameplate(entry, flags, before); plate != "" {
 		rows = append(rows, plate)
@@ -673,7 +681,7 @@ func (r Renderer) renderMessageEntry(before prior, entry Entry, flags DisplayFla
 	if entry.Live {
 		render = renderGrowing
 	}
-	body := render(entry.Text, width)
+	body := render(r.linked(entry), width)
 	if entry.IsPersonMessage() {
 		body = r.foldTall(entry, body)
 	}
@@ -683,6 +691,34 @@ func (r Renderer) renderMessageEntry(before prior, entry Entry, flags DisplayFla
 	}
 	if entry.Skill != nil {
 		rows = append(rows, MarkChrome+chrome.DefaultStyles.Faint.Render(skillRow(entry.Skill.Name, width)))
+	}
+	return rows
+}
+
+// fromSubagent reports whether entry is a letter from a child of this session.
+// A child says most things in plain messages, which only the list of started
+// sessions tells apart from another agent's; a peer on it has no parent.
+func (r Renderer) fromSubagent(entry Entry) bool {
+	if entry.MailAnswer {
+		return true
+	}
+	sender, ok := r.started.Find(entry.SenderSessionID)
+	return ok && sender.ParentID != nil
+}
+
+// renderSubagentMail is one row naming the sender, which opens to the letter.
+func (r Renderer) renderSubagentMail(before prior, entry Entry, flags DisplayFlags, width int) []string {
+	key := EntryKey(entry)
+	toggle := toggleClosed
+	if r.open[key] {
+		toggle = toggleOpen
+	}
+	entry.MailKind = "" // the row says it is mail
+	meta := nameplateMeta(entry, flags, before)
+	label := strings.Join(append([]string{toggle + "received mail from " + strings.ToLower(speaker(entry))}, meta...), " · ")
+	rows := []string{r.foldRow(key, ansi.Truncate(label, width, "…"))}
+	if r.open[key] {
+		rows = append(rows, renderCopyable(entry.Text, width))
 	}
 	return rows
 }
@@ -810,7 +846,7 @@ func Compact(entry Entry, flags DisplayFlags) bool {
 		return !flags.Tools && len(entry.Images) == 0
 	case EntryThinking:
 		return !flags.Thinking
-	case EntryUser, EntryAssistant, EntryShell, EntryNote, EntryError, EntryCompacted, EntryTurnEnd:
+	case EntryUser, EntryAssistant, EntryShell, EntryNote, EntryError, EntryCompacted, EntryTurnEnd, EntryStarted:
 		return false
 	}
 	return false
@@ -847,7 +883,7 @@ func LaneOf(entry Entry) Lane {
 		return laneYou
 	case EntryAssistant, EntryTurnEnd, EntryError:
 		return laneAgent
-	case EntryTool, EntryThinking, EntryShell:
+	case EntryTool, EntryThinking, EntryShell, EntryStarted:
 		return LaneBusy
 	case EntryNote, EntryCompacted:
 		return LaneNone
@@ -970,14 +1006,20 @@ func (r Renderer) LiveBody(rows []string, entry Entry, piece string, faint bool)
 }
 
 // Settle is the rows entry settles after before: none for a compact entry,
-// whose burst waits for what ends it, else the burst it ends, then itself.
+// whose burst waits for what ends it, else the burst it ends, the sessions
+// started since the entry before, then itself. older says entries from before
+// the first of before are still to load.
 // head indexes the entry's first row.
-func (r Renderer) Settle(before []Entry, entry Entry, flags DisplayFlags) (rows []string, head int) {
+func (r Renderer) Settle(before []Entry, older bool, entry Entry, flags DisplayFlags) (rows []string, head int) {
 	if Compact(entry, flags) {
 		return nil, 0
 	}
 	if burst := TrailingBurst(before, flags); len(burst) > 0 {
 		rows = r.BurstBlock(before[:len(before)-len(burst)], burst, flags)
+	}
+	if sessions, ok := r.startedEntry(before, entry.Timestamp, older, flags); ok {
+		block, _ := r.Block(before, sessions, flags)
+		rows, before = append(rows, block...), append(slices.Clip(before), sessions)
 	}
 	block, at := r.Block(before, entry, flags)
 	return append(rows, block...), len(rows) + at
@@ -1031,4 +1073,106 @@ func (r Renderer) FitTextWidth(available int) int {
 func (r Renderer) RowBody(row string) string {
 	plain := ansi.Strip(row)
 	return ansi.Cut(plain, r.RailWidth(), ansi.StringWidth(plain))
+}
+
+// Started is the sessions drawn among the entries.
+func (r Renderer) Started() started.List { return r.started }
+
+// ShowStarted draws sessions among the entries. It reports whether a row came,
+// went or moved, so that settled rows have to be laid out again.
+func (r Renderer) ShowStarted(sessions []daemon.StartedSession) (Renderer, bool) {
+	next := r.started.Update(sessions)
+	moved := !r.started.SamePlaces(next)
+	r.started = next
+	return r, moved
+}
+
+// linked is an entry's text with the links to sessions in a reply written as
+// they stand now.
+func (r Renderer) linked(entry Entry) string {
+	if entry.Kind != EntryAssistant {
+		return entry.Text
+	}
+	return r.started.Link(entry.Text)
+}
+
+// SelectStarted puts the keyboard on the row of session id, or on none for "".
+func (r Renderer) SelectStarted(id string) Renderer {
+	r.started = r.started.Select(id)
+	return r
+}
+
+// TickStarted moves the rows of working sessions on by one frame.
+func (r Renderer) TickStarted() Renderer {
+	r.started = r.started.Tick()
+	return r
+}
+
+// startedEntry stands for the rows of the sessions started after before and
+// ahead of until. It is drawn like any entry and never kept in the history.
+// With older entries still to load, sessions from before the first one held are
+// left out, since their place is not loaded.
+func (r Renderer) startedEntry(before []Entry, until int64, older bool, flags DisplayFlags) (Entry, bool) {
+	if r.started.Empty() || until <= 0 {
+		return Entry{}, false
+	}
+	from, placed := int64(0), false
+	for _, entry := range slices.Backward(before) {
+		if !Compact(entry, flags) && entry.Timestamp > 0 {
+			from, placed = entry.Timestamp, true
+			break
+		}
+	}
+	if !placed && older {
+		return Entry{}, false
+	}
+	found := r.started.Between(from, until)
+	if len(found) == 0 {
+		return Entry{}, false
+	}
+	return Entry{Kind: EntryStarted, started: found}, true
+}
+
+const untilNow = int64(1<<63 - 1)
+
+// TrailingStarted is entries followed by the sessions started since the last
+// of them, with those sessions' rows.
+func (r Renderer) TrailingStarted(entries []Entry, older bool, flags DisplayFlags) ([]Entry, []string) {
+	entry, ok := r.startedEntry(entries, untilNow, older, flags)
+	if !ok {
+		return entries, nil
+	}
+	rows, _ := r.Block(entries, entry, flags)
+	return append(slices.Clip(entries), entry), rows
+}
+
+func (r Renderer) renderStarted(entry Entry, width int) []string {
+	rows := make([]string, 0, len(entry.started))
+	for _, session := range entry.started {
+		rows = append(rows, r.startedRow(session, width))
+	}
+	return rows
+}
+
+func (r Renderer) startedRow(session daemon.StartedSession, width int) string {
+	return MarkChrome + RowAction{VerbSession, session.ID}.mark() + r.started.Row(session, width)
+}
+
+const startedMark = "\x1b_albedo:" + VerbSession + ":"
+
+// RedrawStarted is row drawn again as its session now stands, when it is the
+// row of a started session. The row keeps its place: a session is always one row.
+func (r Renderer) RedrawStarted(row string) (string, bool) {
+	if !strings.Contains(row, startedMark) {
+		return row, false
+	}
+	act, ok := ActionOf(row)
+	if !ok || act.Verb != VerbSession {
+		return row, false
+	}
+	session, ok := r.started.Find(act.Key)
+	if !ok {
+		return row, false
+	}
+	return r.Rail(LaneBusy) + r.startedRow(session, r.TextWidth()), true
 }

@@ -140,7 +140,7 @@ func (m *ChatModel) turnDetail(end transcript.Mood) string {
 			if end != transcript.MoodFailed && m.notifyMode == notifyOn {
 				return notifyText(replyPreview(e.Text), notifyPreviewLimit)
 			}
-		case transcript.EntryThinking, transcript.EntryTool, transcript.EntryShell, transcript.EntryNote, transcript.EntryCompacted:
+		case transcript.EntryThinking, transcript.EntryTool, transcript.EntryShell, transcript.EntryNote, transcript.EntryCompacted, transcript.EntryStarted:
 		}
 	}
 	return ""

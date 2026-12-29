@@ -227,8 +227,8 @@ func (f *propMoveSource) List(_ context.Context, p string) (daemon.FolderList, e
 //nolint:nilnil // nil repo with nil error represents a folder outside any repository
 func (f *propMoveSource) Repo(_ context.Context, _ string) (*daemon.Repo, error) { return nil, nil }
 
-func (f *propMoveSource) Preview(_ context.Context, p string) (daemon.FolderPreview, error) {
-	return daemon.FolderPreview{Path: p}, nil
+func (f *propMoveSource) Preview(_ context.Context, _ string) (daemon.FolderPreview, error) {
+	return daemon.FolderPreview{}, nil
 }
 func (f *propMoveSource) Sessions(_ context.Context) ([]daemon.Session, error) { return nil, nil }
 func (f *propMoveSource) Move(_ context.Context, id, workspace string) (daemon.Session, error) {

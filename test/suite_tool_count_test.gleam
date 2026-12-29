@@ -1,8 +1,8 @@
 //// The session tool count: committed tool results only, per session, and a
 //// message that merely mentions the packed tag does not count.
 
-import albedo/history/conversation
-import albedo/history/tool_count
+import albedo/records/history/conversation
+import albedo/records/history/tool_count
 import albedo_model as types
 import albedo_sdk/session_info
 import albedo_sdk/store

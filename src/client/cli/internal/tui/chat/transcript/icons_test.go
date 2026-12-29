@@ -18,7 +18,7 @@ func TestCallGlyphFollowsIcons(t *testing.T) {
 	for _, c := range []struct {
 		act  daemon.ToolActivity
 		want string
-	}{{daemon.ToolActivity{OK: &ok}, "Y"}, {daemon.ToolActivity{OK: &failed}, "N"}, {daemon.ToolActivity{}, "?"}} {
+	}{{daemon.ToolActivity{Ok: &ok}, "Y"}, {daemon.ToolActivity{Ok: &failed}, "N"}, {daemon.ToolActivity{}, "?"}} {
 		if got := callGlyph(c.act); !strings.Contains(got, c.want) {
 			t.Errorf("callGlyph = %q, want %q", got, c.want)
 		}

@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 
 	"github.com/charmbracelet/x/ansi"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/tui/chat/transcript"
 )
 
@@ -57,7 +60,7 @@ func (m *ChatModel) currentActivityRows() []PageRow {
 		shown := min(len(m.progressOrder), 3)
 		for i := len(m.progressOrder) - 1; i >= len(m.progressOrder)-shown; i-- {
 			p := m.progressByCallID[m.progressOrder[i]]
-			rows = append(rows, PageRow{Text: activityLabel(p.Name, p.Title), Tone: ToneActive})
+			rows = append(rows, PageRow{Text: activityLabel(p.Name, chrome.Text(p.Title)), Tone: ToneActive})
 		}
 		if extra := len(m.progressOrder) - shown; extra > 0 {
 			rows = append(rows, PageRow{Text: fmt.Sprintf("+%d active calls", extra), Tone: ToneActive})
@@ -93,7 +96,7 @@ func (m *ChatModel) activityCount() int {
 }
 
 // Python status is an invocation outcome, never a subprocess exit-code verdict.
-func activityResult(e transcript.Entry) (string, PageTone) {
+func activityResult(e transcript.Entry) (string, string) {
 	if e.ToolName == "python" {
 		var result struct {
 			Status string `json:"status"`
@@ -241,18 +244,41 @@ func (l liveStatus) restore(m *ChatModel) {
 	m.settledToolLabel, m.ThoughtProgressText = l.label, l.thought
 }
 
-// sidebarGlance separates the total activity count from its visible rows.
-type sidebarGlance struct {
-	PageGlance
+// agentsGlance is the extension glance of the session's open children, and
+// activityGlance the suite's own section (albedo-suite).
+const (
+	agentsGlance   = "agents"
+	activityGlance = "activity"
+)
 
-	total int
+// suiteGlances orders upstream's sidebar sections as the suite lists them:
+// agents after background jobs, then the session's activity.
+func (m *ChatModel) suiteGlances(glances []PageGlance) []PageGlance {
+	if at := slices.IndexFunc(glances, func(g PageGlance) bool { return g.Title == agentsGlance }); at >= 0 {
+		agents := glances[at]
+		glances = append(slices.Delete(glances, at, at+1), agents)
+	}
+	if rows := m.activityRows(); len(rows) > 0 {
+		glances = append(glances, PageGlance{Title: activityGlance, Rows: rows})
+	}
+	return glances
 }
 
-func (g sidebarGlance) count() int { return max(g.total, len(g.Rows)) }
+// glanceCount is how many rows a section stands for. The activity section
+// counts the whole session's calls, not only the ones it lists.
+func (m *ChatModel) glanceCount(g PageGlance) int {
+	if g.Title == activityGlance && g.Extension == "" {
+		return max(m.activityCount(), len(g.Rows))
+	}
+	return len(g.Rows)
+}
 
-// agentsGlance is the extension glance of the session's open children
-// (albedo-suite), which the sidebar lists under background jobs.
-const agentsGlance = "agents"
+// ownSidebarRows is every row the client itself adds to the sidebar, and the
+// activity count, so the frame cache notices any of them change.
+func (m *ChatModel) ownSidebarRows() []PageRow {
+	count := PageRow{Text: strconv.Itoa(m.activityCount())}
+	return slices.Concat(m.jobRows(), []PageRow{count}, m.activityRows())
+}
 
 // drawnSidebar is the sidebar the frame draws: only one the last layout made
 // room for, so glances that appear between layouts (the suite's activity

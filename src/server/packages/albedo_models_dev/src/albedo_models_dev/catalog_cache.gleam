@@ -9,12 +9,12 @@ import albedo_file/revision.{type Revision, Revision} as file_revision
 import albedo_models_dev/catalog.{
   type Candidate, type IndexedModel, type Provider,
 }
+import albedo_models_dev/catalog_prices.{type Prices}
 import albedo_process/pinned
 import albedo_sdk/cached_fetch
 import albedo_sdk/settings_store
 import gleam/bit_array
 import gleam/dict.{type Dict}
-import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/erlang/atom
 import gleam/option.{type Option, None, Some}
@@ -40,11 +40,6 @@ pub type Parsed =
 type Entry {
   Entry(revision: Revision, parsed: Parsed, prices: Option(Prices))
 }
-
-/// Each model's models.dev `cost` object, JSON-decoded, by provider id and
-/// model id. A model without one is absent: its price is unknown.
-pub type Prices =
-  Dict(#(String, String), Dynamic)
 
 fn entries() -> pinned.Pinned(Entry) {
   pinned.new("albedo_models_dev/catalog_cache")
@@ -154,7 +149,7 @@ fn reprice(catalog: String, revision: Revision) -> Result(Prices, String) {
           use prices <- result.map(
             cached_fetch.isolated(what, fn() {
               settings_store.read_json(catalog)
-              |> result.map(price_index)
+              |> result.map(catalog_prices.index)
               |> result.unwrap(dict.new())
               |> Ok
             }),
@@ -200,7 +195,7 @@ fn parse(catalog: String, revision: Revision) -> Result(Nil, String) {
     Ok(decoded) -> {
       use prepared <- result.map(catalog.prepare(decoded))
       let parsed = #(prepared.index, prepared.providers)
-      let prices = price_index(decoded)
+      let prices = catalog_prices.index(decoded)
       let current = retrim(catalog, prepared.replacement, revision)
       save_index(catalog, current, parsed, prices)
       pinned.put(entries(), catalog, Entry(current, parsed, Some(prices)))
@@ -284,7 +279,7 @@ fn saved_index(revision: Revision) -> Decoder(#(Parsed, Option(Prices))) {
       use prices <- decode.optional_field(
         4,
         None,
-        decode.map(prices_decoder(), Some),
+        decode.map(catalog_prices.decoder(), Some),
       )
       decode.success(#(#(index, providers), prices))
     }
@@ -299,39 +294,6 @@ fn saved_index(revision: Revision) -> Decoder(#(Parsed, Option(Prices))) {
       })
     _, _ -> decode.failure(#(#(dict.new(), dict.new()), None), "current index")
   }
-}
-
-fn prices_decoder() -> Decoder(Prices) {
-  decode.dict(
-    {
-      use provider <- decode.field(0, decode.string)
-      use model <- decode.field(1, decode.string)
-      decode.success(#(provider, model))
-    },
-    decode.dynamic,
-  )
-}
-
-/// Every model's `cost` object, keyed as the catalog names provider and
-/// model. Models without an object `cost` are left out.
-fn price_index(decoded: Dynamic) -> Prices {
-  let object = decode.dict(decode.string, decode.dynamic)
-  let providers = decode.run(decoded, object) |> result.unwrap(dict.new())
-  dict.fold(providers, dict.new(), fn(prices, provider, raw) {
-    let models =
-      decode.run(raw, decode.at(["models"], object))
-      |> result.unwrap(dict.new())
-    dict.fold(models, prices, fn(prices, model, raw) {
-      case decode.run(raw, decode.at(["cost"], decode.dynamic)) {
-        Ok(cost) ->
-          case decode.run(cost, object) {
-            Ok(_) -> dict.insert(prices, #(provider, model), cost)
-            Error(_) -> prices
-          }
-        Error(_) -> prices
-      }
-    })
-  })
 }
 
 fn index_decoder() -> Decoder(Dict(String, List(Candidate))) {

@@ -7,15 +7,16 @@
 //// model and replayed through the real state functions.
 
 import albedo/observation/events as view
+import albedo/observation/session_activity
+import albedo/records/turn
 import albedo/runtime
-import albedo/session/session_activity
 import albedo/session/session_state
-import albedo/session/turn
 import albedo/support/session_state_fixture
 import albedo_clock
 import albedo_model as types
 import albedo_sdk/compaction
 import albedo_sdk/session_info
+import albedo_wire/sessions
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -236,6 +237,7 @@ fn run_of(run: RunModel) -> turn.Run {
     started: None,
     cut_off: [],
     opened: True,
+    opened_at_us: None,
     compaction: case run.compaction {
       True ->
         Some(compaction.Progress(
@@ -255,7 +257,7 @@ fn report() -> turn.CompactionReport {
   turn.CompactionReport(
     selection_applied: False,
     effective_strategy: None,
-    state: "idle",
+    state: sessions.CompactionResultStateUnchanged,
     observation: None,
     failure: None,
   )
@@ -286,11 +288,29 @@ fn with_run(
       0 -> 0
       ms -> now + ms
     },
-    suite: session_state.Suite(
-      composing_context: model.composing,
-      awaiting_person: model.kernel_blocked,
-    ),
+    composing_context: model.composing,
   )
+  |> held(model)
+}
+
+/// The sticky block as the actor arms it. The person acting again must lift
+/// it, and must not cut a timed retry short.
+fn held(
+  state: session_state.State(Nil),
+  model: Model,
+) -> session_state.State(Nil) {
+  case model.kernel_blocked {
+    True -> {
+      let state = session_state.hold_queue(state, kernel_error)
+      assert session_state.release_hold(state).blocked_until == 0
+      state
+    }
+    False -> {
+      assert session_state.release_hold(state).blocked_until
+        == state.blocked_until
+      state
+    }
+  }
 }
 
 /// The session is blocked while the kernel is blocked or its retry wait has
@@ -339,9 +359,13 @@ pub type Summary {
   )
 }
 
+fn phase_name(status: session_activity.Status) -> String {
+  sessions.session_status_phase_to_string(view.status(status).phase)
+}
+
 fn summarize(status: session_activity.Status) -> Summary {
   Summary(
-    phase: session_activity.phase_name(status.phase),
+    phase: phase_name(status),
     run_id: status.run_id,
     interrupt_requested: status.interrupt_requested,
     blocking_reason: status.blocking_reason,
@@ -379,19 +403,20 @@ fn model_summary(model: Model) -> Summary {
 fn base_state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
   let info =
     session_info.Info(
-      "fixture",
-      "fixture",
-      home,
-      "fixture",
-      "fixture-model",
-      types.ChatCompletions,
-      session_info.Idle,
-      None,
-      None,
-      False,
-      None,
-      None,
-      None,
+      id: "fixture",
+      title: "fixture",
+      cwd: home,
+      provider: "fixture",
+      model: "fixture-model",
+      protocol: types.ChatCompletions,
+      stage: session_info.Idle,
+      last_assistant_at: None,
+      effort: None,
+      fast: False,
+      cyber_access: None,
+      prompts: None,
+      assistant_name: None,
+      tier: None,
     )
   session_state.State(
     ..session_state_fixture.state(home, host, info),
@@ -454,7 +479,9 @@ fn document_decoder() -> decode.Decoder(Document) {
 }
 
 fn decode_document(status: session_activity.Status) -> Document {
-  case json.parse(json.to_string(view.status(status)), document_decoder()) {
+  let text =
+    view.status(status) |> sessions.encode_session_status |> json.to_string
+  case json.parse(text, document_decoder()) {
     Ok(document) -> document
     Error(_) -> panic as { "the status document does not decode" }
   }
@@ -561,7 +588,7 @@ fn status_invariants(
 ) -> Nil {
   let model = replay(events)
   let status = status_of(base, model, albedo_clock.monotonic_ms())
-  let phase = session_activity.phase_name(status.phase)
+  let phase = phase_name(status)
   let holds = model.booting || model.workspace_reset || model.holding_failure
   // Idle means the session has nothing to do: no run and no hold.
   case phase, model.run, holds {

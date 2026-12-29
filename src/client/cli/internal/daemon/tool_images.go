@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -31,13 +30,11 @@ func (c *ChatClient) ReadImage(ctx context.Context, image ImageMetadata) ([]byte
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	data, err := c.conn.binding().requestBytes(ctx, operation{
+	data, err := c.conn.binding().readImageBody(ctx, operation{
 		Name: "read tool image", Policy: readRecovery,
-		Headers: http.Header{"Accept": {"image/png, image/jpeg, image/webp"}},
-		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-			return protocol.NewGetHistoryImageRequest(base, c.agentID, entry, field, params)
-		},
-	}, responseLimits{successStatus: http.StatusOK, bodyBytes: MaxPreviewImageBytes, errorBytes: 64 * 1024})
+		Headers:      http.Header{"Accept": {"image/png, image/jpeg, image/webp"}},
+		BuildRequest: protocol.NewGetHistoryImageRequest(c.agentID, entry, field, params),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +42,37 @@ func (c *ChatClient) ReadImage(ctx context.Context, image ImageMetadata) ([]byte
 		return nil, fieldError("image byte count")
 	}
 	return data, nil
+}
+
+// readImageBody is requestBytes for a body past its 1 MiB limit, with the same
+// authentication and one recovery.
+func (b *endpointBinding) readImageBody(ctx context.Context, op operation) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
+		req, snapshot, err := b.prepareOperationRequest(ctx, op, nil)
+		if err != nil {
+			return nil, err
+		}
+		data, err := b.fetchImage(req)
+		if err == nil {
+			return data, nil
+		}
+		recovered, retryErr := b.retryOrJoinCanceled(ctx, op, snapshot, err, attempt)
+		if !recovered {
+			return nil, retryErr
+		}
+	}
+}
+
+func (b *endpointBinding) fetchImage(req *http.Request) ([]byte, error) {
+	res, err := b.client().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return nil, readHTTPError(res)
+	}
+	return readBounded(res.Body, MaxPreviewImageBytes)
 }
 
 // imageResource is the history entry, image field and request parameters a

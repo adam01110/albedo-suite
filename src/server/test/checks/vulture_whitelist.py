@@ -14,7 +14,7 @@ from pydantic import BaseModel
 import albedo_api
 import albedo_cells
 import albedo_lsp
-import albedo_spill
+import albedo_protocol
 from albedo_plugins import (
     agents,
     artifacts,
@@ -84,7 +84,6 @@ def _framework_and_api_symbols(
         python_api.attach_image,
         # Types referenced by stringified typing.cast("...", ...) calls (TC006)
         albedo_api.PythonPlugin,
-        albedo_spill._SpillCodec,
         # Protobuf field-type constants exercised by cua_spaces tests
         cua_spaces.UINT64,
         cua_spaces.UINT32,
@@ -131,10 +130,13 @@ def _framework_and_api_symbols(
         discord.Discord.fetch_media,
         discord.Discord.reveal,
         discord.Discord.react,
+        discord.Discord.edit,
+        discord.Discord.delete,
         files.Files.cat,
         files.Files.ls,
         files.Files.edit,
         imagegen.Imagegen.generate,
+        imagegen.Imagegen.providers,
         lcm.Lcm.grep,
         lcm.Lcm.expand,
         macos_messages.PLATFORMS,
@@ -151,6 +153,7 @@ def _framework_and_api_symbols(
         photon.Photon.send_file,
         photon.Photon.reply_file,
         questions.Questions.dismiss,
+        questions.Questions.suggest,
         remote.Remote.configure,
         run.Job.stage_outcomes,
         transcript.Transcript.grep,
@@ -166,6 +169,9 @@ def _framework_and_api_symbols(
         # Public Record / dataclass fields read by the model or daemon wire JSON
         agent.started_by,
         agent.last_active,
+        agent.retry_error,
+        agent.retry_at_ms,
+        agent.retry_attempt,
         artifact.versions,
         artifact.created_at,
         artifact.updated_at,
@@ -193,11 +199,15 @@ def _framework_and_api_symbols(
 
 
 def _external_wire_fields(
-    node: observation.Node, command: commands.CommandSummary
+    node: observation.Node,
+    command: commands.CommandSummary,
+    execute: albedo_protocol.Execute,
 ) -> tuple[object, ...]:
     # capture_frames copies these AX properties through a runtime-selected key.
-    # The SDK also publishes userTurn for callers of Commands.catalog.
+    # The SDK also publishes userTurn for callers of Commands.catalog. The
+    # daemon sends max_edge in every execute frame; the kernel only checks it.
     return (
+        execute["max_edge"],
         node["disabled"],
         node["checked"],
         node["readonly"],

@@ -2,11 +2,17 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +20,44 @@ import (
 	"unicode/utf8"
 
 	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/platform/archive"
 )
+
+type PreviewItem struct {
+	Type    string
+	Preview string
+}
+type SessionPreview struct {
+	Items   []PreviewItem
+	Session *Session
+}
+
+func GetSessionPreview(ctx context.Context, conn *Connection, id string, limit int) (SessionPreview, error) {
+	params := protocol.GetSessionParams{Tail: new(int64(min(200, max(0, limit))))}
+	session, err := requestSession(ctx, conn, id, operation{Name: "read session preview", BuildRequest: protocol.NewGetSessionRequest(id, &params), Policy: readRecovery})
+	if err != nil {
+		return SessionPreview{}, err
+	}
+	items, err := previewItems(ctx, conn, id, session.wire.History.Items)
+	return SessionPreview{Items: items, Session: &session}, err
+}
+
+func previewItems(ctx context.Context, conn *Connection, id string, entries []protocol.HistoryEntry) ([]PreviewItem, error) {
+	// Long tool results arrive as references, read in full like the chat's.
+	events, err := readHistoryEvents(ctx, conn, id, entries)
+	if err != nil {
+		return nil, err
+	}
+	items := []PreviewItem{}
+	for _, event := range events {
+		text := event.Text
+		if event.Type == EventTool {
+			text = event.ToolName + ": " + event.ToolResult
+		}
+		items = append(items, PreviewItem{Type: string(event.Type), Preview: text})
+	}
+	return items, nil
+}
 
 type HistoryPage struct {
 	Older  string
@@ -51,32 +94,27 @@ func (c *ChatClient) historyPage(ctx context.Context, params protocol.GetHistory
 	if len(wire.Items) > 0 {
 		page.Before = wire.Items[0].Position
 	}
-	entries, err := decodeHistoryEntries(wire.Items)
-	if err != nil {
-		return nil, err
-	}
-	entries, err = hydrateHistory(ctx, c.conn, c.agentID, entries)
-	if err != nil {
-		return nil, err
-	}
-	page.Events, err = historyEvents(entries)
+	page.Events, err = readHistoryEvents(ctx, c.conn, c.agentID, wire.Items)
 	return page, err
 }
 
+// readHistoryEvents turns stored entries into events, reading the content they
+// only refer to.
+func readHistoryEvents(ctx context.Context, conn *Connection, session string, entries []protocol.HistoryEntry) ([]StreamEvent, error) {
+	decoded, err := decodeHistoryEntries(entries)
+	if err != nil {
+		return nil, err
+	}
+	hydrated, err := hydrateHistory(ctx, conn, session, decoded)
+	if err != nil {
+		return nil, err
+	}
+	return historyEvents(hydrated)
+}
+
 func readHistory(ctx context.Context, conn *Connection, session string, params protocol.GetHistoryParams) (protocol.HistoryPage, error) {
-	var wire protocol.HistoryPage
-	err := executeRead(ctx, conn, operation{Name: "read history", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetHistoryRequest(base, session, &params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &wire); err != nil {
-			return err
-		}
-		if wire.Items == nil || len(wire.Items) > 200 || wire.HighWater < 0 {
-			return fieldError("history")
-		}
-		return nil
-	})
-	return wire, err
+	return requestJSON(ctx, conn, operation{Name: "read history", BuildRequest: protocol.NewGetHistoryRequest(session, &params), Policy: readRecovery},
+		expect("history", func(wire protocol.HistoryPage) bool { return len(wire.Items) <= 200 && wire.HighWater >= 0 }))
 }
 
 // historyPart is one decoded content part. Decoding once lets reference
@@ -167,6 +205,7 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 		event.Speaker = wire.Mail.SenderLabel
 		event.MailKind = wire.Mail.Kind
 		event.SenderSessionID = value(wire.Mail.SenderSessionID)
+		event.MailAnswer = wire.Mail.Answer
 	}
 	keep, err := applyHistoryEntryKind(&event, wire)
 	if err != nil || !keep {
@@ -183,7 +222,7 @@ func applyHistoryPart(event *StreamEvent, text *strings.Builder, part historyPar
 		return applyHistoryJSONPart(event, part)
 	case "image":
 		if part.Image != nil {
-			event.Images = append(event.Images, ImageMetadata{MimeType: ImageMimeType(part.Image.MimeType), Width: int(part.Image.Width), Height: int(part.Image.Height), Bytes: int(part.Image.OriginalBytes), Reference: part.Image.Reference.URL})
+			event.Images = append(event.Images, ImageMetadata{MimeType: part.Image.MimeType, Width: int(part.Image.Width), Height: int(part.Image.Height), Bytes: int(part.Image.OriginalBytes), Reference: part.Image.Reference.URL})
 		}
 	case "trace":
 		event.ToolTrace = ParseToolTrace(part.Trace)
@@ -205,19 +244,19 @@ func applyHistoryJSONPart(event *StreamEvent, part historyPart) error {
 	case "result":
 		applyHistoryResultPart(event, part.Value)
 	case "elapsed_ms":
-		_ = json.Unmarshal(part.Value, &event.ElapsedMs)
+		return unmarshalHistoryField(part.Value, &event.ElapsedMs, "history "+part.Field)
 	case "origin":
-		return unmarshalHistoryString(part.Value, &event.Origin, "history origin")
+		return unmarshalHistoryField(part.Value, &event.Origin, "history origin")
 	case "speaker":
-		return unmarshalHistoryString(part.Value, &event.Speaker, "history speaker")
+		return unmarshalHistoryField(part.Value, &event.Speaker, "history speaker")
 	case "skill":
-		applyHistorySkillPart(event, part.Value)
+		return applyHistorySkillPart(event, part.Value)
 	case "shell_command":
 		return applyHistoryShellCommandPart(event, part.Value)
 	case "strategy":
-		_ = json.Unmarshal(part.Value, &event.Strategy)
+		return unmarshalHistoryField(part.Value, &event.Strategy, "history "+part.Field)
 	case "evicted_entries":
-		_ = json.Unmarshal(part.Value, &event.Evicted)
+		return unmarshalHistoryField(part.Value, &event.Evicted, "history "+part.Field)
 	}
 	return nil
 }
@@ -231,18 +270,22 @@ func applyHistoryResultPart(event *StreamEvent, raw json.RawMessage) {
 	event.ToolResult = string(raw)
 }
 
-func unmarshalHistoryString(raw json.RawMessage, target *string, fieldName string) error {
+func unmarshalHistoryField(raw json.RawMessage, target any, fieldName string) error {
 	if err := json.Unmarshal(raw, target); err != nil {
 		return fieldError(fieldName)
 	}
 	return nil
 }
 
-func applyHistorySkillPart(event *StreamEvent, raw json.RawMessage) {
+func applyHistorySkillPart(event *StreamEvent, raw json.RawMessage) error {
 	var load SkillLoad
-	if json.Unmarshal(raw, &load) == nil && load.Name != "" {
+	if err := json.Unmarshal(raw, &load); err != nil {
+		return fieldError("history skill")
+	}
+	if load.Name != "" {
 		event.Skill = &load
 	}
+	return nil
 }
 
 func applyHistoryShellCommandPart(event *StreamEvent, raw json.RawMessage) error {
@@ -360,12 +403,16 @@ func readEntryContents(ctx context.Context, conn *Connection, session string, en
 		fields:    map[string]map[string][]byte{},
 		complete:  map[string]map[string]bool{},
 	}
-	err = walkPages(func(next *string) (protocol.EntryContentBatch, *string, error) {
-		params.Next = next
-		return fetchContentBatchPage(ctx, conn, session, &params)
-	}, collector.consumePage, "repeated content page")
-	if err != nil {
-		return nil, err
+	op := operation{Name: "read history content", BuildRequest: protocol.NewGetHistoryContentBatchRequest(session, &params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.EntryContentBatch) *string { return page.Next }) {
+		if err != nil {
+			return nil, err
+		}
+		for _, part := range page.Parts {
+			if err := collector.consumePart(part); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := collector.verifyComplete(); err != nil {
 		return nil, err
@@ -395,33 +442,11 @@ func normalizeContentEntries(entries []string) ([]string, map[string]bool, error
 	return names, requested, nil
 }
 
-func fetchContentBatchPage(ctx context.Context, conn *Connection, session string, params *protocol.GetHistoryContentBatchParams) (protocol.EntryContentBatch, *string, error) {
-	var page protocol.EntryContentBatch
-	err := executeRead(ctx, conn, operation{Name: "read history content", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetHistoryContentBatchRequest(base, session, params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		return decodeRequired(data, &page)
-	})
-	return page, page.Next, err
-}
-
 type contentBatchCollector struct {
 	requested map[string]bool
 	fields    map[string]map[string][]byte
 	complete  map[string]map[string]bool
 	total     int
-}
-
-func (collector *contentBatchCollector) consumePage(page protocol.EntryContentBatch) error {
-	if page.Parts == nil {
-		return fieldError("content parts")
-	}
-	for _, part := range page.Parts {
-		if err := collector.consumePart(part); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (collector *contentBatchCollector) consumePart(part protocol.EntryContentBatchPart) error {
@@ -561,10 +586,11 @@ func expandReference(part historyPart, fields map[string][]byte) (historyPart, e
 	}
 }
 
-type ContextSection struct {
-	ID, Label, Kind, Source, Preview string
-	ItemCount, ByteCount, Pages      int
-}
+type (
+	ContextSection = protocol.ContextSection
+	ContextPage    = protocol.ContextSectionPage
+)
+
 type CompactionState struct {
 	TriggerTokens, InputLimitTokens, ProviderInputTokens, ProviderCachedInputTokens, BeforeItems, AfterItems *int
 	Strategy, Source                                                                                         string
@@ -575,35 +601,29 @@ type CompactionState struct {
 
 // Size is how many tokens something takes, in the two parts the daemon keeps
 // apart: what a provider measured and what was estimated for the rest.
-type Size struct {
-	Tokens    int
-	Measured  *MeasuredSize
-	Estimated *EstimatedSize
-}
+type (
+	Size = protocol.Size
+	// MeasuredSize is a provider's number: counted for this very request by its
+	// count endpoint (SizeCounted), or taken from the usage it reported for
+	// earlier calls.
+	MeasuredSize = protocol.SizeMeasured
+	// EstimatedSize is albedo's estimate from lengths, with the correction it
+	// learned from the route's reported usage, nil when it had none.
+	EstimatedSize = protocol.SizeEstimated
+	// SizeCorrection is provider tokens per thousand estimated ones. A
+	// provisional one rests on Reports reports; a SizeCalibrated one is a moving
+	// average over the route's reports.
+	SizeCorrection = protocol.SizeCorrection
+)
 
-// MeasuredSize is a provider's number: counted for this very request by its
-// count endpoint (Counted), or taken from the usage it reported for earlier
-// calls.
-type MeasuredSize struct {
-	Tokens  int
-	Counted bool
-}
-
-// EstimatedSize is albedo's estimate from lengths, with the correction it
-// learned from the route's reported usage, nil when it had none.
-type EstimatedSize struct {
-	Tokens     int
-	Correction *SizeCorrection
-}
-
-// SizeCorrection is provider tokens per thousand estimated ones. A
-// provisional one rests on Reports reports; a calibrated one is a moving
-// average over the route's reports.
-type SizeCorrection struct {
-	PerMille   int
-	Calibrated bool
-	Reports    int
-}
+const (
+	// SizeCounted and SizeReported are the sources of a MeasuredSize.
+	SizeCounted  = "count_endpoint"
+	SizeReported = "reported_usage"
+	// SizeProvisional and SizeCalibrated are the states of a SizeCorrection.
+	SizeProvisional = "provisional"
+	SizeCalibrated  = "calibrated"
+)
 
 // CompactionStatus is whether the session's compaction has applied.
 type CompactionStatus string
@@ -624,93 +644,54 @@ type ContextSnapshot struct {
 	State, Reason, Provider, Model, Protocol string
 	Sections                                 []ContextSection
 }
-type ContextPage struct {
-	SnapshotID, Section, Content, Omitted string
-	Page, Pages                           int
-}
 
 func GetContextSnapshot(ctx context.Context, conn *Connection, id string) (ContextSnapshot, error) {
-	var result ContextSnapshot
-	err := executeRead(ctx, conn, operation{Capability: "context", Name: "read prepared context", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetContextRequest(base, id)
-	}, Policy: readRecovery}, func(data []byte) error {
-		var w protocol.ContextSummary
-		if err := decodeRequired(data, &w); err != nil {
-			return err
-		}
-		if w.State != "ready" && w.State != "pending" {
-			return fieldError("context state")
-		}
-		if w.State == "ready" && value(w.SnapshotID) == "" {
-			return fieldError("context snapshot ID")
-		}
-		c := w.Compaction
-		switch CompactionStatus(c.Status) {
-		case CompactionNotConfigured, CompactionNotNeeded, CompactionApplied, CompactionUnknown:
-		default:
-			return fieldError("compaction status")
-		}
-		result = ContextSnapshot{SnapshotID: value(w.SnapshotID), CapturedAt: timestampMilliseconds(value(w.CapturedAt)), ContextWindowTokens: intPointer(w.Window.EffectiveContextTokens), Window: CompactAtResult{ContextWindow: w.Window.ContextWindow, Message: w.Window.Message}, State: w.State, Provider: value(w.Provider), Model: value(w.Model), Protocol: value(w.Protocol), Compaction: CompactionState{TriggerTokens: intPointer(c.TriggerTokens), InputLimitTokens: intPointer(c.InputLimitTokens), ProviderInputTokens: intPointer(c.ProviderInputTokens), ProviderCachedInputTokens: intPointer(c.ProviderCachedInputTokens), BeforeItems: intPointer(c.BeforeItems), AfterItems: intPointer(c.AfterItems), Strategy: value(c.Strategy), Status: CompactionStatus(c.Status), Source: value(c.Source)}}
-		if c.Size != nil {
-			size, err := sizeOf(*c.Size)
-			if err != nil {
-				return err
-			}
-			result.Compaction.Size = &size
-		}
-		if w.Reason != nil {
-			result.Reason = w.Reason.Detail
-		}
-		for _, section := range w.Sections {
-			result.Sections = append(result.Sections, ContextSection{ID: section.ID, Label: section.Label, Kind: section.Kind, Source: value(section.Source), Preview: section.Preview.Text, ItemCount: int(section.ItemCount), ByteCount: int(section.UTF8Bytes), Pages: int(section.PageCount)})
-		}
-		return nil
-	})
-	return result, err
+	return requestAs(ctx, conn, operation{Capability: "context", Name: "read prepared context", BuildRequest: protocol.NewGetContextRequest(id), Policy: readRecovery}, contextSnapshotValue)
 }
 
-// sizeOf reads a size from the wire, refusing a source or correction state it
-// does not know rather than showing it as something else.
-func sizeOf(w protocol.Size) (Size, error) {
-	size := Size{Tokens: int(w.Tokens)}
-	if m := w.Measured; m != nil {
-		if m.Source != "count_endpoint" && m.Source != "reported_usage" {
-			return Size{}, fieldError("size source")
-		}
-		size.Measured = &MeasuredSize{Tokens: int(m.Tokens), Counted: m.Source == "count_endpoint"}
+func contextSnapshotValue(w protocol.ContextSummary) (ContextSnapshot, error) {
+	if w.State != "ready" && w.State != "pending" {
+		return ContextSnapshot{}, fieldError("context state")
 	}
-	if e := w.Estimated; e != nil {
-		size.Estimated = &EstimatedSize{Tokens: int(e.Tokens)}
-		if c := e.Correction; c != nil {
-			if c.State != "provisional" && c.State != "calibrated" {
-				return Size{}, fieldError("size correction")
-			}
-			size.Estimated.Correction = &SizeCorrection{PerMille: int(c.PerMille), Calibrated: c.State == "calibrated", Reports: int(value(c.Reports))}
+	if w.State == "ready" && value(w.SnapshotID) == "" {
+		return ContextSnapshot{}, fieldError("context snapshot ID")
+	}
+	c := w.Compaction
+	switch CompactionStatus(c.Status) {
+	case CompactionNotConfigured, CompactionNotNeeded, CompactionApplied, CompactionUnknown:
+	default:
+		return ContextSnapshot{}, fieldError("compaction status")
+	}
+	compaction := CompactionState{TriggerTokens: intPointer(c.TriggerTokens), InputLimitTokens: intPointer(c.InputLimitTokens), ProviderInputTokens: intPointer(c.ProviderInputTokens), ProviderCachedInputTokens: intPointer(c.ProviderCachedInputTokens), BeforeItems: intPointer(c.BeforeItems), AfterItems: intPointer(c.AfterItems), Strategy: value(c.Strategy), Status: CompactionStatus(c.Status), Source: value(c.Source), Size: c.Size}
+	if c.Size != nil {
+		if err := checkSize(*c.Size); err != nil {
+			return ContextSnapshot{}, err
 		}
 	}
-	return size, nil
+	return ContextSnapshot{SnapshotID: value(w.SnapshotID), CapturedAt: timestampMilliseconds(value(w.CapturedAt)), ContextWindowTokens: intPointer(w.Window.EffectiveContextTokens), Window: CompactAtResult{ContextWindow: w.Window.ContextWindow, Message: w.Window.Message}, State: w.State, Reason: value(w.Reason).Detail, Provider: value(w.Provider), Model: value(w.Model), Protocol: value(w.Protocol), Compaction: compaction, Sections: w.Sections}, nil
 }
 
-func GetContextPage(ctx context.Context, conn *Connection, id, snapshotID, section string, page int) (ContextPage, error) {
+// checkSize refuses a source or correction state this client does not know
+// rather than showing it as something else.
+func checkSize(size Size) error {
+	if m := size.Measured; m != nil && m.Source != SizeCounted && m.Source != SizeReported {
+		return fieldError("size source")
+	}
+	if e := size.Estimated; e != nil && e.Correction != nil && e.Correction.State != SizeProvisional && e.Correction.State != SizeCalibrated {
+		return fieldError("size correction")
+	}
+	return nil
+}
+
+func GetContextPage(ctx context.Context, conn *Connection, id, snapshotID, section string, page int64) (ContextPage, error) {
 	if snapshotID == "" {
 		return ContextPage{}, fieldError("context snapshot ID")
 	}
-	params := protocol.GetContextSectionParams{Page: int64(page)}
-	var result ContextPage
-	err := executeRead(ctx, conn, operation{Capability: "context", Name: "read prepared context section", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetContextSectionRequest(base, id, snapshotID, section, &params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		var w protocol.ContextSectionPage
-		if err := decodeRequired(data, &w); err != nil {
-			return err
-		}
-		if w.SnapshotID != snapshotID || w.SectionID != section || w.Page != int64(page) || len(w.Text) > 32768 || w.PageCount < 1 || w.Page >= w.PageCount {
-			return fieldError("context section")
-		}
-		result = ContextPage{SnapshotID: w.SnapshotID, Section: w.SectionID, Content: w.Text, Omitted: value(w.Omitted), Page: int(w.Page), Pages: int(w.PageCount)}
-		return nil
-	})
-	return result, err
+	params := protocol.GetContextSectionParams{Page: page}
+	return requestJSON(ctx, conn, operation{Capability: "context", Name: "read prepared context section", BuildRequest: protocol.NewGetContextSectionRequest(id, snapshotID, section, &params), Policy: readRecovery},
+		expect("context section", func(w ContextPage) bool {
+			return w.SnapshotID == snapshotID && w.SectionID == section && w.Page == page && len(w.Text) <= 32768 && w.PageCount >= 1 && w.Page < w.PageCount
+		}))
 }
 
 func (c *ChatClient) ContextWindow(ctx context.Context) (*int, error) {
@@ -718,59 +699,11 @@ func (c *ChatClient) ContextWindow(ctx context.Context) (*int, error) {
 	return snapshot.ContextWindowTokens, err
 }
 
-type (
-	CachePolicyPage  = protocol.CachePolicyPage
-	CachePolicyQuery struct {
-		Extension, Host, Model, Next string
-		Limit                        int
-	}
-)
-
-type (
-	RequestRecordPage = protocol.RequestRecordPage
-	QuotaPage         = protocol.QuotaPage
-	QuotaObservation  = protocol.QuotaObservation
-)
-
-func GetCachePolicy(ctx context.Context, conn *Connection, query CachePolicyQuery) (CachePolicyPage, error) {
-	params := protocol.ListModelsParams{View: new("cache-policy"), Limit: new(int64(min(200, max(1, query.Limit))))}
-	if query.Extension != "" {
-		params.Extension = &query.Extension
-	}
-	if query.Host != "" {
-		params.Host = &query.Host
-	}
-	if query.Model != "" {
-		params.Model = &query.Model
-	}
-	if query.Next != "" {
-		params.Next = &query.Next
-	}
-	var result protocol.CachePolicyPage
-	err := executeRead(ctx, conn, operation{Name: "inspect cache policy", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewListModelsRequest(base, &params)
-	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
-	return result, err
-}
-
-func GetRequestRecords(ctx context.Context, conn *Connection, session, next string, limit int) (RequestRecordPage, error) {
-	params := protocol.GetSessionRequestsParams{Limit: new(int64(min(200, max(1, limit))))}
-	if next != "" {
-		params.Next = &next
-	}
-	var result protocol.RequestRecordPage
-	err := executeRead(ctx, conn, operation{Capability: "context", Name: "inspect provider requests", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetSessionRequestsRequest(base, session, &params)
-	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
-	return result, err
-}
+type QuotaObservation = protocol.QuotaObservation
 
 // GetLatestQuota is the newest reading of every limit of every account.
 func GetLatestQuota(ctx context.Context, conn *Connection) ([]QuotaObservation, error) {
-	var result protocol.QuotaLatest
-	err := executeRead(ctx, conn, operation{Name: "read latest quota", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetQuotaRequest(base)
-	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
+	result, err := requestJSON[protocol.QuotaLatest](ctx, conn, operation{Name: "read latest quota", BuildRequest: protocol.NewGetQuotaRequest(), Policy: readRecovery})
 	return result.Items, err
 }
 
@@ -787,38 +720,20 @@ type QuotaTrailQuery struct {
 // comes back without its oldest readings: a trail is for drawing, not for audit.
 func GetQuotaTrail(ctx context.Context, conn *Connection, q QuotaTrailQuery) ([]QuotaObservation, error) {
 	observations := []QuotaObservation{}
-	next := ""
-	seen := map[string]bool{}
-	for range 5 {
-		params := protocol.GetQuotaHistoryParams{
-			Limit:         new(int64(200)),
-			QuotaProvider: &q.Provider,
-			QuotaAccount:  &q.Account,
-			QuotaLimit:    &q.Limit,
-		}
-		if !q.Since.IsZero() {
-			formatted := q.Since.UTC().Format(time.RFC3339Nano)
-			params.QuotaSince = &formatted
-		}
-		if next != "" {
-			params.Next = &next
-		}
-		var result protocol.QuotaPage
-		err := executeRead(ctx, conn, operation{Name: "inspect quota trail", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewGetQuotaHistoryRequest(base, &params)
-		}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &result) })
+	params := protocol.GetQuotaHistoryParams{Limit: new(int64(200)), QuotaProvider: &q.Provider, QuotaAccount: &q.Account, QuotaLimit: &q.Limit}
+	if !q.Since.IsZero() {
+		params.QuotaSince = new(q.Since.UTC().Format(time.RFC3339Nano))
+	}
+	op := operation{Name: "inspect quota trail", BuildRequest: protocol.NewGetQuotaHistoryRequest(&params), Policy: readRecovery}
+	read := 0
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.QuotaPage) *string { return page.Next }) {
 		if err != nil {
 			return nil, err
 		}
-		observations = append(observations, result.Items...)
-		next = value(result.Next)
-		if next == "" {
+		observations = append(observations, page.Items...)
+		if read++; read == 5 {
 			break
 		}
-		if seen[next] {
-			return nil, fieldError("quota trail page cursor")
-		}
-		seen[next] = true
 	}
 	slices.Reverse(observations)
 	return observations, nil
@@ -846,14 +761,13 @@ func loadPlatformInspector(ctx context.Context, conn *Connection, snapshot Sessi
 }
 
 func loadCachePolicyInspector(ctx context.Context, conn *Connection, doc *PageDocument) error {
-	next := ""
-	seen := map[string]bool{}
-	for {
-		page, err := GetCachePolicy(ctx, conn, CachePolicyQuery{Limit: 200, Next: next})
+	params := protocol.ListModelsParams{View: new("cache-policy"), Limit: new(int64(200))}
+	op := operation{Name: "inspect cache policy", BuildRequest: protocol.NewListModelsRequest(&params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.CachePolicyPage) *string { return page.Next }) {
 		if err != nil {
 			return err
 		}
-		if next == "" {
+		if params.Next == nil {
 			doc.Summary += formatCachePolicyLayers(page.Layers)
 		}
 		for _, entry := range page.Entries {
@@ -861,15 +775,8 @@ func loadCachePolicyInspector(ctx context.Context, conn *Connection, doc *PageDo
 				return err
 			}
 		}
-		next = value(page.Next)
-		if next == "" {
-			return nil
-		}
-		if seen[next] {
-			return fieldError("inspector page cursor")
-		}
-		seen[next] = true
 	}
+	return nil
 }
 
 func formatCachePolicyLayers(layers []protocol.CachePolicyLayer) string {
@@ -888,30 +795,20 @@ func formatCachePolicyLayers(layers []protocol.CachePolicyLayer) string {
 }
 
 func loadRequestRecordsInspector(ctx context.Context, conn *Connection, snapshot Session, doc *PageDocument) error {
-	next := ""
-	seen := map[string]bool{}
-	var calls int
-	for {
-		page, err := GetRequestRecords(ctx, conn, snapshot.ID, next, 200)
+	params := protocol.GetSessionRequestsParams{Limit: new(int64(200))}
+	op := operation{Capability: "context", Name: "inspect provider requests", BuildRequest: protocol.NewGetSessionRequestsRequest(snapshot.ID, &params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.RequestRecordPage) *string { return page.Next }) {
 		if err != nil {
 			return err
 		}
 		for _, entry := range page.Items {
-			calls++
 			if err := appendInspectorRow(doc, strconv.FormatInt(entry.Sequence, 10), entry.ProviderProfile+" · "+entry.Model, entry.Outcome, entry); err != nil {
 				return err
 			}
 		}
-		doc.Summary = formatRequestRecordsSummary(calls, snapshot.wire.Usage.Spent)
-		next = value(page.Next)
-		if next == "" {
-			return nil
-		}
-		if seen[next] {
-			return fieldError("inspector page cursor")
-		}
-		seen[next] = true
 	}
+	doc.Summary = formatRequestRecordsSummary(len(doc.Rows), snapshot.wire.Usage.Spent)
+	return nil
 }
 
 func formatRequestRecordsSummary(calls int, spent *protocol.Cost) string {
@@ -927,7 +824,7 @@ func appendInspectorRow(doc *PageDocument, id, text, badge string, details any) 
 	if err != nil {
 		return err
 	}
-	doc.Rows = append(doc.Rows, PageRow{ID: id, Text: text, Badge: badge, Detail: string(encoded), Tone: TonePlain})
+	doc.Rows = append(doc.Rows, PageRow{ID: id, Text: text, Badge: &badge, Detail: new(string(encoded)), Tone: TonePlain})
 	return nil
 }
 
@@ -940,61 +837,15 @@ const (
 	usageMaxOffsetMinutes = 14 * 60
 )
 
-// UsageTotals are what the provider calls used, as the providers reported
-// them. CachedInputTokens is part of InputTokens, so the two are never summed.
-type UsageTotals struct {
-	Calls               int64
-	Errors              int64
-	InputTokens         int64
-	CachedInputTokens   int64
-	CacheCreationTokens int64
-	OutputTokens        int64
-	ReasoningTokens     int64
-}
-
-// UsageDay is one day of the client's, beginning at Start.
-type UsageDay struct {
-	UsageTotals
-
-	Start time.Time
-}
-
-// UsageLine is what one profile, account and model used over the whole window.
-// Account is empty for a provider without an account pool.
-type UsageLine struct {
-	UsageTotals
-
-	Profile  string
-	Provider string
-	Account  string
-	Model    string
-}
-
-// UsageScope is one provider and account the window's calls were made under,
-// named as the lines name them. Account is empty for a provider without an
-// account pool.
-type UsageScope struct {
-	Provider string
-	Account  string
-}
-
-type UsageSummary struct {
-	GeneratedAt time.Time
-	// Days has one entry for each day asked for, oldest first.
-	Days []UsageDay
-	// Lines are the most used first, the busiest hundred of what matched.
-	Lines []UsageLine
-	// Scopes are every provider and account with use in the window, before the
-	// query narrowed the days and lines: what a screen can offer to show.
-	Scopes []UsageScope
-	// UTCOffsetMinutes is the clock those days were counted on: how far ahead
-	// of UTC the client's own clock ran.
-	UTCOffsetMinutes int
-	// LinesTruncated says more lines matched than Lines lists.
-	LinesTruncated bool
-	// ScopesTruncated says more scopes used the window than Scopes lists.
-	ScopesTruncated bool
-}
+type (
+	UsageDay = protocol.UsageDay
+	// UsageLine is what one profile, account and model used over the whole
+	// window. CachedInputTokens is part of InputTokens, so the two are never
+	// summed.
+	UsageLine    = protocol.UsageLine
+	UsageScope   = protocol.UsageScope
+	UsageSummary = protocol.UsageSummary
+)
 
 // UsageQuery is what a usage read counts: the window, the clock that decides
 // where its days begin, and optionally one provider and account of it.
@@ -1026,95 +877,41 @@ func GetUsage(ctx context.Context, conn *Connection, query UsageQuery) (UsageSum
 		days = usageDefaultDays
 	}
 	days = min(usageMaxDays, max(1, days))
-	offset := min(usageMaxOffsetMinutes, max(usageMinOffsetMinutes, query.UTCOffsetMinutes))
-	params := protocol.GetUsageParams{Days: new(int64(days)), UtcOffsetMinutes: new(int64(offset))}
-	if query.Provider != "" {
-		params.Provider = &query.Provider
-	}
-	if query.Account != nil {
-		account := *query.Account
-		params.Account = &account
-	}
-	var w protocol.UsageSummary
-	err := executeRead(ctx, conn, operation{Capability: "usage_summary", Name: "read usage", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetUsageRequest(base, &params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		return decodeRequired(data, &w)
-	})
-	if err != nil {
-		return UsageSummary{}, err
-	}
-	summary, err := usageSummary(w)
-	if err != nil {
-		return UsageSummary{}, err
-	}
-	return summary, nil
+	params := protocol.GetUsageParams{Days: new(int64(days)), UtcOffsetMinutes: new(clampOffset(query.UTCOffsetMinutes)), Provider: optionalText(query.Provider), Account: query.Account}
+	return requestJSON(ctx, conn, operation{Capability: "usage_summary", Name: "read usage", BuildRequest: protocol.NewGetUsageRequest(&params), Policy: readRecovery}, checkUsageSummary)
 }
 
-// usageSummary is the wire summary with its stamps read: the days and the lines
-// the screen draws.
-func usageSummary(w protocol.UsageSummary) (UsageSummary, error) {
-	generated, err := time.Parse(time.RFC3339, w.GeneratedAt)
-	if err != nil {
-		return UsageSummary{}, err
+// checkUsageSummary refuses a summary whose times a screen could not read.
+func checkUsageSummary(summary UsageSummary) error {
+	if _, err := time.Parse(time.RFC3339, summary.GeneratedAt); err != nil {
+		return err
 	}
-	summary := UsageSummary{
-		GeneratedAt:      generated,
-		UTCOffsetMinutes: int(w.UtcOffsetMinutes),
-		Days:             make([]UsageDay, 0, len(w.Days)),
-		Lines:            make([]UsageLine, 0, len(w.Lines)),
-		Scopes:           make([]UsageScope, 0, len(w.Scopes)),
-		LinesTruncated:   w.LinesTruncated,
-		ScopesTruncated:  w.ScopesTruncated,
-	}
-	for _, day := range w.Days {
-		start, err := time.Parse(time.RFC3339, day.Start)
-		if err != nil {
-			return UsageSummary{}, err
+	for _, day := range summary.Days {
+		if _, err := time.Parse(time.RFC3339, day.Start); err != nil {
+			return err
 		}
-		summary.Days = append(summary.Days, UsageDay{Start: start, UsageTotals: UsageTotals{day.Calls, day.Errors, day.InputTokens, day.CachedInputTokens, day.CacheCreationTokens, day.OutputTokens, day.ReasoningTokens}})
 	}
-	for _, line := range w.Lines {
-		account := ""
-		if line.Account != nil {
-			account = *line.Account
-		}
-		summary.Lines = append(summary.Lines, UsageLine{Profile: line.Profile, Provider: line.Provider, Account: account, Model: line.Model, UsageTotals: UsageTotals{line.Calls, line.Errors, line.InputTokens, line.CachedInputTokens, line.CacheCreationTokens, line.OutputTokens, line.ReasoningTokens}})
-	}
-	for _, scope := range w.Scopes {
-		account := ""
-		if scope.Account != nil {
-			account = *scope.Account
-		}
-		summary.Scopes = append(summary.Scopes, UsageScope{Provider: scope.Provider, Account: account})
-	}
-	return summary, nil
+	return nil
 }
 
 // GetArtifact reads an artifact and its version history for opening a page.
 func GetArtifact(ctx context.Context, conn *Connection, id string) (protocol.ArtifactDetail, error) {
-	var result protocol.ArtifactDetail
-	err := executeRead(ctx, conn, operation{Name: "read artifact", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetArtifactRequest(base, id)
-	}, Policy: readRecovery}, func(data []byte) error {
-		return decodeRequired(data, &result)
-	})
-	return result, err
+	return requestJSON[protocol.ArtifactDetail](ctx, conn, operation{Name: "read artifact", BuildRequest: protocol.NewGetArtifactRequest(id), Policy: readRecovery})
 }
 
-type ImageMimeType string
-
 const (
-	ImagePNG  ImageMimeType = "image/png"
-	ImageJPEG ImageMimeType = "image/jpeg"
-	ImageWEBP ImageMimeType = "image/webp"
+	ImagePNG  = "image/png"
+	ImageJPEG = "image/jpeg"
+	ImageWEBP = "image/webp"
 )
 
+// ImageMetadata describes an image in a transcript. Its keys are what
+// "albedo sessions read --json" prints, so they do not follow the wire's.
 type ImageMetadata struct {
-	MimeType ImageMimeType `json:"mime_type"`
-	Width    int           `json:"width"`
-	Height   int           `json:"height"`
-	Bytes    int           `json:"bytes"`
+	MimeType string `json:"mime_type"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	Bytes    int    `json:"bytes"`
 
 	// Reference is the history resource holding the image (albedo-suite).
 	Reference string `json:"-"`
@@ -1162,8 +959,9 @@ func GetStorageReport(ctx context.Context, conn *Connection) (StorageReport, err
 	params := protocol.GetStorageParams{Limit: new(int64(200))}
 	seenSessions, seenFiles := map[string]bool{}, map[string]bool{}
 	seenTokens := map[[2]string]bool{}
+	op := operation{Capability: "storage_report", Name: "read storage", BuildRequest: protocol.NewGetStorageRequest(&params), Policy: readRecovery}
 	for {
-		page, err := fetchStorageReportPage(ctx, conn, &params)
+		page, err := requestJSON[protocol.StorageReport](ctx, conn, op)
 		if err != nil {
 			return result, err
 		}
@@ -1176,16 +974,6 @@ func GetStorageReport(ctx context.Context, conn *Connection) (StorageReport, err
 			return result, nil
 		}
 	}
-}
-
-func fetchStorageReportPage(ctx context.Context, conn *Connection, params *protocol.GetStorageParams) (protocol.StorageReport, error) {
-	var page protocol.StorageReport
-	err := executeRead(ctx, conn, operation{Capability: "storage_report", Name: "read storage", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetStorageRequest(base, params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		return decodeRequired(data, &page)
-	})
-	return page, err
 }
 
 func mergeStorageReportPage(result *StorageReport, page protocol.StorageReport, seenSessions, seenFiles map[string]bool) {
@@ -1295,16 +1083,7 @@ func GetStats(ctx context.Context, conn *Connection, year, offset int) (StatsRep
 	if year != 0 {
 		params.Year = new(int64(year))
 	}
-	var report StatsReport
-	err := executeRead(ctx, conn, operation{Capability: "stats", Name: "read stats", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetStatsRequest(base, &params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &report); err != nil {
-			return err
-		}
-		return checkStatsReport(report)
-	})
-	return report, err
+	return requestJSON(ctx, conn, operation{Capability: "stats", Name: "read stats", BuildRequest: protocol.NewGetStatsRequest(&params), Policy: readRecovery}, checkStatsReport)
 }
 
 // GetWrapped reads a year's wrapped and whether it was shown. A first read, or
@@ -1312,32 +1091,19 @@ func GetStats(ctx context.Context, conn *Connection, year, offset int) (StatsRep
 // the caller reads again until it is ready.
 func GetWrapped(ctx context.Context, conn *Connection, year, offset int) (WrappedState, error) {
 	params := protocol.GetWrappedParams{Year: new(int64(year)), UtcOffsetMinutes: new(clampOffset(offset))}
-	var state WrappedState
-	err := executeRead(ctx, conn, operation{Capability: "stats", Name: "read wrapped", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetWrappedRequest(base, &params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &state); err != nil {
-			return err
-		}
-		return checkWrappedState(state)
-	})
-	return state, err
+	return requestJSON(ctx, conn, operation{Capability: "stats", Name: "read wrapped", BuildRequest: protocol.NewGetWrappedRequest(&params), Policy: readRecovery}, checkWrappedState)
 }
 
 // MarkWrappedSeen records that a year's wrapped was shown, so no client offers
 // it unprompted again. Repeating it changes nothing.
 func MarkWrappedSeen(ctx context.Context, conn *Connection, year int) error {
-	return executeMutation(ctx, conn, operation{Capability: "stats", Name: "mark wrapped seen", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewMarkWrappedSeenRequest(base, int64(year))
-	}, Policy: authRecovery}, []int{http.StatusNoContent}, func([]byte, int) error { return nil })
+	return requestDone(ctx, conn, operation{Capability: "stats", Name: "mark wrapped seen", BuildRequest: protocol.NewMarkWrappedSeenRequest(int64(year)), Policy: authRecovery})
 }
 
 // ClearWrappedSeen forgets that a year's wrapped was shown, so it is offered
 // again. Repeating it changes nothing.
 func ClearWrappedSeen(ctx context.Context, conn *Connection, year int) error {
-	return executeMutation(ctx, conn, operation{Capability: "stats", Name: "clear wrapped seen", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewClearWrappedSeenRequest(base, int64(year))
-	}, Policy: authRecovery}, []int{http.StatusNoContent}, func([]byte, int) error { return nil })
+	return requestDone(ctx, conn, operation{Capability: "stats", Name: "clear wrapped seen", BuildRequest: protocol.NewClearWrappedSeenRequest(int64(year)), Policy: authRecovery})
 }
 
 func clampOffset(offset int) int64 {
@@ -1398,4 +1164,456 @@ func checkWrappedState(s WrappedState) error {
 		}
 	}
 	return nil
+}
+
+// StartedSession is a session another one started, and what it is doing.
+type StartedSession struct {
+	Session
+
+	// Doing is its newest progress in a line, or "".
+	Doing string
+}
+
+// Working reports whether the session has a turn in hand and nothing blocks it.
+func (s StartedSession) Working() bool {
+	return s.Status.Running && s.Status.BlockingReason == "" && !s.Closed
+}
+
+// ClosedOut reports whether the session is done with: closed, or archived with
+// no turn in hand.
+func (s StartedSession) ClosedOut() bool { return s.Closed || s.Archived && !s.Status.Running }
+
+// CreatedAtMs is when the session was created in Unix milliseconds, or 0.
+func (s StartedSession) CreatedAtMs() int64 { return value(s.CreatedAt) }
+
+// ListStartedSessions lists the sessions id started: its direct children and
+// the sessions of their own it started, by an agent's call or a click alike.
+func ListStartedSessions(ctx context.Context, conn *Connection, id string) ([]StartedSession, error) {
+	result := []StartedSession{}
+	query := protocol.ListSessionsParams{StartedBy: &id, Limit: new(int64(200))}
+	for page, err := range sessionPages(ctx, conn, &query) {
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range page.Items {
+			result = append(result, StartedSession{Doing: summaryDoing(row), Session: summaryValue(row)})
+		}
+	}
+	return result, nil
+}
+
+// summaryDoing is what a listed session is doing: the title of its newest
+// call, else its latest progress, else the last line it wrote.
+func summaryDoing(row protocol.SessionSummary) string {
+	if n := len(row.CurrentProgress); n > 0 && value(row.CurrentProgress[n-1].Title) != "" {
+		return value(row.CurrentProgress[n-1].Title)
+	}
+	if latest := value(row.Activity.LatestProgress); latest != "" {
+		return latest
+	}
+	for _, line := range slices.Backward(row.Activity.Lines) {
+		if text := strings.TrimSpace(line.Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// ExportModel is what the daemon's machine has of the small model that finds
+// secrets. Creating an export downloads what is missing.
+type ExportModel = protocol.ExportModel
+
+// TraceExport is one redacted copy of a session's trace. State is running,
+// review, ready, failed or cancelled; only a ready export downloads, and
+// only ApproveTraceExport makes one ready.
+type TraceExport struct {
+	CreatedAt                   time.Time
+	ID, SessionID, Scope, State string
+	// Phase is checking, downloading, collecting, scanning or packaging while
+	// State is running.
+	Phase            string
+	ErrorCode, Error string
+	// BytesNeeded and BytesFree say how full the disk is when ErrorCode is
+	// disk_full.
+	BytesNeeded, BytesFree int64
+	// ETag is the validator ApproveTraceExport has to send; only reads of
+	// the single export carry it.
+	ETag string
+	// ArchiveSHA256 and ArchiveBytes describe the archive from review on.
+	ArchiveSHA256 string
+	Categories    []protocol.ExportCategoryCount
+	Omissions     []protocol.ExportOmissionCount
+	// Done and Total count the phase: bytes while downloading, characters
+	// while scanning.
+	Done, Total int64
+	Findings    int64
+	// Lines counts the redacted trace's rows from review on.
+	Lines        int64
+	ArchiveBytes int64
+}
+
+// ExportPreviewLine is one row of the redacted trace.jsonl, numbered from 1
+// as the archive orders it, or a piece of a long row: Offset is the piece's
+// UTF-8 byte offset in the row and Complete marks the row's last piece.
+type ExportPreviewLine = protocol.ExportPreviewLine
+
+// ExportPreview is one page of the redacted copy; Next is empty on the last.
+type ExportPreview struct {
+	Next  string
+	Lines []ExportPreviewLine
+}
+
+// ArchiveDownload is where an export's archive was written, and its size.
+type ArchiveDownload struct {
+	Path  string
+	Bytes int64
+}
+
+// archiveLimit bounds one downloaded archive.
+var archiveLimit int64 = 2 << 30
+
+var (
+	exportModelStates = []string{"absent", "partial", "ready"}
+	exportStates      = []string{"running", "review", "ready", "failed", "cancelled"}
+	exportScopes      = []string{"session", "turn"}
+)
+
+// checkExport refuses a job this client cannot show or act on.
+func checkExport(w protocol.ExportJob) error {
+	switch {
+	case w.ID == "" || w.SessionID == "" || !slices.Contains(exportStates, w.State) || !slices.Contains(exportScopes, w.Scope):
+		return fieldError("export")
+	case w.Progress.Done < 0 || w.Progress.Total < 0 || w.Findings < 0 || w.Lines < 0:
+		return fieldError("progress")
+	case w.Archive == nil && w.State == "ready":
+		return fieldError("archive")
+	case w.Archive != nil && (w.Archive.Bytes < 0 || len(w.Archive.Sha256) != sha256.Size*2):
+		return fieldError("archive")
+	}
+	return nil
+}
+
+func exportValue(w protocol.ExportJob) (TraceExport, error) {
+	if err := checkExport(w); err != nil {
+		return TraceExport{}, err
+	}
+	created, err := time.Parse(time.RFC3339Nano, w.CreatedAt)
+	if err != nil {
+		return TraceExport{}, fieldError("created_at")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, w.UpdatedAt); err != nil {
+		return TraceExport{}, fieldError("updated_at")
+	}
+	e := TraceExport{ID: w.ID, SessionID: w.SessionID, Scope: w.Scope, State: w.State, Phase: value(w.Phase), CreatedAt: created, Categories: w.Categories, Omissions: w.Omissions, Done: w.Progress.Done, Total: w.Progress.Total, Findings: w.Findings, Lines: w.Lines}
+	if w.Archive != nil {
+		e.ArchiveBytes, e.ArchiveSHA256 = w.Archive.Bytes, strings.ToLower(w.Archive.Sha256)
+	}
+	if w.Error != nil {
+		e.ErrorCode, e.Error = w.Error.Code, w.Error.Detail
+		e.BytesNeeded, e.BytesFree = value(w.Error.BytesNeeded), value(w.Error.BytesFree)
+	}
+	return e, nil
+}
+
+// GetExportModel reads what the daemon's machine has of the model.
+func GetExportModel(ctx context.Context, conn *Connection) (ExportModel, error) {
+	return exportModel(ctx, conn, operation{Name: "read local model", BuildRequest: protocol.NewGetExportModelRequest(), Policy: readRecovery})
+}
+
+// RemoveExportModel removes albedo's own copy of the model; one in the
+// Hugging Face cache stays.
+func RemoveExportModel(ctx context.Context, conn *Connection) (ExportModel, error) {
+	return exportModel(ctx, conn, operation{Name: "remove local model", BuildRequest: protocol.NewDeleteExportModelRequest(), Policy: authRecovery})
+}
+
+func exportModel(ctx context.Context, conn *Connection, op operation) (ExportModel, error) {
+	return requestJSON(ctx, conn, op, expect("model state", func(model ExportModel) bool {
+		return slices.Contains(exportModelStates, model.State) && model.BytesMissing >= 0 && model.BytesTotal >= model.BytesMissing
+	}))
+}
+
+// exportRequest runs one route that answers with an export, checking it is
+// the one asked about.
+func exportRequest(ctx context.Context, conn *Connection, op operation, id string) (TraceExport, error) {
+	return requestAs(ctx, conn, op, func(w protocol.ExportJob) (TraceExport, error) {
+		if w.ID != id {
+			return TraceExport{}, fieldError("export id")
+		}
+		return exportValue(w)
+	})
+}
+
+// CreateTraceExport starts making a redacted copy of session's trace:
+// scope is session for all of it or turn for the latest turn. A lost reply
+// is asked once more with the same id, which the daemon answers with the
+// export that id already started.
+func CreateTraceExport(ctx context.Context, conn *Connection, sessionID, id, scope string) (TraceExport, error) {
+	if id == "" || !slices.Contains(exportScopes, scope) {
+		return TraceExport{}, errors.New("an export needs an id and a scope of session or turn")
+	}
+	op := operation{Name: "start export", BuildRequest: protocol.NewCreateExportRequest(sessionID), Body: protocol.ExportCreate{ID: id, Scope: scope}, Policy: noRecovery, Statuses: []int{200, 202}}
+	export, err := exportRequest(ctx, conn, op, id)
+	if _, uncertain := errors.AsType[*UncertainOutcomeError](err); uncertain && ctx.Err() == nil {
+		export, err = exportRequest(ctx, conn, op, id)
+	}
+	if err == nil && export.SessionID != sessionID {
+		return TraceExport{}, &ProtocolError{Code: "invalid_response", Operation: op.Name, Field: "session_id", Cause: errors.New("the export belongs to another session")}
+	}
+	return export, err
+}
+
+// ListTraceExports lists session's exports, newest first as the daemon
+// orders them.
+func ListTraceExports(ctx context.Context, conn *Connection, sessionID string) ([]TraceExport, error) {
+	var exports []TraceExport
+	params := protocol.ListExportsParams{}
+	op := operation{Name: "list exports", BuildRequest: protocol.NewListExportsRequest(sessionID, &params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.ExportJobPage) *string { return page.Next }) {
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range page.Items {
+			export, err := exportValue(w)
+			if err != nil {
+				return nil, invalidResponse(op, "items", err)
+			}
+			if export.SessionID != sessionID {
+				return nil, invalidResponse(op, "session_id", errors.New("an export of another session was listed"))
+			}
+			exports = append(exports, export)
+		}
+	}
+	return exports, nil
+}
+
+// GetTraceExport reads one export with the validator approving it needs.
+func GetTraceExport(ctx context.Context, conn *Connection, id string) (TraceExport, error) {
+	etag := ""
+	export, err := exportRequest(ctx, conn, operation{Name: "read export", BuildRequest: protocol.NewGetExportRequest(id), Policy: readRecovery, Validator: &etag}, id)
+	export.ETag = etag
+	return export, err
+}
+
+// GetTraceExportPreview reads one page of the redacted copy, which is the
+// exact trace.jsonl the archive will hold. next is empty for the first page.
+func GetTraceExportPreview(ctx context.Context, conn *Connection, id, next string) (ExportPreview, error) {
+	params := protocol.PreviewExportParams{Next: optionalText(next)}
+	return requestAs(ctx, conn, operation{Name: "read export preview", BuildRequest: protocol.NewPreviewExportRequest(id, &params), Policy: readRecovery}, func(w protocol.ExportPreviewPage) (ExportPreview, error) {
+		if w.Next != nil && (*w.Next == "" || *w.Next == next) {
+			return ExportPreview{}, fieldError("next")
+		}
+		for _, item := range w.Items {
+			if item.Line < 1 || item.Offset < 0 {
+				return ExportPreview{}, fieldError("items")
+			}
+		}
+		return ExportPreview{Next: value(w.Next), Lines: w.Items}, nil
+	})
+}
+
+// ApproveTraceExport records that the person reviewed the redacted copy at
+// the revision etag names, which makes it downloadable. A copy that changed
+// since is refused.
+func ApproveTraceExport(ctx context.Context, conn *Connection, id, etag string) (TraceExport, error) {
+	if etag == "" {
+		return TraceExport{}, errors.New("approving an export requires the revision you reviewed; refresh it first")
+	}
+	return exportRequest(ctx, conn, operation{Name: "approve export", BuildRequest: protocol.NewApproveExportRequest(id, &protocol.ApproveExportParams{IfMatch: etag}), Body: protocol.ExportApprove{Reviewed: true}, Policy: noRecovery}, id)
+}
+
+// CancelTraceExport stops a running export; nothing of it can be downloaded after.
+func CancelTraceExport(ctx context.Context, conn *Connection, id string) (TraceExport, error) {
+	return exportRequest(ctx, conn, operation{Name: "cancel export", BuildRequest: protocol.NewCancelExportRequest(id), Policy: noRecovery, Statuses: []int{200, 202}}, id)
+}
+
+// DeleteTraceExport removes the redacted copy; the session is untouched.
+func DeleteTraceExport(ctx context.Context, conn *Connection, id string) error {
+	return requestDone(ctx, conn, operation{Name: "delete export", BuildRequest: protocol.NewDeleteExportRequest(id), Policy: noRecovery, Statuses: []int{200, 204}})
+}
+
+// checkDownload refuses a download that could not end well.
+func checkDownload(conn *Connection, export TraceExport, path string) error {
+	switch {
+	case conn == nil:
+		return errors.New("not connected to Albedo")
+	case export.State != "ready" || export.ArchiveSHA256 == "":
+		return errors.New("only an approved export can be downloaded")
+	case export.ArchiveBytes > archiveLimit:
+		return fmt.Errorf("the archive is %d bytes, more than this client's limit of %d", export.ArchiveBytes, archiveLimit)
+	case !filepath.IsAbs(path):
+		return errors.New("the archive path must be absolute")
+	}
+	return nil
+}
+
+// DownloadTraceExport streams a ready export's archive to path, which
+// archive.Path resolved. The bytes go to a private temporary file beside it;
+// a cut-off transfer resumes with a range request against the same archive.
+// The file must have the export's size and sha256 and hold the archive's
+// three entries and nothing else before it takes the path. A file already
+// there is replaced only when replace says the person agreed. A failure or
+// cancel leaves nothing behind. progress, when given, hears the bytes
+// written and the archive's size.
+func DownloadTraceExport(ctx context.Context, conn *Connection, export TraceExport, path string, replace bool, progress func(done, total int64)) (ArchiveDownload, error) {
+	if err := checkDownload(conn, export, path); err != nil {
+		return ArchiveDownload{}, err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.partial")
+	if err != nil {
+		return ArchiveDownload{}, err
+	}
+	d := &archiveDownload{file: file, sum: sha256.New(), total: export.ArchiveBytes, report: progress, id: export.ID, etag: `"sha256-` + export.ArchiveSHA256 + `"`}
+	err = d.receive(ctx, conn, export.ArchiveSHA256)
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = archive.Place(file.Name(), path, replace)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		return ArchiveDownload{}, err
+	}
+	return ArchiveDownload{Path: path, Bytes: d.written}, nil
+}
+
+// archiveDownload is one archive arriving in a private file, possibly over
+// several requests.
+type archiveDownload struct {
+	file   *os.File
+	sum    hash.Hash
+	report func(done, total int64)
+	// failed is the local file's write failure, which no retry mends.
+	failed  error
+	id      string
+	etag    string
+	written int64
+	total   int64
+}
+
+// resumableError is a transfer that broke off and may continue from the
+// bytes already written.
+type resumableError struct{ cause error }
+
+func (e *resumableError) Error() string { return e.cause.Error() }
+func (e *resumableError) Unwrap() error { return e.cause }
+
+// receive writes the whole archive, resuming a transfer that breaks off, and
+// checks it is the one approved.
+func (d *archiveDownload) receive(ctx context.Context, conn *Connection, digest string) error {
+	op := operation{Name: "download export", Policy: readRecovery}
+	var err error
+	for range 3 {
+		err = d.fetch(ctx, conn, op)
+		resumable := &resumableError{}
+		if err == nil || !errors.As(err, &resumable) || ctx.Err() != nil {
+			break
+		}
+	}
+	if err != nil {
+		return errors.Join(err, ctx.Err())
+	}
+	if hex.EncodeToString(d.sum.Sum(nil)) != digest {
+		return errors.New("the archive does not match the sha256 the daemon reported")
+	}
+	if err := archive.Check(d.file, d.written); err != nil {
+		return err
+	}
+	return d.file.Sync()
+}
+
+// fetch asks for the rest of the archive and appends it. A daemon that
+// answers a range request with the whole archive starts the file again.
+func (d *archiveDownload) fetch(ctx context.Context, conn *Connection, op operation) error {
+	params := protocol.DownloadExportParams{}
+	if d.written > 0 {
+		params.Range, params.IfRange = new(fmt.Sprintf("bytes=%d-", d.written)), &d.etag
+	}
+	op.BuildRequest = protocol.NewDownloadExportRequest(d.id, &params)
+	snapshot, err := conn.binding().operationEndpoint(op)
+	if err != nil {
+		return err
+	}
+	req, err := operationRequest(ctx, snapshot, op, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/zip")
+	// Identity keeps Content-Length, which tells a cut-off body apart.
+	req.Header.Set("Accept-Encoding", "identity")
+	res, err := conn.HTTPClient().Do(req)
+	if err == nil && res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		err = readHTTPError(res)
+		_ = res.Body.Close()
+	}
+	if err != nil {
+		recovered, recoveryErr := conn.binding().recoverOperation(ctx, op, snapshot, err, 0)
+		if recoveryErr != nil {
+			return recoveryErr
+		}
+		if recovered {
+			return &resumableError{err}
+		}
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	return d.accept(res, op)
+}
+
+// accept appends the body of an answer that carries this archive.
+func (d *archiveDownload) accept(res *http.Response, op operation) error {
+	if media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type")); media != "application/zip" {
+		return &ProtocolError{Code: "invalid_response", Operation: op.Name, Field: "content type", Cause: fmt.Errorf("expected application/zip, got %q", res.Header.Get("Content-Type"))}
+	}
+	if etag := res.Header.Get("ETag"); etag != "" && etag != d.etag {
+		return errors.New("the daemon is serving a different archive than the one approved")
+	}
+	if res.StatusCode == http.StatusPartialContent {
+		var from int64
+		if _, scanErr := fmt.Sscanf(res.Header.Get("Content-Range"), "bytes %d-", &from); scanErr != nil || from != d.written {
+			return &ProtocolError{Code: "invalid_response", Operation: op.Name, Field: "content range", Cause: fmt.Errorf("asked from byte %d, got %q", d.written, res.Header.Get("Content-Range"))}
+		}
+	} else if d.written > 0 {
+		if err := d.restart(); err != nil {
+			return err
+		}
+	}
+	_, err := io.Copy(d, io.LimitReader(res.Body, d.total-d.written+1))
+	switch {
+	case d.failed != nil:
+		return d.failed
+	case d.written > d.total:
+		return fmt.Errorf("the archive is longer than the %d bytes the daemon reported", d.total)
+	case err != nil:
+		return &resumableError{fmt.Errorf("the archive download stopped after %d of %d bytes: %w", d.written, d.total, err)}
+	case d.written < d.total:
+		return &resumableError{fmt.Errorf("the archive download stopped after %d of %d bytes", d.written, d.total)}
+	}
+	return nil
+}
+
+// restart empties the file for an archive sent again from its start.
+func (d *archiveDownload) restart() error {
+	if _, err := d.file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := d.file.Truncate(0); err != nil {
+		return err
+	}
+	d.sum.Reset()
+	d.written = 0
+	return nil
+}
+
+func (d *archiveDownload) Write(p []byte) (int, error) {
+	n, err := d.file.Write(p)
+	if err != nil {
+		d.failed = err
+	}
+	d.sum.Write(p[:n])
+	d.written += int64(n)
+	if d.report != nil {
+		d.report(d.written, d.total)
+	}
+	return n, err
 }

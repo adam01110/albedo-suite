@@ -30,7 +30,9 @@ type PickerCancelMsg struct{}
 
 type PickerModel struct {
 	// Text is the part of the search that matches items; all of it when nil.
-	Text        func(search string) string
+	Text func(search string) string
+	// Found keeps rows another search matched, by id, with the text it matched.
+	Found       map[string]string
 	Title       string
 	Items       []PickerItem
 	Filtered    []PickerItem
@@ -79,7 +81,8 @@ func (m *PickerModel) SetSize(width, height int) {
 }
 
 // ApplyFilter keeps the items whose label, detail, id and search fields
-// match every word of the search, in the order they were listed.
+// match every word of the search, and those in Found, in the order they were
+// listed.
 func (m *PickerModel) ApplyFilter() {
 	item, ok := m.Highlighted()
 	old := ""
@@ -93,7 +96,11 @@ func (m *PickerModel) ApplyFilter() {
 	words := pickersearch.Words(search)
 	m.Filtered = nil
 	for _, item := range m.Items {
-		if _, _, matched := pickersearch.Match(words, append([]string{item.Label, item.Detail, item.Note, item.ID}, item.Search...)...); matched {
+		_, matched := m.Found[item.ID]
+		if !matched {
+			_, _, matched = pickersearch.Match(words, append([]string{item.Label, item.Detail, item.Note, item.ID}, item.Search...)...)
+		}
+		if matched {
 			m.Filtered = append(m.Filtered, item)
 		}
 	}

@@ -1,6 +1,6 @@
 //// OpenAI's strict-mode rules for a tool's JSON schema (albedo-suite). The
 //// Responses and Chat Completions encoders claim `strict` only for a schema
-//// that meets them; see docs/development.md, "Typed Responses input items".
+//// that meets them.
 
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}

@@ -38,7 +38,7 @@ import gleam/crypto
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
-import gleam/erlang/atom
+import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/json
@@ -83,8 +83,7 @@ pub opaque type Service {
 }
 
 /// Start a sign-in service, linked to the caller. The host starts one and
-/// passes the handle to its consumers. Every request is guarded, so the
-/// owner does not crash on a failed request or unreadable storage.
+/// passes the handle to its consumers. A failed request keeps the current flows.
 pub fn start() -> Result(Service, actor.StartError) {
   actor.new_with_initialiser(5000, fn(owner) {
     let selector =
@@ -214,7 +213,7 @@ pub fn confirm(identity: String, instructions: String) -> Result(Nil, String) {
       let answer =
         process.new_selector()
         |> process.select(reply)
-        |> process.select_specific_monitor(monitor, fn(_) { Error(Nil) })
+        |> process.select_specific_monitor(monitor, fn(_) { Error(login_ended) })
         |> process.selector_receive(call_ms)
       process.demonitor_process(monitor)
       oauth_confirmation.awaited(answer)
@@ -299,7 +298,7 @@ pub opaque type Message {
     flow: Pid,
     identity: String,
     instructions: String,
-    reply: Subject(Result(Int, Nil)),
+    reply: Subject(Result(Int, Failure)),
   )
   Forget(id: String)
   Stopped(process.Down)
@@ -415,7 +414,7 @@ fn handle(owner: Owner, message: Message) -> actor.Next(Owner, Message) {
       first_profile,
       reply,
     ) -> {
-      use <- reply_guarded(owner, reply)
+      use <- reply_with(owner, reply)
       create(
         owner,
         home,
@@ -430,19 +429,19 @@ fn handle(owner: Owner, message: Message) -> actor.Next(Owner, Message) {
       )
     }
     Read(home, id, logins, reply) -> {
-      use <- reply_guarded(owner, reply)
+      use <- reply_with(owner, reply)
       read_flow(owner, home, id, logins)
     }
     Input(home, id, match, text, logins, reply) -> {
-      use <- reply_guarded(owner, reply)
+      use <- reply_with(owner, reply)
       input(owner, home, id, match, text, logins)
     }
     Cancel(home, id, logins, reply) -> {
-      use <- reply_guarded(owner, reply)
+      use <- reply_with(owner, reply)
       cancel(owner, home, id, logins)
     }
     Store(id, home, store, credential, account, keep, join, reply) -> {
-      use <- reply_guarded(owner, reply)
+      use <- reply_with(owner, reply)
       store_credential(owner, id, home, store, credential, account, keep, join)
     }
     Settled(id, status, reply) -> {
@@ -452,12 +451,8 @@ fn handle(owner: Owner, message: Message) -> actor.Next(Owner, Message) {
     }
     Progressed(id, status) -> update(owner, id, status)
     Confirming(id, flow, identity, instructions, reply) -> {
-      let #(answer, flows) =
-        guard(owner.flows, fn() {
-          confirming(owner, id, flow, identity, instructions)
-        })
-      process.send(reply, result.replace_error(answer, Nil))
-      flows
+      use <- reply_with(owner, reply)
+      confirming(owner, id, flow, identity, instructions)
     }
     Forget(id) -> dict.delete(owner.flows, id)
     Stopped(process.ProcessDown(pid:, ..)) -> stopped(owner, pid)
@@ -466,12 +461,15 @@ fn handle(owner: Owner, message: Message) -> actor.Next(Owner, Message) {
   actor.continue(Owner(..owner, flows:))
 }
 
-fn reply_guarded(
+fn reply_with(
   owner: Owner,
   reply: process.Subject(Result(a, Failure)),
   run: fn() -> Result(#(a, Dict(String, Active)), Failure),
 ) -> Dict(String, Active) {
-  let #(answer, flows) = guard(owner.flows, run)
+  let #(answer, flows) = case run() {
+    Ok(#(answer, next)) -> #(Ok(answer), next)
+    Error(failure) -> #(Error(failure), owner.flows)
+  }
   process.send(reply, answer)
   flows
 }
@@ -485,19 +483,6 @@ fn read_flow(
   use #(record, current) <- result.try(identified(owner, home, id))
   use encoded <- result.map(encode_login(home, record, logins))
   #(encoded, current)
-}
-
-/// Run one request. A failure, or a crash in the storage it touches, leaves
-/// the flows as they were.
-fn guard(
-  flows: Dict(String, Active),
-  run: fn() -> Result(#(a, Dict(String, Active)), Failure),
-) -> #(Result(a, Failure), Dict(String, Active)) {
-  case albedo_protect.attempt(run) {
-    Ok(Ok(#(answer, next))) -> #(Ok(answer), next)
-    Ok(Error(failure)) -> #(Error(failure), flows)
-    Error(_) -> #(Error(storage_unavailable), flows)
-  }
 }
 
 const storage_unavailable = #(
@@ -688,7 +673,7 @@ fn create(
           confirmation: None,
         )
       write_records(home, dict.insert(current, id, encode_record(record)))
-      Ok(New(record, login))
+      |> result.replace(New(record, login))
     }),
   )
   case admission {
@@ -738,7 +723,7 @@ fn start_new_flow(
       ready,
     )
   process.monitor(pid)
-  let started = await_started(owner, pid, record, login, ready)
+  let started = await_started(owner, pid, record, ready)
   publish_started(owner, home, id, pid, started, login)
 }
 
@@ -846,7 +831,6 @@ fn await_started(
   owner: Owner,
   pid: Pid,
   record: Record,
-  login: Login,
   ready: Subject(Started),
 ) -> Record {
   case process.receive(ready, start_ms) {
@@ -858,9 +842,9 @@ fn await_started(
         Record(..record, state: "failed", failure: Some(bounded(reason, 4096))),
       )
     Ok(StartFailed(reason)) -> {
-      let failure = case login.callback, reason {
-        oauth.Device(..), reason if reason != "" -> bounded(reason, 4096)
-        _, _ -> "Could not open the provider callback listener."
+      let failure = case reason {
+        "" -> "Provider sign-in did not start."
+        reason -> bounded(reason, 4096)
       }
       finish(owner, Record(..record, state: "failed", failure: Some(failure)))
     }
@@ -978,10 +962,10 @@ fn settle_stored_record(
     False -> {
       let next = settle_active_record(owner, home, id, stored)
       case next == stored {
-        True -> Nil
+        True -> Ok(Nil)
         False -> write_records(home, dict.insert(all, id, encode_record(next)))
       }
-      Ok(next)
+      |> result.replace(next)
     }
   }
 }
@@ -1147,45 +1131,64 @@ fn store_credential(
         active.confirmed,
       ))
       let value = to_map(credential)
-      let raw_id = account(value).id
+      use info <- result.try(auth_accounts.describe(account, value))
+      let raw_id = info.id
       use <- ensure(raw_id != "", storage_unavailable)
-      let creds = settings_store.read_dynamic(home, "creds.json")
+      use creds <- result.try(
+        settings_store.load(home, "creds.json")
+        |> result.replace_error(storage_unavailable),
+      )
       use #(public_id, next_creds) <- result.try(case keep {
-        Some(keep) ->
-          keep(creds, value)
+        Some(keep) -> {
+          use kept <- result.try(
+            albedo_protect.attempt(fn() { keep(to_map(creds), value) })
+            |> result.replace_error(storage_unavailable),
+          )
+          kept
           |> result.map(fn(next) { #(store, next) })
           |> result.map_error(fn(detail) {
             #(400, "invalid_credentials", detail)
           })
-        None -> signed_in(creds, store, value, account, raw_id, flow.provider)
+        }
+        None ->
+          auth_accounts.signed_in(
+            to_map(creds),
+            store,
+            value,
+            account,
+            raw_id,
+            flow.provider,
+          )
       })
       // A new account joins its service's profiles in the same commit; a
       // sign-in again keeps the account's id and place.
-      use config <- result.try(
-        case join, known_account(creds, store, public_id) {
-          Joins(first), known if !known || first != None -> {
-            let current = settings_store.read_dynamic(home, "config.json")
-            use <- bool.guard(
-              known
-                && profile_uses(
-                credential_store.object(current) |> result.unwrap(dict.new()),
-                flow.provider,
-              ),
-              Ok(None),
-            )
-            auth_accounts.joined(
-              current,
-              next_creds,
-              store,
-              flow.provider,
-              public_id,
-              first,
-            )
-            |> result.map(Some)
+      use config <- result.try(case join {
+        NoJoin -> Ok(None)
+        Joins(first) -> {
+          use current <- result.try(
+            settings_store.load(home, "config.json")
+            |> result.replace_error(storage_unavailable),
+          )
+          let current = to_map(current)
+          use saved <- result.try(
+            settings_store.section(creds, "accounts")
+            |> result.replace_error(storage_unavailable),
+          )
+          use updated <- result.map(auth_accounts.joined(
+            current,
+            known_account(saved, store, public_id),
+            next_creds,
+            store,
+            flow.provider,
+            public_id,
+            first,
+          ))
+          case updated == current {
+            True -> None
+            False -> Some(updated)
           }
-          _, _ -> Ok(None)
-        },
-      )
+        }
+      })
       let next =
         finish(
           owner,
@@ -1197,7 +1200,7 @@ fn store_credential(
             account_ids: [public_id],
           ),
         )
-      settings_store.commit_group(
+      settings_store.commit(
         home,
         dict.from_list([
           #("creds.json", next_creds),
@@ -1211,7 +1214,8 @@ fn store_credential(
           }
         ]),
       )
-      Ok(next)
+      |> result.replace_error(storage_unavailable)
+      |> result.replace(next)
     }),
   )
   let public_id = list.first(completed.account_ids) |> result.unwrap("")
@@ -1241,7 +1245,8 @@ fn run_flow(
   let settle = fn(status) { report(owner, direct, id, status) }
   case login.callback {
     oauth.Device(start) -> run_device_flow(login, save, settle, ready, start)
-    oauth.Callback(host:, port:, path:, fixed:) ->
+    oauth.Paste -> run_paste_flow(login, save, settle, ready)
+    oauth.Callback(host:, port:, path:, fallbacks:) ->
       run_callback_flow(
         login,
         flow,
@@ -1251,7 +1256,7 @@ fn run_flow(
         host,
         port,
         path,
-        fixed,
+        fallbacks,
       )
   }
 }
@@ -1284,6 +1289,66 @@ fn run_device_flow(
   }
 }
 
+fn run_paste_flow(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  ready: Subject(Started),
+) -> Nil {
+  let grant =
+    oauth.Grant(
+      redirect: "urn:ietf:wg:oauth:2.0:oob",
+      state: ids.random_hex(16),
+      verifier: "",
+      challenge: "",
+      issuer: None,
+    )
+  case albedo_protect.attempt(fn() { login.authorize(grant) }) {
+    Ok(Ok(url)) -> paste_wait(login, save, settle, ready, grant, url)
+    Ok(Error(reason)) -> process.send(ready, Refused(reason))
+    Error(crash) ->
+      process.send(ready, StartFailed("sign-in failed: " <> crash))
+  }
+}
+
+fn paste_wait(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  ready: Subject(Started),
+  grant: oauth.Grant,
+  url: String,
+) -> Nil {
+  process.send(
+    ready,
+    Ready(url, Some("Open the sign-in page and paste the code it shows.")),
+  )
+  let callbacks: Subject(Dict(String, String)) = process.new_subject()
+  let timeout = process.new_subject()
+  albedo_clock.send_after(timeout, flow_timeout_ms, TimedOut)
+  case wait(grant.state, Manual, login.issuer, callbacks, timeout, settle) {
+    Error(status) -> settle(status)
+    Ok(#(code, issuer)) ->
+      paste_exchange(login, save, settle, grant, code, issuer)
+  }
+}
+
+fn paste_exchange(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  grant: oauth.Grant,
+  code: String,
+  issuer: Option(String),
+) -> Nil {
+  settle(Exchanging("exchanging authorization code"))
+  complete_with(login, save, settle, fn() {
+    login.exchange(oauth.Grant(..grant, issuer:), code, fn(text) {
+      settle(Exchanging(text))
+    })
+  })
+}
+
 fn run_callback_flow(
   login: Login,
   flow: Flow,
@@ -1293,25 +1358,14 @@ fn run_callback_flow(
   host: String,
   port: Int,
   path: String,
-  fixed: Bool,
+  fallbacks: List(Int),
 ) -> Nil {
   let callbacks = process.new_subject()
   case
-    listener.listen(host:, port:, fixed:, path:, pages: pages(), callbacks:)
+    listener.listen(host:, port:, fallbacks:, path:, pages: pages(), callbacks:)
   {
     Error(listener.ListenError(reason)) ->
-      process.send(
-        ready,
-        StartFailed(
-          "could not listen for the "
-          <> login.provider
-          <> " sign-in callback on 127.0.0.1:"
-          <> int.to_string(port)
-          <> " ("
-          <> atom.to_string(reason)
-          <> ")",
-        ),
-      )
+      process.send(ready, StartFailed(unheard([port, ..fallbacks], reason)))
     Ok(open) -> {
       let verifier = digest.base64_url(crypto.strong_random_bytes(64))
       let grant =
@@ -1340,6 +1394,26 @@ fn run_callback_flow(
       )
     }
   }
+}
+
+/// Why no callback port could be opened. The person signing in may hold one
+/// with another sign-in, so ports in use say how to free one.
+fn unheard(ports: List(Int), reason: Atom) -> String {
+  use <- bool.guard(
+    reason != atom.create("eaddrinuse"),
+    "Could not open a port for the sign-in's answer: "
+      <> atom.to_string(reason)
+      <> ".",
+  )
+  let named = string.join(list.map(ports, int.to_string), " and ")
+  let #(subject, one) = case ports {
+    [_] -> #("Port " <> named <> " is", "it")
+    _ -> #("Ports " <> named <> " are", "one")
+  }
+  subject
+  <> " in use on the machine running albedo. Finish or cancel the other sign-in, or close what is using "
+  <> one
+  <> ", then try again."
 }
 
 fn authorize_callback_flow(
@@ -1709,11 +1783,15 @@ fn encode_login(
   // A sign-in that created no saved account, such as an MCP server's, whose
   // id is its store key, reads no profiles, so a bad saved section cannot
   // fail it.
+  use <- ensure(
+    record.expires <= auth_accounts.last_rfc3339_ms,
+    storage_unavailable,
+  )
   use accounts <- result.map(case record.account_ids {
     [] -> Ok([])
     ids ->
       locked(home, fn() {
-        let saved = auth_accounts.saved_account_ids(home)
+        use saved <- result.try(auth_accounts.saved_account_ids(home))
         case list.any(ids, list.contains(saved, _)) {
           True -> account_projection(home, logins)
           False -> Ok([])
@@ -1767,10 +1845,7 @@ fn to_map(fields: Dict(String, Dynamic)) -> Dynamic {
 // ---- storage ---------------------------------------------------------------
 
 fn locked(home: String, run: fn() -> Result(a, Failure)) -> Result(a, Failure) {
-  case settings_store.lock(home, fn() { Ok(run()) }, fn(_) { Error(Nil) }) {
-    Ok(result) -> result
-    Error(_) -> Error(storage_unavailable)
-  }
+  settings_store.lock(home, run, fn(_) { Error(storage_unavailable) })
 }
 
 /// Every record in `oauth-logins.json`, keyed by sign-in id.
@@ -1788,11 +1863,15 @@ fn records(home: String) -> Result(Dict(String, Dynamic), Failure) {
   }
 }
 
-fn write_records(home: String, records: Dict(String, Dynamic)) -> Nil {
-  settings_store.commit_group(
+fn write_records(
+  home: String,
+  records: Dict(String, Dynamic),
+) -> Result(Nil, Failure) {
+  settings_store.commit(
     home,
     dict.from_list([#("oauth-logins.json", to_map(records))]),
   )
+  |> result.replace_error(storage_unavailable)
 }
 
 /// Write `record` unless the stored one already finished. Recovery can
@@ -1815,26 +1894,23 @@ fn persist_into(
   record: Record,
   all: Dict(String, Dynamic),
 ) -> Result(Record, Failure) {
+  let write = fn() {
+    write_records(home, dict.insert(all, id, encode_record(record)))
+    |> result.replace(record)
+  }
   case dict.get(all, id) {
-    Ok(stored) -> {
-      use stored <- result.try(decode_record(stored))
-      use <- bool.guard(when: terminal(stored), return: Ok(stored))
-      write_records(home, dict.insert(all, id, encode_record(record)))
-      Ok(record)
-    }
-    Error(Nil) -> {
-      write_records(home, dict.insert(all, id, encode_record(record)))
-      Ok(record)
+    Error(_) -> write()
+    Ok(value) -> {
+      use stored <- result.try(decode_record(value))
+      use <- bool.guard(terminal(stored), Ok(stored))
+      write()
     }
   }
 }
 
 /// `persist`'s record, or an error when the login file is unavailable.
 fn persisted(home: String, id: String, record: Record) -> Result(Record, Nil) {
-  case albedo_protect.attempt(fn() { persist(home, id, record) }) {
-    Ok(Ok(stored)) -> Ok(stored)
-    _ -> Error(Nil)
-  }
+  persist(home, id, record) |> result.replace_error(Nil)
 }
 
 /// Drop finished records past their retention.
@@ -1937,28 +2013,17 @@ fn private_file(path: String) -> Result(Option(Int), Nil) {
 
 // ---- natives ---------------------------------------------------------------
 
-fn signed_in(
-  creds: Dynamic,
-  store: String,
-  credential: Dynamic,
-  account: fn(Dynamic) -> Account,
-  raw_id: String,
-  provider: String,
-) -> Result(#(String, Dynamic), Failure) {
-  auth_accounts.signed_in(creds, store, credential, account, raw_id, provider)
-}
-
 /// Whether `creds` already holds the account with public ID `id` under
 /// `store`.
-fn known_account(creds: Dynamic, store: String, id: String) -> Bool {
-  case credential_store.object(creds) {
-    Ok(creds) ->
-      credential_store.values(settings_store.object("accounts", creds), store)
-      |> list.any(fn(value) {
-        credential_store.text(value, "_albedo_account_id") == Ok(id)
-      })
-    Error(_) -> False
-  }
+fn known_account(
+  saved: credential_store.Object,
+  store: String,
+  id: String,
+) -> Bool {
+  credential_store.values(saved, store)
+  |> list.any(fn(value) {
+    credential_store.text(value, "_albedo_account_id") == Ok(id)
+  })
 }
 
 /// Whether a profile already uses this extension in the supplied settings.

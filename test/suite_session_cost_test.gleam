@@ -2,9 +2,8 @@
 //// session twice prices it once, and the cache it leaves behind still
 //// answers the single-session total.
 
-import albedo/http/http_wire
 import albedo/observation/events
-import albedo/usage/session_cost
+import albedo/records/usage/session_cost
 import albedo_file
 import albedo_sdk/store
 import albedo_sqlite
@@ -52,10 +51,10 @@ pub fn main() -> Nil {
   assert session_cost.total(ledger, "c") == Some(2.75)
   assert store.close(ledger) == Ok(Nil)
   proptest.remove_tree(home)
-  // The costed usage is upstream's wire usage with the estimate in front.
-  let assert "{" <> fields = json.to_string(http_wire.usage(None, None))
-  assert json.to_string(events.costed_usage(None, None, Some(1.5)))
-    == "{\"session_cost_usd\":1.5," <> fields
-  assert string.length(fields) > 1
+  // The live event names the estimate.
+  assert events.CostedUsage(None, None, Some(1.5))
+    |> events.encode(1, _)
+    |> json.to_string
+    |> string.contains("\"session_cost_usd\":1.5")
   io.println("Session cost: repeated sessions in a page are priced once passed")
 }

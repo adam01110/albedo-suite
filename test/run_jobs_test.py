@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -39,19 +40,22 @@ class PluginCase(unittest.IsolatedAsyncioTestCase):
             plugin,
             create=True,
             loop=asyncio.get_running_loop(),
-            capture_factory=lambda id: albedo_capture.Capture(id, "job"),
             preview_limit=65536,
-            send=lambda _frame: None,
-            host=None,
-            watch_output=None,
-            forget_output=None,
-            owed={},
         )
         state.start()
         self.addCleanup(state.stop)
         # Upstream keeps the job book and announcer in `_STATE`; the module
         # names alias the book's dicts.
         fresh = plugin._State()  # isolates the plugin's state per test
+        fresh.api = SimpleNamespace(
+            capture=lambda id: albedo_capture.Capture(id, "job"),
+            cell=lambda: None,
+            cell_ended=lambda: False,
+            forget_output=lambda _id: None,
+            host=None,
+            send=lambda _frame: None,
+            watch_output=lambda _id, _mark: None,
+        )
         book = patch.multiple(
             plugin,
             _STATE=fresh,

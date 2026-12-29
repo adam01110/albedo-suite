@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/terminalclient/clipboard"
@@ -147,6 +148,8 @@ type ChatModel struct {
 	modelNameProfile    string
 	CyberAccess         string
 	Effort              string
+	Tier                string
+	Pending             *daemon.PendingSwitch
 	Provider            string
 	CopyStatus          string
 	settledToolLabel    string
@@ -170,6 +173,7 @@ type ChatModel struct {
 	userRows      []int
 	effortOptions []string
 	effortLevels  []string
+	tierOptions   []tierChoice
 	// burstRows is the rendered frame of the trailing run of compact entries.
 	// Its key names every input the rows depend on, so a refresh that changes
 	// nothing redraws nothing, and nothing can ask for a stale frame.
@@ -196,6 +200,7 @@ type ChatModel struct {
 	// layoutSidebar is the sidebar width the last layout reserved.
 	layoutSidebar      int
 	effortSelected     int
+	tierSelected       int
 	Generation         int64
 	copyStatusRevision uint64
 	shellOutputRequest uint64
@@ -210,6 +215,7 @@ type ChatModel struct {
 	settledLinesBytes   int64
 	statusRevision      uint64
 	statusPoll          uint64
+	startedPoll         uint64
 	scrollOffset        int
 	scrollLimit         int
 	dragDir             int
@@ -232,7 +238,11 @@ type ChatModel struct {
 	TurnFailed       bool
 	Stopping         bool
 	Stopped          bool
+	// unseen is set when a reply finishes while the terminal is unfocused,
+	// until it is focused again.
+	unseen           bool
 	animationActive  bool
+	startedAnimating bool
 	// blurred is set while the terminal reports it is unfocused, where a face
 	// nobody sees is not worth a frame.
 	blurred bool
@@ -295,6 +305,8 @@ func NewChatModel(session *daemon.Session, client *daemon.ChatClient) ChatModel 
 		Model:        session.Model,
 		CyberAccess:  session.CyberAccess,
 		Effort:       session.Effort,
+		Tier:         session.Tier,
+		Pending:      session.Pending,
 		Fast:         session.Fast,
 		Provider:     session.Provider,
 		Glances:      session.Glances,
@@ -389,6 +401,9 @@ func (m *ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 	if cmd, handled := m.handleStreamStateMsg(msg); handled {
 		return *m, cmd
 	}
+	if cmd, handled := m.handleStartedMsgs(msg); handled {
+		return *m, cmd
+	}
 	return *m, m.updateComposer(msg, nil)
 }
 
@@ -452,9 +467,15 @@ func (m *ChatModel) handleQuestionsSettledMsg(msg ChatQuestionsSettledMsg) tea.C
 		return nil
 	}
 	m.questions.Settled(msg.Err)
+	m.questions.Decided(msg.Decision, msg.Err)
 	m.syncLayout()
 	// Re-read after a refused answer too: the set may have settled elsewhere.
-	return m.loadQuestionsCmd(false)
+	reload := m.loadQuestionsCmd(false)
+	if msg.Decision.SetID == "" || msg.Err != nil {
+		return reload
+	}
+	// The session it started belongs in this chat now, not at the next poll.
+	return tea.Batch(reload, m.startedCmd())
 }
 
 func (m *ChatModel) handleStatusMsg(msg ChatStatusMsg) tea.Cmd {
@@ -516,7 +537,7 @@ func (m *ChatModel) handleStreamEventMsg(msg ChatStreamEventMsg) tea.Cmd {
 		}
 		return m.waitForNextEvent()
 	}
-	before, entries := m.transcript, m.History.Len()
+	before, entries, running := m.transcript, m.History.Len(), m.Status.Running
 	refreshShellID := m.shellIDToRefresh(msg.Event)
 	m.handleStreamEvent(msg.Event)
 	var shellRefresh tea.Cmd
@@ -535,7 +556,11 @@ func (m *ChatModel) handleStreamEventMsg(msg ChatStreamEventMsg) tea.Cmd {
 		fade, window = m.cacheFadeCmd(), m.windowCmd()
 	}
 	reconcile := m.streamReconcileCmds(msg.Event)
-	reconcile = append(reconcile, m.waitForNextEvent(), m.startAnimation(), window, fade, draw, shellRefresh, m.takeTurnNotification())
+	if m.Status.Running != running {
+		reconcile = append(reconcile, m.startedCmd())
+	}
+	reconcile = append(reconcile, m.waitForNextEvent(), m.startAnimation(), window, fade, draw, shellRefresh)
+	reconcile = append(reconcile, m.takeTurnNotification())
 	return tea.Batch(reconcile...)
 }
 
@@ -955,7 +980,8 @@ func (m *ChatModel) savedIntents() (pendingSessionIntents, bool) {
 
 // applySessionModel keeps the visible chat in step with the daemon's session.
 func (m *ChatModel) applySessionModel(session daemon.Session, windowChanged bool) {
-	m.Model, m.Effort, m.Provider, m.Fast, m.CyberAccess = session.Model, session.Effort, session.Provider, session.Fast, session.CyberAccess
+	m.Model, m.Effort, m.Tier, m.Provider, m.Fast, m.CyberAccess = session.Model, session.Effort, session.Tier, session.Provider, session.Fast, session.CyberAccess
+	m.Pending = session.Pending
 	if windowChanged {
 		if session.ContextWindow == nil {
 			m.window, m.windowModel = nil, nil
@@ -967,7 +993,7 @@ func (m *ChatModel) applySessionModel(session daemon.Session, windowChanged bool
 }
 
 func (m *ChatModel) applyModelSelection(selection *daemon.ModelSelection) {
-	m.Model, m.Provider, m.Effort, m.CyberAccess = selection.Model, selection.Provider, selection.Effort, selection.CyberAccess
+	m.Model, m.Provider, m.Effort, m.Tier, m.CyberAccess = selection.Model, selection.Provider, selection.Effort, selection.Tier, selection.CyberAccess
 }
 
 func (m *ChatModel) applyContextWindow(window *int64, model string) {
@@ -980,6 +1006,44 @@ func (m *ChatModel) applyContextWindow(window *int64, model string) {
 	if model != "" {
 		m.windowModel = &model
 	}
+}
+
+type tierChoice struct{ Value, Label, Note string }
+
+func (m *ChatModel) openCommandTier(result *daemon.TierResult) {
+	defaultLabel := result.Default
+	for _, tier := range result.Available {
+		if tier.ID == result.Default {
+			defaultLabel = tier.Label
+		}
+	}
+	note := "provider default"
+	if defaultLabel != "" {
+		note += ": " + defaultLabel
+	}
+	m.tierOptions = []tierChoice{{Value: "default", Label: "default", Note: note}}
+	for _, tier := range result.Available {
+		m.tierOptions = append(m.tierOptions, tierChoice{Value: tier.ID, Label: tier.Label, Note: chrome.Text(tier.Detail)})
+	}
+	chosen := result.Session
+	if m.Pending != nil && m.Pending.Tier != nil {
+		chosen = daemon.PendingValue(*m.Pending.Tier)
+	}
+	if chosen == "" {
+		chosen = "default"
+	}
+	m.tierSelected = -1
+	for i, option := range m.tierOptions {
+		if option.Value == chosen {
+			m.tierSelected = i
+		}
+	}
+	if m.tierSelected < 0 {
+		m.tierOptions = append(m.tierOptions, tierChoice{Value: result.Session, Label: result.Session, Note: "Unsupported"})
+		m.tierSelected = len(m.tierOptions) - 1
+	}
+	m.TextArea.Reset()
+	m.syncLayout()
 }
 
 // openCommandEffort seeds the selector with defaults reported by /effort.
@@ -1005,7 +1069,7 @@ func (m *ChatModel) updateTransferStatus(question *transfer.Question) {
 
 // updateWorkspaceInput leaves shared display preferences unchanged until the
 // workspace saves them, while returning a patch for the requested changes.
-func (m *ChatModel) updateWorkspaceInput(msg tea.Msg) (tea.Cmd, bool, *daemon.UIPreferencesPatch) {
+func (m *ChatModel) updateWorkspaceInput(msg tea.Msg) (tea.Cmd, bool, *protocol.UISettingsPatch) {
 	beforePending, before := len(m.pendingUsers), m.Flags
 	next, cmd := m.Update(msg)
 	*m = next
@@ -1015,12 +1079,12 @@ func (m *ChatModel) updateWorkspaceInput(msg tea.Msg) (tea.Cmd, bool, *daemon.UI
 	}
 	draft := m.Flags
 	m.Flags = before
-	patch := daemon.UIPreferencesPatch{}
+	patch := protocol.UISettingsPatch{}
 	if draft.Thinking != before.Thinking {
-		patch.Thinking = &draft.Thinking
+		patch.Thinking = protocol.SetPatch(draft.Thinking)
 	}
 	if draft.Tools != before.Tools {
-		patch.Tools = &draft.Tools
+		patch.Tools = protocol.SetPatch(draft.Tools)
 	}
 	return cmd, submitted, &patch
 }
@@ -1045,16 +1109,65 @@ func liveOutputNotes(shared string) map[string]string {
 	return notes
 }
 
+func (m *ChatModel) turnActive() bool {
+	return m.Status.Running || m.isSending || m.pendingSendCount() > 0
+}
+
+// waitsFor is what the session needs from the person before it can go on, or
+// "". A question asked while the turn goes on does not hold it up, and neither
+// do suggested sessions.
+func (m *ChatModel) waitsFor() tea.ProgramStatusKind {
+	switch {
+	case m.hostAuth != nil:
+		return tea.ProgramStatusKindAuth
+	case m.terms != nil || m.localPrompt.Pending():
+		return tea.ProgramStatusKindPermission
+	case m.questions.Asking() != "" && !m.turnActive():
+		return tea.ProgramStatusKindQuestion
+	}
+	return ""
+}
+
 func (m *ChatModel) paneActivity() string {
 	switch {
-	case m.terms != nil || m.localPrompt.Pending() || m.hostAuth != nil:
+	case m.waitsFor() != "":
 		return "blocked"
 	case m.streamStopped || m.connecting():
 		return "unknown"
-	case m.Status.Running || m.isSending || m.pendingSendCount() > 0 || m.backgroundJobCount() > 0:
+	case m.turnActive() || m.backgroundJobCount() > 0:
 		return "working"
 	default:
 		return "idle"
+	}
+}
+
+// programStatus is what the session reports over OSC 7501, with the open
+// question as its message.
+func (m *ChatModel) programStatus() tea.ProgramStatus {
+	status := tea.ProgramStatus{State: m.programState(), Kind: m.waitsFor()}
+	if status.Kind == tea.ProgramStatusKindQuestion {
+		status.Message = m.questions.Asking()
+	}
+	return status
+}
+
+// programState is the session's OSC 7501 state, "" while it is unknown. A
+// background job alone is not work in progress: a server left running would
+// hide that the reply is done.
+func (m *ChatModel) programState() tea.ProgramState {
+	switch {
+	case m.waitsFor() != "":
+		return tea.ProgramStateBlocked
+	case m.streamStopped || m.connecting():
+		return ""
+	case m.turnActive():
+		return tea.ProgramStateWorking
+	case m.TurnFailed:
+		return tea.ProgramStateError
+	case m.unseen:
+		return tea.ProgramStateDone
+	default:
+		return tea.ProgramStateIdle
 	}
 }
 
@@ -1072,7 +1185,10 @@ func (m *ChatModel) refreshStatusAfterChange() tea.Cmd {
 
 func (m *ChatModel) applyCommandSessionChanges(msg commandExecutedMsg, model string) {
 	if msg.EffortChanged {
-		m.Effort = msg.Effort
+		m.Effort, m.Pending = msg.Effort, msg.Pending
+	}
+	if msg.TierChanged {
+		m.Tier, m.Pending = msg.Tier, msg.Pending
 	}
 	if msg.WindowChanged {
 		m.applyContextWindow(msg.ContextWindow, model)
@@ -1177,7 +1293,8 @@ func (m *ChatModel) focus(focused bool) tea.Cmd {
 	if m.blurred {
 		return nil
 	}
-	return tea.Batch(m.startAnimation(), m.statusCmd())
+	m.unseen = false
+	return tea.Batch(m.startAnimation(), m.statusCmd(), m.startedCmd(), m.animateStarted())
 }
 
 type NoticeKind uint8
@@ -1230,14 +1347,13 @@ type ChatQuestionsSettledMsg struct {
 	Err        error
 	SessionID  string
 	Generation int64
+	// Decision is set when a suggested session was started or answered.
+	Decision questions.Decision
 }
 
 // ChatModel integration commands
 
 func (m *ChatModel) loadQuestionsCmd(forceOpen bool) tea.Cmd {
-	if m.client == nil {
-		return nil
-	}
 	return m.listQuestionsCmd(m.questions.BeginLoad(), forceOpen)
 }
 
@@ -1281,6 +1397,28 @@ func (m *ChatModel) settleQuestionsCmd(dismiss bool) tea.Cmd {
 			_, err = client.AnswerQuestions(ctx, setID, rev, payload)
 		}
 		return ChatQuestionsSettledMsg{Err: err, SessionID: id, Generation: gen}
+	}
+}
+
+// decideSuggestionCmd starts the suggested session under the dock's cursor,
+// declines it, or only sends the note about it.
+func (m *ChatModel) decideSuggestionCmd(action questions.Action) tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	decision, ok := m.questions.BeginDecision()
+	if !ok {
+		return nil
+	}
+	client, ctx, id, gen := m.client, m.streamCtx, m.SessionID, m.Generation
+	return func() tea.Msg {
+		var err error
+		if action == questions.Start {
+			_, err = client.StartSuggestion(ctx, decision.SetID, decision.Index, decision.Note)
+		} else {
+			_, err = client.ReplyToSuggestion(ctx, decision.SetID, decision.Index, decision.Note, action == questions.Decline)
+		}
+		return ChatQuestionsSettledMsg{Err: err, SessionID: id, Generation: gen, Decision: decision}
 	}
 }
 
@@ -1411,7 +1549,7 @@ func (m *ChatModel) startSideQuestion(question, original string, cmds *[]tea.Cmd
 		m.AddError("A side question is still being sent.")
 		return
 	}
-	id, err := daemon.NewSideQuestionID()
+	id, err := daemon.NewID()
 	if err != nil {
 		m.TextArea.SetValue(original)
 		m.syncLayout()

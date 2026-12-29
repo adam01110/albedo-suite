@@ -83,7 +83,7 @@ func (imageKind) pattern() *regexp.Regexp { return imageMarker }
 
 func (imageKind) marker(n int, image pastedImage) string {
 	word := "Image"
-	switch kind, _, _ := strings.Cut(string(image.MimeType), "/"); kind {
+	switch kind, _, _ := strings.Cut(image.MimeType, "/"); kind {
 	case "audio":
 		word = "Audio"
 	case "video":
@@ -255,8 +255,8 @@ func (m *ChatModel) chips() []chip {
 func (m *ChatModel) imageChip(n int, image pastedImage) chip {
 	kind, caption := "image", fmt.Sprintf("%d×%d", image.Width, image.Height)
 	// a clip has no picture or dimensions. it shows its mime type.
-	if clip, _, found := strings.Cut(string(image.MimeType), "/"); found && clip != "image" {
-		kind, caption = clip, string(image.MimeType)
+	if clip, _, found := strings.Cut(image.MimeType, "/"); found && clip != "image" {
+		kind, caption = clip, image.MimeType
 	}
 	content := []string{"", chrome.DefaultStyles.Faint.Render(kind)}
 	if image.thumb != nil {
@@ -1030,7 +1030,7 @@ func openArtifactCmd(conn *daemon.Connection, openBrowser func(string), id strin
 func findOrStartWeb(ctx context.Context) (string, error) {
 	path := webui.ManifestPath()
 	if manifest, err := webui.ReadManifest(path); err == nil && webui.ManifestAliveContext(ctx, manifest) {
-		return manifest.URL, nil
+		return manifest.LinkOrigin(), nil
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -1088,7 +1088,7 @@ func launchWeb(ctx context.Context, executable, path string, extra ...string) (s
 			exited = nil // it started its background server and left
 		case <-ticker.C:
 			if manifest, err := webui.ReadManifest(path); err == nil && webui.ManifestAliveContext(ctx, manifest) {
-				return manifest.URL, nil
+				return manifest.LinkOrigin(), nil
 			}
 		}
 	}

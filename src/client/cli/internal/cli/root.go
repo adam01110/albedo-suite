@@ -208,7 +208,7 @@ func NewRoot(deps Dependencies) *cobra.Command {
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
 		return runRootCommand(cmd, deps, flags)
 	}
-	root.AddCommand(newPhoton(deps), newSessionCommand(deps), dispatch("resume", "reopen a session"), newSessions(deps), newModels(deps), newSend(deps), newStop(deps), newDaemon(deps), newStorage(deps), dispatch("login", "sign in or add an API key"), newPersonas(deps), newProxy(deps))
+	root.AddCommand(newPhoton(deps), newSessionCommand(deps), dispatch("resume", "reopen a session"), newSessions(deps), newModels(deps), newSend(deps), newStop(deps), newDaemon(deps), newStorage(deps), newWorktrees(deps), dispatch("login", "sign in or add an API key"), newPersonas(deps), newProxy(deps))
 	return root
 }
 

@@ -296,8 +296,9 @@ func (t *State) applyUser(evt daemon.StreamEvent, agentName string) []Entry {
 		entries = append(entries, t.CloseTurn(false)...)
 	}
 	entries = append(entries, Entry{
-		Kind: EntryUser, ID: evt.EntryID, Seq: evt.Position, Source: evt.Source, MailKind: evt.MailKind, SenderSessionID: evt.SenderSessionID, Speaker: speaker, Text: evt.Text, Images: evt.Images,
-		Skill: evt.Skill, Timestamp: ts,
+		Kind: EntryUser, ID: evt.EntryID, Seq: evt.Position, Source: evt.Source, MailKind: evt.MailKind, SenderSessionID: evt.SenderSessionID, MailAnswer: evt.MailAnswer, Speaker: speaker, Text: evt.Text,
+		Images: evt.Images,
+		Skill:  evt.Skill, Timestamp: ts,
 	})
 	if opens {
 		t.turn = newOpenTurn(ts)
@@ -441,7 +442,7 @@ func ReplayTranscript(events []daemon.StreamEvent, agentName string) ([]Entry, *
 type openTurn struct {
 	// cacheLosses is what each call of the turn lost from its cache, by the
 	// call's record time, so a usage record that arrives again counts once.
-	cacheLosses map[int64]cacheLoss
+	cacheLosses map[string]cacheLoss
 	// Unix timestamps in milliseconds.
 	start, last int64
 	tools       int
@@ -509,11 +510,11 @@ func (t *openTurn) measure(usage *daemon.Usage) {
 		t.tokensPerSecond = *usage.TokensPerSecond
 	}
 	loss := cacheLoss{reportedTokens(usage.CacheMissTokens), reportedTokens(usage.CacheDriftTokens)}
-	if loss != (cacheLoss{}) && usage.RecordedAt != nil {
+	if loss != (cacheLoss{}) && usage.ObservedAt != nil {
 		if t.cacheLosses == nil {
-			t.cacheLosses = map[int64]cacheLoss{}
+			t.cacheLosses = map[string]cacheLoss{}
 		}
-		t.cacheLosses[*usage.RecordedAt] = loss
+		t.cacheLosses[*usage.ObservedAt] = loss
 	}
 }
 
@@ -527,11 +528,11 @@ func (t *openTurn) cacheLoss() cacheLoss {
 }
 
 // reportedTokens is a usage count, 0 when the record has none.
-func reportedTokens(count *int) int {
+func reportedTokens(count *int64) int {
 	if count == nil || *count < 0 {
 		return 0
 	}
-	return *count
+	return int(*count)
 }
 
 // An idle status racing the first event must not sign a turn off early.

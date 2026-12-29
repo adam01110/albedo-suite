@@ -18,7 +18,7 @@ func TestZedBrowserLoginAndConfirmation(t *testing.T) {
 	m := New(&daemon.Connection{}, "zed", nil)
 	t.Cleanup(func() { m.Close() })
 	m.SetSize(110, 30)
-	m.SignIns = []daemon.SignIn{{Provider: "zed", Label: "add Zed account", Kind: "model", Flows: []string{"browser"}}}
+	m.SignIns = []daemon.SignIn{{ID: "zed", Label: "add Zed account", Kind: "model", Flows: []string{"browser"}}}
 	if cmd := m.applyHint(); cmd == nil || m.Step != StepOAuth || m.Provider != "zed" {
 		t.Fatalf("/login zed did not start browser sign-in: %+v", m)
 	}
@@ -82,7 +82,7 @@ func TestZedSavedProfileSignIn(t *testing.T) {
 			m := New(&daemon.Connection{}, "", nil)
 			t.Cleanup(func() { m.Close() })
 			m.SetSize(120, 30)
-			m.SignIns = []daemon.SignIn{{Provider: "zed", Label: "add Zed account", Kind: "model", Flows: []string{"browser"}}}
+			m.SignIns = []daemon.SignIn{{ID: "zed", Label: "add Zed account", Kind: "model", Flows: []string{"browser"}}}
 			m.Accounts = tc.accounts
 			m.Profiles = config.Profiles{Providers: map[string]config.Settings{"zed": tc.settings}, Active: "zed"}
 			showSetups(&m)
@@ -148,7 +148,7 @@ func TestZedBrowserSignInClearsAStoredKey(t *testing.T) {
 	m.Profiles = config.Profiles{Providers: map[string]config.Settings{"zed": keyed}, ETag: `"providers-etag"`}
 	m.Name = "zed"
 	m.Draft = keyed
-	m.beginSignIn(daemon.SignIn{Provider: "zed", Flows: []string{"browser"}})
+	m.beginSignIn(daemon.SignIn{ID: "zed", Flows: []string{"browser"}})
 	m.Step = StepSaving
 	cmd := m.saveProviderCmd(m.Name, m.Draft)
 	if cmd == nil {

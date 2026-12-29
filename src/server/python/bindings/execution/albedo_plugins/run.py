@@ -37,6 +37,7 @@ lazy import shutil
 lazy import tempfile
 
 import albedo_capture
+import albedo_cell_metrics
 import albedo_hook as hook
 import albedo_notices
 import albedo_proc
@@ -49,12 +50,13 @@ from albedo_api import (
     OutputCapture,
     PartialSave,
     PythonApi,
-    Send,
     Text,
     check_timeout,
+    plugin_module,
 )
 from albedo_output import JobOutput, plain, read_window
 from albedo_plugins import run_shell, run_shims
+from albedo_protocol import JobList, JobRead
 lazy from albedo_plugins.run_process import (
     PRIORITIES,
     Command,
@@ -98,17 +100,19 @@ class _JobBook:
 
 @dataclass
 class _State:
+    api: PythonApi = field(init=False)
     book: _JobBook = field(default_factory=_JobBook)
     announcer: asyncio.Task[None] | None = None
-    current_cell: Callable[[], str | None] | None = None
     environment_hooks: list[Callable[[], None]] = field(default_factory=list)
     shims: list[run_shims.Shim] = field(default_factory=list)
+    remote: bool = False
+    ssh_hinted: set[str] = field(default_factory=set)
 
 
 _STATE = _State()
 
+
 loop: asyncio.AbstractEventLoop
-capture_factory: Callable[[str], OutputCapture]
 preview_limit: int  # internal file searches use the kernel preview budget
 jobs = _STATE.book.jobs  # every handle the session can address
 active = _STATE.book.active  # unfinished work: the bounded resource
@@ -136,10 +140,6 @@ class _JobFacts(TypedDict):
 
 owed: dict[str, _Completion] = {}  # finished with results unread, not yet announced
 notices = albedo_notices.Notices("jobs")
-send: Send
-host: Host | None = None
-watch_output: Callable[[str, Callable[[], None]], None] | None = None
-forget_output: Callable[[str], None] | None = None
 
 ACTIVE_LIMIT = 64  # active jobs in one kernel
 MAX_LISTED = 100  # jobs one `job_list` names, newest first
@@ -149,6 +149,7 @@ SHUTDOWN_TERM = 0.25  # shared by every live group at shutdown
 SHUTDOWN_KILL = 1.0
 NOTICE_RETRY = 2.0  # seconds before announcing again to a host not ready yet
 NOTICE_COMMAND_CAP = 200  # command characters a wake notice carries
+COMMAND_SCALARS = 4096  # command characters the daemon's job list shows
 
 
 WAIT_POLL = 0.1  # seconds between looks at a job's output in wait_for
@@ -265,7 +266,73 @@ def _is_saved_job(value: object) -> TypeIs[_SavedJob]:
     )
 
 
-class Job(JobOutput):
+class Handle(JobOutput):
+    """What a run job and an ssh command-mode job share: the exit status,
+    the checked text, and the row the daemon's job book lists."""
+
+    id: str
+    cell: str | None
+    started: float
+    service: bool = False
+    _loop: asyncio.AbstractEventLoop
+
+    def _mark_read(self) -> None:
+        """The result was read, by a cell that can still show it."""
+        if self.exit_code is not None and not _STATE.api.cell_ended():
+            self._read = True
+
+    def poll(self) -> int | None:
+        self._mark_read()
+        return self.exit_code
+
+    @property
+    def returncode(self) -> int | None:
+        """`exit_code` under subprocess's name; both spellings answer."""
+        return self.poll()
+
+    async def _text(self, *, check: bool) -> Text:
+        await self
+        output = plain(self.read())
+        if check and (self.exit_code != 0 or self.timed_out):
+            raise JobFailed(self, output)
+        return Text(output)
+
+    def __await__(self) -> Generator[object, None, Handle]:
+        raise NotImplementedError
+
+    @override
+    def _satisfied(self) -> None:
+        notices.poke()
+
+    @override
+    def __repr__(self) -> str:
+        return (
+            f"{type(self).__name__}(id={self.id!r}, exit_code={self.exit_code!r}, "
+            f"timed_out={self.timed_out!r}, duration={self.duration!r}, "
+            f"bytes={self.capture.seen})"
+        )
+
+    def _record(self) -> dict[str, object]:
+        """What the daemon lists of one job, with wall-clock times in milliseconds."""
+        begun = (time.time() - self._loop.time() + self.started) * 1000
+        return {
+            "id": self.id,
+            "command": self.command[:COMMAND_SCALARS],
+            "state": "running" if self.duration is None else "exited",
+            "exit_code": self.exit_code,
+            "timed_out": self.timed_out,
+            "service": self.service,
+            "kind": "command",
+            "parent_id": self.cell,
+            "started_at": int(begun),
+            "ended_at": None
+            if self.duration is None
+            else int(begun + self.duration * 1000),
+            "bytes": self.capture.seen,
+        }
+
+
+class Job(Handle):
     """One background program and the process group it owns."""
 
     _stages_unavailable: bool = False
@@ -303,14 +370,13 @@ class Job(JobOutput):
         self.exit_code: int | None = None
         self.timed_out: bool = False
         self.timeout = timeout
-        self.cell = (
-            _STATE.current_cell() if _STATE.current_cell else None
-        )  # the cell that started it
+        self.cell = _STATE.api.cell()  # the cell that started it
         self._hooked: hook.Call | None = hooked  # set by run()
+        self._loop = loop
         self.started: float = loop.time()
         self.duration: float | None = None  # seconds it ran, once it ended
         self.termination: albedo_proc.Termination | None = None
-        self.capture: OutputCapture = capture_factory(self.id)
+        self.capture: OutputCapture = _STATE.api.capture(self.id)
         self.ending: asyncio.Task[albedo_proc.Termination] | None = None
         self._awaited = False  # an await returned this job; its result reached them
         self._waiters = 0  # awaits still waiting; one cut short leaves the wake owed
@@ -319,8 +385,7 @@ class Job(JobOutput):
         self._starting = (
             False  # the OS spawn began; from then on it must finish, not be cancelled
         )
-        if watch_output is not None:
-            watch_output(self.id, self._mark_read)
+        _STATE.api.watch_output(self.id, self._mark_read)
         self._done = albedo_trace.note("run", self.command) if traced else None
         data = None if isinstance(stdin, Job) else stdin
         with albedo_trace.unobserved():  # the cell ran argv, not the wrapper around it
@@ -442,7 +507,7 @@ class Job(JobOutput):
             self.group = albedo_proc.Group(
                 self.process.pid, albedo_proc.leader_token(self.process.pid)
             )
-            send(
+            _STATE.api.send(
                 {
                     "type": "job_start",
                     "id": self.id,
@@ -491,7 +556,7 @@ class Job(JobOutput):
                     self._hooked, self.exit_code, timed_out=self.timed_out
                 )
             )
-        send(
+        _STATE.api.send(
             {
                 "type": "job",
                 "id": self.id,
@@ -533,6 +598,7 @@ class Job(JobOutput):
         except TimeoutError:
             return process.returncode
 
+    @override
     def __await__(self) -> Generator[object, None, Job]:
         return self._wait().__await__()
 
@@ -540,7 +606,8 @@ class Job(JobOutput):
         """Wait for the job. An await cut short (an interrupted cell, a
         wait_for deadline) never delivered the result and did not stop the
         job, so the cell says so, and the job still wakes the session when it
-        ends."""
+        ends. So does one left behind by its cell, such as a shield whose
+        deadline passed: nobody is there to read what it returns."""
         self._waiters += 1
         try:
             # The upstream jobs already run concurrently. They owe no wakes:
@@ -548,7 +615,7 @@ class Job(JobOutput):
             for job in upstream:
                 await asyncio.shield(job.task)
             await asyncio.shield(self.task)
-            self._awaited = True
+            self._awaited = not _STATE.api.cell_ended()
             notices.poke()
         except KeyboardInterrupt, asyncio.CancelledError:
             if self.traced and not self.task.done():
@@ -565,11 +632,6 @@ class Job(JobOutput):
                 self._owe_unread()
         return self
 
-    def poll(self) -> int | None:
-        if self.exit_code is not None:
-            self._read = True
-        return self.exit_code
-
     def text(self, *, check: bool = True) -> PendingText:
         """Wait for the job and return its whole output as plain text: escape
         codes dropped, a redrawn line at its last draw. A job that exits
@@ -577,13 +639,6 @@ class Job(JobOutput):
         check=False. A slice taken before the await applies to the text, so
         `await job.text()[-2000:]` is its last 2000 characters."""
         return PendingText(lambda: self._text(check=check))
-
-    async def _text(self, *, check: bool) -> Text:
-        await self
-        output = plain(self.read())
-        if check and (self.exit_code != 0 or self.timed_out):
-            raise JobFailed(self, output)
-        return Text(output)
 
     @staticmethod
     def _matches_wait_pattern(line: str, pattern: str | re.Pattern[str]) -> bool:
@@ -633,7 +688,7 @@ class Job(JobOutput):
                 continue
             if finished:
                 # The caller learns the job ended, with its last lines: read.
-                self._read = True
+                self._mark_read()
                 raise JobFailed(self, self._plain_tail(), waiting=pattern)
             if loop.time() >= deadline:
                 raise TimeoutError(
@@ -645,28 +700,14 @@ class Job(JobOutput):
     def _plain_tail(self) -> str:
         return plain(self.capture.tail().decode("utf-8", errors="replace"))
 
-    @property
-    def returncode(self) -> int | None:
-        """`exit_code` under subprocess's name; both spellings answer."""
-        return self.poll()
-
-    def _mark_read(self) -> None:
-        """output.read reached this job's channel; a finished result is read."""
-        if self.exit_code is not None:
-            self._read = True
-
     def _result_unread(self) -> bool:
         """Finished, and its result has reached no one yet."""
         return not self._read and not self._awaited and not self._waiters
 
     def _owe_unread(self) -> None:
         """Queue the finished job's wake unless its result reached someone."""
-        if host is not None and self._result_unread():
+        if self._result_unread():
             owe(_Completion(self.id, self._result_unread, self._facts, self.capture))
-
-    @override
-    def _satisfied(self) -> None:
-        notices.poke()
 
     def _facts(self) -> _JobFacts:
         """What a wake notice says about this job."""
@@ -739,7 +780,7 @@ class Job(JobOutput):
         self.termination = ending
         _STATE.book.release(self)
         if self.task.done():
-            send(
+            _STATE.api.send(
                 {
                     "type": "job",
                     "id": self.id,
@@ -750,40 +791,11 @@ class Job(JobOutput):
             )
         return ending
 
-    @override
-    def __repr__(self) -> str:
-        return (
-            f"Job(id={self.id!r}, exit_code={self.exit_code!r}, "
-            f"timed_out={self.timed_out!r}, duration={self.duration!r}, "
-            f"bytes={self.capture.seen})"
-        )
-
-    def _record(self) -> dict[str, object]:
-        """What the daemon lists of one job, with wall-clock times in milliseconds."""
-        begun = (time.time() - loop.time() + self.started) * 1000
-        return {
-            "id": self.id,
-            "command": self.command[:4096],
-            "state": "running" if self.duration is None else "exited",
-            "exit_code": self.exit_code,
-            "timed_out": self.timed_out,
-            "service": self.service,
-            "kind": "command",
-            "parent_id": self.cell,
-            "started_at": int(begun),
-            "ended_at": None
-            if self.duration is None
-            else int(begun + self.duration * 1000),
-            "bytes": self.capture.seen,
-        }
-
     def _saved(self) -> _SavedJob | None:
         """A finished job as a later kernel restores it, or None when its
         output cannot be kept."""
-        # Older capture implementations may not support snapshotting.
-        persist = getattr(self.capture, "persist", None)
-        output = persist() if callable(persist) else None
-        if not isinstance(output, dict) or self.duration is None:
+        output = self.capture.persist()
+        if output is None or self.duration is None:
             return None
         return {
             "id": self.id,
@@ -820,7 +832,7 @@ class Job(JobOutput):
         self.duration = float(saved["duration"])
         self.started = loop.time() - (time.time() - float(saved["started"]))
         self.termination = albedo_proc.Termination(None, (), gone=True)
-        self.ending, self._done, self._remote = None, None, None
+        self.ending, self._done, self._remote, self._loop = None, None, None, loop
         self._awaited, self._waiters, self._starting = True, 0, False
         self._read = saved["read"]
         self.task = loop.create_future()
@@ -852,7 +864,7 @@ class Job(JobOutput):
         )
 
 
-job_record = Job._record  # noqa: SLF001  # internal export for the daemon job book
+job_record = Handle._record  # noqa: SLF001  # internal export for the daemon job book
 
 
 def _revive(
@@ -951,17 +963,18 @@ def save_jobs(path: str) -> list[_SavedJob]:
         )
     listing.reverse()  # newest first, as job_list answers
     sidecar = Path(path + ".jobs.json")
-    # The first save of a home runs before the state file's own directory exists.
-    sidecar.parent.mkdir(exist_ok=True, parents=True)
-    fd, temporary = tempfile.mkstemp(dir=sidecar.parent, prefix=".jobs.")
-    try:
-        with os.fdopen(fd, "w") as file:
-            json.dump({"jobs": listing[:MAX_LISTED]}, file)
-        Path(temporary).replace(sidecar)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            Path(temporary).unlink()
-        raise
+    with albedo_trace.undiffed():
+        # The first save of a home runs before the state file's own directory exists.
+        sidecar.parent.mkdir(exist_ok=True, parents=True)
+        fd, temporary = tempfile.mkstemp(dir=sidecar.parent, prefix=".jobs.")
+        try:
+            with os.fdopen(fd, "w") as file:
+                json.dump({"jobs": listing[:MAX_LISTED]}, file)
+            Path(temporary).replace(sidecar)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                Path(temporary).unlink()
+            raise
     if unsaved:
         raise PartialSave(book, unsaved)
     return book
@@ -990,7 +1003,7 @@ def restore_jobs(book: object, captures: Mapping[str, OutputCapture]) -> None:
         raise OSError(f"retained output missing for jobs {', '.join(missing)}")
 
 
-def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
+def view_jobs(request: JobList | JobRead) -> dict[str, object] | None:
     """The daemon's `job_list` and `job_read`. Reading here is not reading the job:
     watching a job's output must not withdraw the wake its result is owed."""
     if request["type"] == "job_list":
@@ -1000,19 +1013,15 @@ def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
             reverse=True,
         )
         return {"ok": True, "jobs": [job_record(job) for job in shown[:MAX_LISTED]]}
-    job_id = request["job"]
-    job = jobs.get(job_id) if isinstance(job_id, str) else None
-    if job is None or not job.traced:
-        return None
+    job = jobs.get(request["job"])
+    return job_page(job, request) if job is not None and job.traced else None
+
+
+def job_page(job: Handle, request: JobRead) -> dict[str, object]:
+    """The daemon's `job_read` of one job: a page of its output and its row."""
     offset, limit = request.get("offset"), request["limit"]
-    assert isinstance(limit, int)
-    if offset is not None:
-        assert isinstance(offset, int)
     start, end, text = read_window(
-        job.capture,
-        offset,
-        limit,
-        finished=job.duration is not None,
+        job.capture, offset, limit, finished=job.duration is not None
     )
     return {
         "ok": True,
@@ -1030,8 +1039,7 @@ def forget(job: Job) -> None:
     if jobs.get(job.id) is job:
         del jobs[job.id]
     retained.pop(job.id, None)
-    if forget_output is not None:
-        forget_output(job.id)
+    _STATE.api.forget_output(job.id)
 
 
 def owe(job: _Completion) -> None:
@@ -1050,11 +1058,9 @@ def _prune_reported_owed() -> None:
 
 async def _deliver_notice_batch(
     batch: list[_Completion], key: str
-) -> tuple[Host | None, str | None]:
+) -> tuple[Host, str | None]:
     while True:
-        notify = host
-        if notify is None:
-            return None, None
+        notify = _STATE.api.host
         try:
             await notify(
                 "jobs.completed",
@@ -1086,12 +1092,10 @@ async def _announce() -> None:
     """
     while True:
         _prune_reported_owed()
-        if not owed or host is None:
+        if not owed:
             return
         batch = list(owed.values())
         notify, posted = await _deliver_notice_batch(batch, albedo_notices.key())
-        if notify is None:
-            return
         for job in batch:
             owed.pop(job.id, None)
         notices.watch(
@@ -1160,6 +1164,18 @@ def register_shim(shim: run_shims.Shim) -> None:
     _STATE.shims.append(shim)
 
 
+def _check_run_timeout(timeout: float) -> None:
+    try:
+        check_timeout(timeout)
+    except ValueError:
+        # Other callers include job.wait_for. A user-defined comparison can
+        # raise its own ValueError, unrelated to the timeout range check.
+        kind = type(timeout)
+        if kind is int or kind is float or kind is bool:
+            albedo_cell_metrics.reject("run_timeout")
+        raise
+
+
 def run(
     program: object,
     *args: object,
@@ -1199,7 +1215,7 @@ def run(
     server, a file watcher): you are not waiting for it to finish, so it
     does not keep your prompt cache warm while you are idle.
     """
-    check_timeout(timeout)
+    _check_run_timeout(timeout)
     if not (stdin is None or isinstance(stdin, (str, bytes, os.PathLike, Job))):
         raise TypeError(
             "stdin is text, bytes, a path, or a job on this kernel, "
@@ -1231,6 +1247,7 @@ def run(
     command = hooked.arguments.get("command")
     if isinstance(command, str) and command != line:
         argv = shlex.split(command)
+    _hint_ssh(argv)
     return start(
         argv,
         timeout,
@@ -1241,6 +1258,17 @@ def run(
         hooked=hooked,
         priority=priority,
     )
+
+
+def _hint_ssh(argv: list[str]) -> None:
+    """Name remote.connect() once per ssh destination this kernel runs."""
+    if not _STATE.remote:
+        return
+    target = run_shell.ssh_target(argv)
+    if target is None or target in _STATE.ssh_hinted:
+        return
+    _STATE.ssh_hinted.add(target)
+    print(run_shell.ssh_hint(target))
 
 
 def start(
@@ -1300,7 +1328,7 @@ async def close() -> None:
         _STATE.book.release(job)
     failures = [ending.report() for ending in endings if not ending.gone]
     if failures:
-        send({"type": "cleanup", "module": "run", "failures": failures})
+        _STATE.api.send({"type": "cleanup", "module": "run", "failures": failures})
 
 
 def cell_jobs(cell: str) -> list[tuple[str, str]]:
@@ -1323,19 +1351,15 @@ async def _local_job_groups() -> dict[str, int]:
 
 
 def setup(api: PythonApi) -> dict[str, object]:
-    global loop, capture_factory, preview_limit, jobs, active, retained, send
-    global host, watch_output, forget_output
-    loop, capture_factory, preview_limit, send = (
-        api.loop,
-        api.capture,
-        api.preview,
-        api.send,
-    )
-    host, watch_output, forget_output = api.host, api.watch_output, api.forget_output
+    global loop, preview_limit, jobs, active, retained
+    _STATE.api = api
+    loop, preview_limit = api.loop, api.preview
     albedo_shell.on_spawn_refused(
         run_shell.refusal, sleep_hint="run() for programs or "
     )
-    _STATE.current_cell = api.cell
+    _STATE.remote = any(
+        plugin_module(name) == "albedo_plugins.remote" for name in api.modules
+    )
 
     async def stop_local_job(job_id: str) -> dict[str, object] | None:
         job = jobs.get(job_id)
@@ -1348,13 +1372,9 @@ def setup(api: PythonApi) -> dict[str, object]:
     jobs, active, retained = _STATE.book.jobs, _STATE.book.active, _STATE.book.retained
     albedo_resources.local_job_groups = _local_job_groups
     api.background_handle(Job)
-    if api.on_state is not None:
-        api.on_state("run", save_jobs, restore_jobs)
+    api.on_state("run", save_jobs, restore_jobs)
     api.on_shutdown(close)
-    if api.on_stop_job is not None:
-        api.on_stop_job(stop_local_job)
-    if api.on_job_view is not None:
-        api.on_job_view(view_jobs)
-    if api.on_cell_jobs is not None:
-        api.on_cell_jobs(cell_jobs)
+    api.on_stop_job(stop_local_job)
+    api.on_job_view(view_jobs)
+    api.on_cell_jobs(cell_jobs)
     return {"run": run, "jobs": jobs}

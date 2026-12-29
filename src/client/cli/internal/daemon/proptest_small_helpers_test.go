@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 	"testing/quick"
-	"time"
 
 	"albedo/cli/internal/daemon/protocol"
 )
@@ -37,7 +36,7 @@ func propUsageWire(seed uint64, days, lines, scopes int) protocol.UsageSummary {
 		into.InputTokens, into.CachedInputTokens = next(), next()
 		into.CacheCreationTokens, into.OutputTokens, into.ReasoningTokens = next(), next(), next()
 	}
-	wire := protocol.UsageSummary{GeneratedAt: propStamp(int(seed % 28))}
+	wire := protocol.UsageSummary{GeneratedAt: propStamp(int(seed % 28)), Days: []UsageDay{}, Lines: []UsageLine{}, Scopes: []UsageScope{}}
 	for i := range days {
 		day := protocol.UsageDay{Start: propStamp(i)}
 		totals(&day)
@@ -71,46 +70,22 @@ func propUsageWire(seed uint64, days, lines, scopes int) protocol.UsageSummary {
 	return wire
 }
 
+// TestPropUsageSummaryDecoding checks a summary off the wire keeps every
+// counter, scope and flag the daemon sent.
 func TestPropUsageSummaryDecoding(t *testing.T) {
 	f := func(seed uint64) bool {
-		wire := propUsageWire(seed, int(seed%4), int((seed>>3)%4), int((seed>>6)%4))
-		got, err := usageSummary(wire)
+		want := propUsageWire(seed, int(seed%4), int((seed>>3)%4), int((seed>>6)%4))
+		data, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got UsageSummary
+		if err = decodeRequired(data, &got); err == nil {
+			err = checkUsageSummary(got)
+		}
 		if err != nil {
 			t.Logf("seed=%d err=%v", seed, err)
 			return false
-		}
-		generated, _ := time.Parse(time.RFC3339, wire.GeneratedAt)
-		want := UsageSummary{
-			GeneratedAt: generated, UTCOffsetMinutes: int(wire.UtcOffsetMinutes),
-			LinesTruncated: wire.LinesTruncated, ScopesTruncated: wire.ScopesTruncated,
-			Days: make([]UsageDay, 0, len(wire.Days)), Lines: make([]UsageLine, 0, len(wire.Lines)), Scopes: make([]UsageScope, 0, len(wire.Scopes)),
-		}
-		for _, day := range wire.Days {
-			start, _ := time.Parse(time.RFC3339, day.Start)
-			want.Days = append(want.Days, UsageDay{
-				Start: start,
-				Calls: day.Calls, Errors: day.Errors,
-				InputTokens: day.InputTokens, CachedInputTokens: day.CachedInputTokens, CacheCreationTokens: day.CacheCreationTokens,
-				OutputTokens: day.OutputTokens, ReasoningTokens: day.ReasoningTokens,
-			})
-		}
-		for _, line := range wire.Lines {
-			account := ""
-			if line.Account != nil {
-				account = *line.Account
-			}
-			want.Lines = append(want.Lines, UsageLine{
-				Profile: line.Profile, Provider: line.Provider, Account: account, Model: line.Model,
-				Calls: line.Calls, Errors: line.Errors, InputTokens: line.InputTokens, CachedInputTokens: line.CachedInputTokens,
-				CacheCreationTokens: line.CacheCreationTokens, OutputTokens: line.OutputTokens, ReasoningTokens: line.ReasoningTokens,
-			})
-		}
-		for _, scope := range wire.Scopes {
-			account := ""
-			if scope.Account != nil {
-				account = *scope.Account
-			}
-			want.Scopes = append(want.Scopes, UsageScope{Provider: scope.Provider, Account: account})
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Logf("seed=%d got=%+v want=%+v", seed, got, want)
@@ -173,12 +148,12 @@ func propHistoryJSON(seed uint64) ([]byte, struct {
 	}
 	for i := range seed % 3 {
 		image := ImageMetadata{
-			MimeType: ImageMimeType(fmt.Sprint("image/", seed%2)), Width: int(n(3 + uint(i)*4)), Height: int(n(4 + uint(i)*4)), Bytes: int(n(5 + uint(i)*4)),
+			MimeType: fmt.Sprint("image/", seed%2), Width: int(n(3 + uint(i)*4)), Height: int(n(4 + uint(i)*4)), Bytes: int(n(5 + uint(i)*4)),
 			Reference: fmt.Sprint("/sessions/agent/history/entry/image-", i+1),
 		}
 		expected.Images = append(expected.Images, image)
 		content = append(content, map[string]any{"kind": "image", "image": map[string]any{
-			"mime_type": string(image.MimeType), "width": image.Width, "height": image.Height,
+			"mime_type": image.MimeType, "width": image.Width, "height": image.Height,
 			"original_bytes": image.Bytes, "reference": map[string]any{"url": image.Reference},
 		}})
 	}

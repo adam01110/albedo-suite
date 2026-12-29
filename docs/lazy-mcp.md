@@ -99,7 +99,10 @@ Server progress reaches the calling cell as in eager mode. Cancelling the cell
 cancels its running call on the server; the cancel bypasses the manager's
 queue, so it reaches a call the manager is waiting on. The daemon loads a
 server when `describe()` or `call()` names a `server/tool` it does not list
-yet; listings and searches read the loaded catalogues only.
+yet; listings and searches read the loaded catalogues only. Resource listings,
+resource templates and `mcp.skills` load the server they name. When server names
+share an identifier, `mcp.<identifier>` is the first one listed; reach the others
+through `mcp.call`.
 
 Queued requests belong to their requesting Erlang process. If it dies before
 execution, the manager discards the request without loading or calling a

@@ -71,7 +71,7 @@
       root = ../..;
       fileset = fileset.unions [
         ../../scripts
-        ../../src/server/apps/albedo/src/albedo/composition/prompt_docs.gleam
+        ../../src/server/apps/albedo/src/albedo/assembly/composition/prompt_docs.gleam
         ../../src/server/python
         ../../test
       ];
@@ -139,7 +139,7 @@
       };
     in
       runCommand "albedo-gleam-lint" {nativeBuildInputs = [runtime.lint];} ''
-        cp -r --no-preserve=mode ${runtime.source} source
+        cp -r --no-preserve=mode ${runtime.generatedSource} source
         cp -r --no-preserve=mode ${suiteTests} source/apps/albedo/test/suite
         cd source
         set -o pipefail
@@ -199,7 +199,7 @@
       '';
 
     checks.session-cost = runCommand "albedo-session-cost-tests" {nativeBuildInputs = [erlang];} ''
-      cp ${../../src/server/apps/albedo/src/albedo/usage/albedo_session_cost.erl} albedo_session_cost.erl
+      cp ${../../src/server/apps/albedo/src/albedo/records/usage/albedo_session_cost.erl} albedo_session_cost.erl
       cp ${../../test/session_cost_tests.erl} session_cost_tests.erl
       erlc -Werror -o . *.erl
       erl +S 2:2 -noshell -pa . -eval 'session_cost_tests:run(), halt().'

@@ -1,5 +1,5 @@
-import albedo/accounts/quota
-import albedo/accounts/quota_schedule
+import albedo/platform/accounts/quota
+import albedo/platform/accounts/quota_schedule
 import albedo_clock as clock
 import albedo_sdk/key_environment
 import albedo_sdk/store

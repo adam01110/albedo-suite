@@ -4,6 +4,11 @@ CREATE TABLE agent_conversations(
   conversation TEXT NOT NULL,
   token TEXT NOT NULL
 , through INTEGER, used INTEGER, size INTEGER);
+CREATE TABLE agent_worktree_caches (
+  worktree TEXT PRIMARY KEY REFERENCES worktrees(id) ON DELETE CASCADE,
+  device INTEGER NOT NULL,
+  inode INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE artifact_errors (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  artifact TEXT NOT NULL,
@@ -48,6 +53,28 @@ CREATE TABLE artifacts (
  version INTEGER NOT NULL,
  created_at INTEGER NOT NULL,
  updated_at INTEGER NOT NULL
+);
+CREATE TABLE ask_dropped (id INTEGER PRIMARY KEY);
+CREATE TABLE ask_places (
+  ask_session INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  line INTEGER NOT NULL,
+  vector_id INTEGER NOT NULL,
+  PRIMARY KEY(ask_session, seq, line)
+) WITHOUT ROWID;
+CREATE TABLE ask_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL,
+  model TEXT NOT NULL,
+  low INTEGER NOT NULL,
+  high INTEGER NOT NULL
+);
+CREATE TABLE ask_vectors (
+  id INTEGER PRIMARY KEY,
+  hash BLOB NOT NULL UNIQUE,
+  places INTEGER NOT NULL DEFAULT 0,
+  vector BLOB NOT NULL
 );
 CREATE TABLE breaking_migrations (
   name TEXT PRIMARY KEY,
@@ -126,6 +153,13 @@ CREATE TABLE discord_cursors (
  last_seen TEXT NOT NULL,
  PRIMARY KEY(bot,channel_id)
 );
+CREATE TABLE discord_instructors (
+ bot TEXT NOT NULL REFERENCES discord_bots(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL,
+ name TEXT,
+ added_at INTEGER NOT NULL,
+ PRIMARY KEY(bot,user_id)
+);
 CREATE TABLE discord_memory_epochs (
   session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
   epoch TEXT NOT NULL
@@ -145,6 +179,7 @@ CREATE TABLE discord_message_refs (
  author_id TEXT,
  author_name TEXT,
  excerpt TEXT,
+ deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),
  PRIMARY KEY(bot,channel_id,number),
  UNIQUE(bot,channel_id,message_id)
 );
@@ -164,6 +199,42 @@ CREATE TABLE discord_requests (
  last_at INTEGER NOT NULL,
  count INTEGER NOT NULL DEFAULT 1,
  PRIMARY KEY(bot,user_id)
+);
+CREATE TABLE export_findings (
+ job TEXT NOT NULL REFERENCES export_jobs(id) ON DELETE CASCADE,
+ line INTEGER NOT NULL,
+ ord INTEGER NOT NULL,
+ path TEXT NOT NULL,
+ target TEXT NOT NULL CHECK(target IN ('value','key')),
+ category TEXT NOT NULL,
+ source TEXT NOT NULL CHECK(source IN ('model','rule','keep')),
+ start INTEGER NOT NULL,
+ stop INTEGER NOT NULL,
+ PRIMARY KEY(job,line,ord)
+) WITHOUT ROWID;
+CREATE TABLE export_jobs (
+ id TEXT PRIMARY KEY,
+ session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+ scope TEXT NOT NULL CHECK(scope IN ('session','turn')),
+ state TEXT NOT NULL CHECK(state IN ('running','review','ready','failed','cancelled')),
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ first INTEGER NOT NULL,
+ upper INTEGER NOT NULL,
+ request_upper INTEGER NOT NULL,
+ findings INTEGER NOT NULL DEFAULT 0,
+ categories TEXT NOT NULL DEFAULT '[]',
+ omissions TEXT NOT NULL DEFAULT '[]',
+ archive_bytes INTEGER,
+ archive_sha256 TEXT,
+ rules_version TEXT,
+ failure TEXT,
+ disk_needed INTEGER,
+ disk_free INTEGER,
+ revision INTEGER NOT NULL DEFAULT 1,
+ lines INTEGER NOT NULL DEFAULT 0,
+ progress_done INTEGER NOT NULL DEFAULT 0,
+ progress_total INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE extension_defaults (name TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE family_remote (
@@ -478,7 +549,7 @@ CREATE TABLE photon_sends (
       client_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text',
       text TEXT NOT NULL, sent_guid TEXT,
       PRIMARY KEY (session, server, recipient, send_key));
-CREATE TABLE provider_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL REFERENCES sessions(id),seq INTEGER,kind TEXT NOT NULL,profile TEXT NOT NULL,provider TEXT NOT NULL,account TEXT,model TEXT NOT NULL,started_ms INTEGER NOT NULL,finished_ms INTEGER NOT NULL,outcome TEXT NOT NULL,status INTEGER,error TEXT,input_tokens INTEGER,cached_input_tokens INTEGER,cache_creation_tokens INTEGER,cache_write_5m_tokens INTEGER,cache_write_1h_tokens INTEGER,output_tokens INTEGER,reasoning_tokens INTEGER,head_hash TEXT NOT NULL,inputs INTEGER NOT NULL,replaced INTEGER,projection_hash TEXT,strategy TEXT,cache_marks TEXT NOT NULL DEFAULT '[]',cost TEXT, run_id TEXT, input_chain TEXT, first_event_ms INTEGER, streamed_events INTEGER, streamed_thinking_bytes INTEGER, streamed_output_bytes INTEGER, first_byte_ms INTEGER, total_tokens INTEGER, response_id TEXT, model_version TEXT, trace_id TEXT, effort TEXT, max_output_tokens INTEGER, output_room INTEGER);
+CREATE TABLE provider_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL REFERENCES sessions(id),seq INTEGER,kind TEXT NOT NULL,profile TEXT NOT NULL,provider TEXT NOT NULL,account TEXT,model TEXT NOT NULL,started_ms INTEGER NOT NULL,finished_ms INTEGER NOT NULL,outcome TEXT NOT NULL,status INTEGER,error TEXT,input_tokens INTEGER,cached_input_tokens INTEGER,cache_creation_tokens INTEGER,cache_write_5m_tokens INTEGER,cache_write_1h_tokens INTEGER,output_tokens INTEGER,reasoning_tokens INTEGER,head_hash TEXT NOT NULL,inputs INTEGER NOT NULL,replaced INTEGER,projection_hash TEXT,strategy TEXT,cache_marks TEXT NOT NULL DEFAULT '[]',cost TEXT, run_id TEXT, input_chain TEXT, first_event_ms INTEGER, streamed_events INTEGER, streamed_thinking_bytes INTEGER, streamed_output_bytes INTEGER, first_byte_ms INTEGER, total_tokens INTEGER, response_id TEXT, model_version TEXT, trace_id TEXT, effort TEXT, max_output_tokens INTEGER, output_room INTEGER, thread TEXT, thread_inputs INTEGER, thread_hash TEXT);
 CREATE TABLE proxy_files (
   id TEXT PRIMARY KEY NOT NULL,
   profile TEXT NOT NULL,
@@ -606,7 +677,7 @@ CREATE TABLE session_prompts(session TEXT NOT NULL REFERENCES sessions(id),kind 
 CREATE TABLE session_selection(session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,kind TEXT NOT NULL,candidate TEXT NOT NULL,preference_key TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),PRIMARY KEY(session,kind,candidate));
 CREATE TABLE session_side_questions(session TEXT PRIMARY KEY REFERENCES sessions(id),id TEXT NOT NULL,question TEXT NOT NULL,asked_at INTEGER NOT NULL,dismissed INTEGER NOT NULL DEFAULT 0 CHECK(dismissed IN (0,1)),status TEXT NOT NULL CHECK(status IN ('running','answered','failed','cancelled')),answer TEXT,checkpoint INTEGER,failure TEXT,continuation_status TEXT CHECK(continuation_status IN ('none','continuing','continued')),continuation_session TEXT);
 CREATE TABLE session_visits(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,opens INTEGER NOT NULL,created_at INTEGER NOT NULL);
-CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL DEFAULT 'new session',cwd TEXT NOT NULL,model TEXT NOT NULL,protocol TEXT NOT NULL,stage TEXT NOT NULL DEFAULT 'idle',provider TEXT,fast INTEGER NOT NULL DEFAULT 0 CHECK(fast IN (0,1)),activity_seq INTEGER,last_assistant_at INTEGER,usage_model TEXT,usage_recorded_at INTEGER,usage_prompt_tokens INTEGER,usage_completion_tokens INTEGER,usage_cached_prompt_tokens INTEGER,usage_cache_creation_tokens INTEGER,effort TEXT, usage_cache_write_5m_tokens INTEGER, usage_cache_write_1h_tokens INTEGER, usage_reasoning_tokens INTEGER, usage_cache TEXT, usage_cache_miss_tokens INTEGER, usage_cache_drift_tokens INTEGER, usage_spent TEXT, prepared_head INTEGER, name TEXT, input_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER, activity_at INTEGER, config_revision INTEGER NOT NULL DEFAULT 0, family_revision INTEGER NOT NULL DEFAULT 0, deletion_id TEXT, context_window INTEGER, role TEXT NOT NULL DEFAULT '', started_by TEXT, peer_closed_at INTEGER, persona_snapshot TEXT, persona_metadata TEXT, pending_switch_caller TEXT, pending_switch_provider TEXT, pending_switch_model TEXT, pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)), pin_order INTEGER, archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)), opens INTEGER NOT NULL DEFAULT 0 CHECK(opens >= 0), cyber_access TEXT CHECK(cyber_access IS NULL OR cyber_access = 'daybreak_blue'), live_output TEXT CHECK(live_output IS NULL OR live_output IN ('stream','capped','off')), desired_workspace TEXT, workspace_revision INTEGER NOT NULL DEFAULT 0, workspace_move_id TEXT, preview_text TEXT NOT NULL DEFAULT '', preview_truncated INTEGER NOT NULL DEFAULT 0, preview_position INTEGER NOT NULL DEFAULT 0, transcript_count INTEGER, title_by_model INTEGER NOT NULL DEFAULT 0, auto_title_attempted INTEGER NOT NULL DEFAULT 0, acp INTEGER NOT NULL DEFAULT 0, acp_overlay_identities TEXT NOT NULL DEFAULT '[]', moved TEXT);
+CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL DEFAULT 'new session',cwd TEXT NOT NULL,model TEXT NOT NULL,protocol TEXT NOT NULL,stage TEXT NOT NULL DEFAULT 'idle',provider TEXT,fast INTEGER NOT NULL DEFAULT 0 CHECK(fast IN (0,1)),activity_seq INTEGER,last_assistant_at INTEGER,usage_model TEXT,usage_recorded_at INTEGER,usage_prompt_tokens INTEGER,usage_completion_tokens INTEGER,usage_cached_prompt_tokens INTEGER,usage_cache_creation_tokens INTEGER,effort TEXT, usage_cache_write_5m_tokens INTEGER, usage_cache_write_1h_tokens INTEGER, usage_reasoning_tokens INTEGER, usage_cache TEXT, usage_cache_miss_tokens INTEGER, usage_cache_drift_tokens INTEGER, usage_spent TEXT, prepared_head INTEGER, prompt_warm_until INTEGER, name TEXT, input_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER, activity_at INTEGER, config_revision INTEGER NOT NULL DEFAULT 0, family_revision INTEGER NOT NULL DEFAULT 0, deletion_id TEXT, context_window INTEGER, role TEXT NOT NULL DEFAULT '', started_by TEXT, peer_closed_at INTEGER, persona_snapshot TEXT, persona_metadata TEXT, pending_switch_caller TEXT, pending_switch_provider TEXT, pending_switch_model TEXT, pending_switch_tier TEXT, pending_switch_tier_caller TEXT, pending_switch_effort TEXT, pending_switch_effort_caller TEXT, pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)), pin_order INTEGER, archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)), opens INTEGER NOT NULL DEFAULT 0 CHECK(opens >= 0), cyber_access TEXT CHECK(cyber_access IS NULL OR cyber_access = 'daybreak_blue'), live_output TEXT CHECK(live_output IS NULL OR live_output IN ('stream','capped','off')), tier TEXT, desired_workspace TEXT, workspace_revision INTEGER NOT NULL DEFAULT 0, workspace_move_id TEXT, preview_text TEXT NOT NULL DEFAULT '', preview_truncated INTEGER NOT NULL DEFAULT 0, preview_position INTEGER NOT NULL DEFAULT 0, transcript_count INTEGER, title_by_model INTEGER NOT NULL DEFAULT 0, auto_title_attempted INTEGER NOT NULL DEFAULT 0, acp INTEGER NOT NULL DEFAULT 0, acp_overlay_identities TEXT NOT NULL DEFAULT '[]', moved TEXT);
 CREATE TABLE shell_command_output(session TEXT NOT NULL,id TEXT NOT NULL,offset INTEGER NOT NULL,content BLOB NOT NULL,PRIMARY KEY(session,id,offset),FOREIGN KEY(session,id) REFERENCES shell_commands(session,id) ON DELETE CASCADE);
 CREATE TABLE shell_commands(session TEXT NOT NULL REFERENCES sessions(id),id TEXT NOT NULL,command TEXT NOT NULL,status TEXT NOT NULL,exit_code INTEGER,output TEXT NOT NULL DEFAULT '',output_bytes INTEGER NOT NULL DEFAULT 0,truncated INTEGER NOT NULL DEFAULT 0,error TEXT,history_seq INTEGER,delivery TEXT NOT NULL DEFAULT 'unknown',PRIMARY KEY(session,id));
 CREATE TABLE skill_loads (
@@ -721,6 +792,7 @@ CREATE INDEX cell_host_media_session ON cell_host_media(session);
 CREATE INDEX cells_images ON cells(session) WHERE payload IS NOT NULL AND instr(payload,CAST('stored_data' AS BLOB))>0;
 CREATE INDEX cells_parent ON cells(parent) WHERE parent IS NOT NULL;
 CREATE INDEX cells_session ON cells(session);
+CREATE INDEX cells_unfinished ON cells(session) WHERE status='saved' AND started=1;
 CREATE INDEX checklist_items_session
   ON checklist_items(session, done, id);
 CREATE INDEX continuation_markers_session ON continuation_markers(session,seq);
@@ -728,6 +800,7 @@ CREATE INDEX discord_memory_recalled ON discord_memory_routes(channel,message,bo
 CREATE INDEX discord_memory_routes_session ON discord_memory_routes(session);
 CREATE INDEX discord_question_cards_bot ON discord_question_cards(bot, open);
 CREATE INDEX effective_extension_default ON session_effective_extension_grants(name,default_enabled);
+CREATE INDEX export_jobs_session ON export_jobs(session,created_at);
 CREATE INDEX honcho_discord_due ON honcho_discord_jobs(session,next_attempt,id);
 CREATE INDEX honcho_discord_pending ON honcho_discord_jobs(session,id);
 CREATE INDEX honcho_due ON honcho_bindings(next_attempt);
@@ -787,6 +860,7 @@ CREATE INDEX session_profiles_provider ON session_profiles(provider);
 CREATE UNIQUE INDEX session_selection_preference ON session_selection(session,kind,preference_key);
 CREATE INDEX session_visits_expiry ON session_visits(created_at);
 CREATE INDEX sessions_activity ON sessions(activity_seq DESC);
+CREATE INDEX sessions_started_by ON sessions(started_by) WHERE started_by IS NOT NULL;
 CREATE INDEX shell_commands_delivery ON shell_commands(session,delivery,history_seq);
 CREATE INDEX shell_commands_pending ON shell_commands(session,history_seq);
 CREATE INDEX snapcompact_frames_created ON snapcompact_frames(created_at);
@@ -815,6 +889,19 @@ CREATE INDEX work_cwd_id ON work(cwd,id);
 CREATE INDEX work_parent ON work(parent);
 CREATE INDEX work_session ON work(session);
 CREATE INDEX workspace_links_grp ON workspace_links(grp);
+CREATE TRIGGER ask_places_add AFTER INSERT ON ask_places
+BEGIN
+  UPDATE ask_vectors SET places=places+1 WHERE id=NEW.vector_id;
+END;
+CREATE TRIGGER ask_places_remove AFTER DELETE ON ask_places
+BEGIN
+  UPDATE ask_vectors SET places=places-1 WHERE id=OLD.vector_id;
+  DELETE FROM ask_vectors WHERE id=OLD.vector_id AND places=0;
+END;
+CREATE TRIGGER ask_sessions_drop AFTER DELETE ON ask_sessions
+BEGIN
+  INSERT INTO ask_dropped(id) VALUES(OLD.id);
+END;
 CREATE TRIGGER cells_stats AFTER INSERT ON cells WHEN NOT EXISTS(SELECT 1 FROM stats_backfill b WHERE b.source='cells' AND NEW.rowid>b.counted_through AND NEW.rowid<=b.watermark) AND (unixepoch(NEW.created_at) IS NOT NULL) BEGIN INSERT INTO stats_hours(hour_ms,kind,name,count) SELECT unixepoch(NEW.created_at)/3600*3600000,'cell','',1 WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=NEW.session AND s.stage='importing') ON CONFLICT(hour_ms,kind,name) DO UPDATE SET count=count+excluded.count; END;
 CREATE TRIGGER discord_memory_attached AFTER INSERT ON discord_bots
 BEGIN

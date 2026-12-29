@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"albedo/cli/internal/terminalclient/widgets"
 	"albedo/cli/internal/terminalui"
 	"albedo/cli/internal/tui/screens/agents"
+	"albedo/cli/internal/tui/screens/export"
 	contextscreen "albedo/cli/internal/tui/screens/inspect/context"
 	"albedo/cli/internal/tui/screens/inspect/page"
 	"albedo/cli/internal/tui/screens/inspect/quota"
@@ -65,6 +67,7 @@ const (
 	AppStatePersonasPage     = terminalclient.PersonasPage
 	AppStateStats            = terminalclient.Stats
 	AppStateWrapped          = terminalclient.Wrapped
+	AppStateExportPage       = terminalclient.Export
 )
 
 type pendingSessionIntents struct {
@@ -109,6 +112,7 @@ type Workspace struct {
 	settingsPath     []AppState
 	CapabilityPage   extensions.CapabilityPage
 	WebhooksPage     webhooks.Model
+	ExportPage       export.Model
 	ExtensionPicker  extensions.Picker
 	TreePicker       tree.Model
 	DiscordPage      discord.Model
@@ -135,8 +139,12 @@ type Workspace struct {
 
 	titleMode   titleMode
 	SettingsGen int
-	// SessionGen invalidates earlier session-list and session-creation replies.
-	SessionGen      int
+	// ListingGen invalidates earlier session listings. A newer listing, or a
+	// change an older one would undo, moves it.
+	ListingGen listingGen
+	// CreationGen is the user's latest session choice. Only another choice moves
+	// it, so a list refresh never keeps a created session from opening.
+	CreationGen     creationGen
 	SessionFactsGen int
 	CatalogGen      int
 	ModelGen        int
@@ -358,7 +366,7 @@ func (m *Workspace) handleModelPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	case modelpicker.SelectMsg:
 		m.ModelPicker.BeginSelection()
 		m.ModelGen++
-		return m.changeModelAccessCmd(msg.Model, msg.Provider, msg.Effort, new(msg.CyberAccess), msg.MakeDefault, m.ModelGen), true
+		return m.changeModelCmd(daemon.ModelChangeRequest{Model: msg.Model, Provider: msg.Provider, Effort: msg.Effort, CyberAccess: new(msg.CyberAccess), SaveEffort: msg.SaveEffort}, m.ModelGen), true
 	case modelpicker.CapsMsg:
 		return m.saveCapsCmd(msg), true
 	case modelpicker.CapsSavedMsg:
@@ -433,6 +441,12 @@ func (m *Workspace) handleExtensionOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
 			m.WebhooksPage = webhooks.New(m.Conn, m.ActiveSession.ID)
 			return m.openScreen(AppStateWebhooksPage, &m.WebhooksPage), true
 		}
+	case export.OpenMsg:
+		if m.ActiveSession != nil {
+			m.ExportPage.Close()
+			m.ExportPage = export.New(m.Conn, m.ActiveSession.ID)
+			return m.openScreen(AppStateExportPage, &m.ExportPage), true
+		}
 	case discord.OpenMsg:
 		if m.ActiveSession != nil {
 			m.DiscordPage = discord.New(m.Conn, m.ActiveSession.ID)
@@ -490,11 +504,13 @@ func (m *Workspace) handleScreenDoneMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	case agents.AttachMsg:
 		return m.handleAgentsAttachMsg(msg), true
+	case ChatOpenStartedMsg:
+		return m.openListed(msg.Session), true
 	case modelpicker.CancelMsg:
 		m.ModelPicker.Close()
 		m.State = AppStateChat
 		return nil, true
-	case webhooks.DoneMsg, discord.DoneMsg, extensions.ExtensionPickerDoneMsg,
+	case webhooks.DoneMsg, export.DoneMsg, discord.DoneMsg, extensions.ExtensionPickerDoneMsg,
 		tree.CancelMsg, contextscreen.DoneMsg, extensions.CapabilityPageDoneMsg, page.CancelMsg,
 		quota.CancelMsg, usage.CancelMsg:
 		if !m.restoreSettings() {
@@ -527,7 +543,11 @@ func (m *Workspace) handleScreenDoneMsgs(msg tea.Msg) (tea.Cmd, bool) {
 
 func (m *Workspace) handleAgentsAttachMsg(msg agents.AttachMsg) tea.Cmd {
 	m.Agents.Close()
-	session := msg.Session
+	return m.openListed(msg.Session)
+}
+
+// openListed opens session as the session list holds it, when it does.
+func (m *Workspace) openListed(session daemon.Session) tea.Cmd {
 	if i := slices.IndexFunc(m.Sessions, func(s daemon.Session) bool { return s.ID == session.ID }); i >= 0 {
 		session = m.Sessions[i]
 	}
@@ -660,9 +680,9 @@ func (m *Workspace) handlePersonaPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		if !m.personaPickerReady(msg.Gen) {
 			return nil, true
 		}
-		m.State = m.personaReturnState
-		m.SessionGen++
-		return m.createSessionCmd(m.SessionGen, msg.Workspace, msg.PersonaID), true
+		// The picker stays up, saying so, until the session opens or fails.
+		m.CreationGen++
+		return m.createSessionCmd(m.CreationGen, msg.Workspace, msg.PersonaID), true
 	case personas.CancelMsg:
 		m.handlePersonaCancel(msg)
 		return nil, true
@@ -685,7 +705,7 @@ func (m *Workspace) handlePersonaCancel(msg personas.CancelMsg) {
 		return
 	}
 	if !msg.ForSession {
-		m.SessionGen++
+		m.CreationGen++
 	}
 	m.State = m.personaReturnState
 }
@@ -747,8 +767,7 @@ func (m *Workspace) handleLoginCancelMsg() tea.Cmd {
 	}
 	m.State = AppStateSessionPicker
 	m.updateSessionPickerItems()
-	m.SessionGen++
-	return tea.Batch(cleanup, m.SessionPicker.Init(), m.loadSessionsCmd(m.SessionGen))
+	return tea.Batch(cleanup, m.SessionPicker.Init(), m.loadSessionsCmd())
 }
 
 func (m *Workspace) handleSessionPickerSelectMsg(msg widgets.PickerSelectMsg) (tea.Cmd, bool) {
@@ -801,7 +820,7 @@ func (m *Workspace) chatInput(msg tea.Msg) tea.Cmd {
 	if patch != nil && !m.UISaving {
 		m.UISaving = true
 		m.SettingsGen++
-		cmd = tea.Batch(cmd, m.patchUICmd("", *patch, m.SettingsGen))
+		cmd = tea.Batch(cmd, m.patchUICmd(*patch, m.SettingsGen))
 	}
 	return cmd
 }
@@ -843,6 +862,7 @@ func (m *Workspace) mount() {
 		terminalclient.Accounts:     terminalclient.BindPage(&m.Login),
 		terminalclient.Capabilities: terminalclient.BindPage(&m.CapabilityPage),
 		terminalclient.Webhooks:     terminalclient.BindPage(&m.WebhooksPage),
+		terminalclient.Export:       terminalclient.BindPage(&m.ExportPage),
 		terminalclient.Discord:      terminalclient.BindPage(&m.DiscordPage),
 		terminalclient.Config:       terminalclient.BindPage(&m.ConfigPage),
 		terminalclient.Settings:     terminalclient.BindPage(&m.Settings),
@@ -891,10 +911,17 @@ type Bootstrap struct {
 	Settings daemon.Settings
 }
 
+// Each reply type has its own generation type, so one kind of work cannot
+// invalidate the other's replies.
+type (
+	listingGen  int
+	creationGen int
+)
+
 type sessionsLoadedMsg struct {
 	Err      error
 	Sessions []daemon.Session
-	Gen      int
+	Gen      listingGen
 	Notice   string
 
 	// TotalCost is every stored session's cost (albedo-suite); nil unknown.
@@ -909,20 +936,20 @@ type sessionDeletedMsg struct {
 
 type sessionCreationRecoveryMsg struct {
 	Handle *daemon.OperationHandle
-	Gen    int
+	Gen    creationGen
 }
 
 type sessionCreationPreparedMsg struct {
 	Conn   *daemon.Connection
 	Handle *daemon.OperationHandle
-	Gen    int
+	Gen    creationGen
 }
 
 type sessionCreatedMsg struct {
 	Handle  *daemon.OperationHandle
 	Err     error
 	Session daemon.Session
-	Gen     int
+	Gen     creationGen
 }
 
 type commandCatalogLoadedMsg struct {
@@ -933,12 +960,15 @@ type commandCatalogLoadedMsg struct {
 
 type modelChangedMsg struct {
 	Selection *daemon.ModelSelection
+	// StartedOn is what new sessions started on before the change.
+	StartedOn string
 	Err       error
 	SessionID string
 	Gen       int
 }
 
 type commandExecutedMsg struct {
+	Pending             *daemon.PendingSwitch
 	Page                *daemon.PageDocument
 	ContextWindow       *int64
 	ETag, ModelsETag    string
@@ -951,9 +981,12 @@ type commandExecutedMsg struct {
 	SessionID           string
 	Available           []string
 	Gen                 int
+	Tier                string
+	TierResult          *daemon.TierResult
 	EffortChanged       bool
 	WindowChanged       bool
 	LiveOutputSet       bool
+	TierChanged         bool
 }
 
 type profilesLoadedMsg struct {
@@ -970,12 +1003,13 @@ type settingsLoadedMsg struct {
 }
 
 type uiSavedMsg struct {
-	Err     error
-	Prefs   daemon.UIPreferences
-	Gen     int
-	Session string // the pinned or archived session; empty for shared preferences
-	Action  string // what a session's save did: archive, restore, pin or unpin
-	Open    bool
+	Err   error
+	Prefs daemon.UIPreferences
+	// SettingsGen is the settings generation the save started in.
+	SettingsGen int
+	Session     string // the pinned or archived session; empty for shared preferences
+	Action      string // what a session's save did: archive, restore, pin or unpin
+	Open        bool
 }
 
 type TreeRewindReloadMsg struct {
@@ -1058,6 +1092,37 @@ func (m *Workspace) pointerDialog() ([]string, []chrome.Hint) {
 }
 
 func (m *Workspace) Route() terminalclient.Route { return m.State }
+
+// ownLink is the link the current screen offers, or "".
+func (m *Workspace) ownLink() string {
+	switch {
+	case m.State == AppStateLogin:
+		return m.Login.SignInURL
+	case m.State == AppStateCapabilityPage && m.CapabilityPage.SignIn != nil:
+		return m.CapabilityPage.SignIn.URL
+	case m.State == AppStateStats || m.State == AppStateWrapped:
+		return statsscreen.MascotURL
+	}
+	return ""
+}
+
+func (m *Workspace) OpenLink(url string) tea.Cmd {
+	if url == "" || url != m.ownLink() || m.openBrowser == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		m.openBrowser(url)
+		return nil
+	}
+}
+
+func (m *Workspace) Widths() ansi.Method {
+	if m.Graphemes {
+		return ansi.GraphemeWidth
+	}
+	return ansi.WcWidth
+}
+
 func (m *Workspace) Attached() *terminalclient.Client {
 	if m.attachedTo == nil {
 		return nil
@@ -1066,6 +1131,29 @@ func (m *Workspace) Attached() *terminalclient.Client {
 }
 func (m *Workspace) Size(width, height int) { m.Width, m.Height = width, height }
 func (m *Workspace) WindowTitle() string    { return windowTitle(m.titleMode, m.ActiveSession) }
+
+// ProgramStatus describes the visible session. Terminals show its message in
+// tabs and notifications, so it is sent only when window titles are on.
+func (m *Workspace) ProgramStatus() *tea.ProgramStatus {
+	status := tea.ProgramStatus{State: tea.ProgramStateIdle}
+	switch {
+	case m.State == AppStateLogin:
+		status = tea.ProgramStatus{State: tea.ProgramStateBlocked, Kind: tea.ProgramStatusKindAuth}
+	case m.ActiveSession != nil:
+		status = m.Chat.programStatus()
+		message := cmp.Or(status.Message, m.ActiveSession.Title)
+		status.Message = titleText(strings.Join(strings.Fields(message), " "), windowTitleNameLimit)
+	}
+	if status.State == "" {
+		return nil
+	}
+	if m.titleMode == titleOff {
+		status.Message = ""
+	}
+	status.App = "albedo"
+	return &status
+}
+
 func (m *Workspace) Overlay(content string) string {
 	if m.State != AppStateChat {
 		content = stripPrivateMarks(content)
@@ -1154,7 +1242,7 @@ func (m *Workspace) initScreen() tea.Cmd {
 	case AppStateSessionPicker:
 		return tea.Batch(m.SessionPicker.Init(), m.SessionPicker.PreviewCmd())
 	case AppStateModelPicker, AppStateExtensionPicker, AppStateTreePicker, AppStateContextInspector,
-		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateDiscordPage,
+		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateExportPage, AppStateDiscordPage,
 		AppStateConfigPage, AppStateAgents, AppStateFolderPicker, AppStateQuota,
 		AppStateUsage, AppStateSettings, AppStatePersonaPicker, AppStatePersonasPage,
 		AppStateStats, AppStateWrapped, terminalclient.RouteCount:
@@ -1184,8 +1272,8 @@ func (m *Workspace) openLoginFor(name string, destination settings.Destination, 
 func (m *Workspace) openSessions() tea.Cmd {
 	m.State = AppStateSessionPicker
 	m.updateSessionPickerItems()
-	m.SessionGen++
-	return tea.Batch(m.SessionPicker.Init(), m.loadSessionsCmd(m.SessionGen), m.refreshSettingsCmd())
+	m.CreationGen++
+	return tea.Batch(m.SessionPicker.Init(), m.loadSessionsCmd(), m.refreshSettingsCmd())
 }
 
 type screen interface {
@@ -1257,9 +1345,10 @@ func (m *Workspace) openTreePicker(forkOnly bool) tea.Cmd {
 	if m.ActiveSession == nil {
 		return nil
 	}
-	m.TreePicker = tree.New(m.Conn, m.ActiveSession.ID)
 	if forkOnly {
 		m.TreePicker = tree.NewFork(m.Conn, m.ActiveSession.ID)
+	} else {
+		m.TreePicker = tree.New(m.Conn, m.ActiveSession.ID)
 	}
 	return m.openScreen(AppStateTreePicker, &m.TreePicker)
 }
@@ -1421,8 +1510,6 @@ func titleText(text string, limit int) string {
 }
 
 func pageTheme() terminalui.Chrome { return chrome.PageChrome() }
-
-type PageTone = daemon.PageTone
 
 const (
 	TonePlain   = daemon.TonePlain

@@ -40,6 +40,8 @@ import (
 	"pgregory.net/rapid"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/terminalclient/clipboard"
 	"albedo/cli/internal/terminalclient/media"
 	"albedo/cli/internal/terminalclient/widgets"
@@ -47,7 +49,9 @@ import (
 	"albedo/cli/internal/testutil/property"
 	"albedo/cli/internal/testutil/testwire"
 	"albedo/cli/internal/tui/chat/commandmenu"
+	"albedo/cli/internal/tui/chat/questions"
 	"albedo/cli/internal/tui/screens/pickers/personas"
+	"albedo/cli/internal/tui/screens/settings/accounts"
 )
 
 // typeAsItExits stands in for an editor the person leaves by typing on: its
@@ -147,7 +151,9 @@ func TestCtrlClickOpensTheNamedFileInTheEditor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	pipe, err := root.OpenFile("opened", os.O_RDWR|syscall.O_NONBLOCK, 0)
+	// Opened for both ends, so neither open waits. Go cannot poll a pipe on
+	// macOS, so a non-blocking read there fails instead of waiting.
+	pipe, err := root.OpenFile("opened", os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +608,7 @@ func TestPersonaDraftSurvivesBackgroundSessionNavigation(t *testing.T) {
 		app.PersonasPage = personas.NewPage(conn, initial.Workspace, false, editorCommand)
 		app.State = AppStatePersonasPage
 		created := daemon.Session{ID: "new", Workspace: "/workspace"}
-		var event tea.Msg = sessionCreatedMsg{Gen: app.SessionGen, Session: created}
+		var event tea.Msg = sessionCreatedMsg{Gen: app.CreationGen, Session: created}
 		if rapid.Bool().Draw(t, "side question") {
 			event = ChatSideQuestionOpenMsg{SessionID: initial.ID, Generation: app.Chat.Generation, Session: created}
 		}
@@ -654,6 +660,42 @@ func TestPersonaPickerWorkspaceTransitions(t *testing.T) {
 	chatApp.Client.Dispatch(personas.LoadFailedMsg{Gen: chatApp.PersonaPicker.Generation(), ForSession: true, Err: errors.New("offline")})
 	if chatApp.State != AppStateChat {
 		t.Fatalf("state %v after failed session catalog, want chat", chatApp.State)
+	}
+}
+
+// Mouse mode sends a click on a link to the client, so it must open the
+// sign-in page itself. Only the page's own address: text from elsewhere, such
+// as an account's label, can hold a link to anywhere.
+func TestClickOpensOnlyTheSignInPagesOwnLink(t *testing.T) {
+	const page = "https://login.example/authorize?client_id=albedo&state=7f3c"
+	var opened []string
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	app := NewLoginWorkspace(conn, Bootstrap{}, "/work", "", func(url string) { opened = append(opened, url) })
+	app.Client.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app.Login.Step, app.Login.SignInURL = accounts.StepOAuth, page
+	app.Login.Status = ansi.SetHyperlink("https://evil.example") + "forged" + ansi.ResetHyperlink()
+	click := func(text string) {
+		t.Helper()
+		for y, row := range strings.Split(ansi.Strip(app.Client.View().Content), "\n") {
+			before, _, found := strings.Cut(row, text)
+			if !found {
+				continue
+			}
+			_, cmd := app.Client.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: ansi.StringWidth(before) + 1, Y: y})
+			if cmd != nil {
+				cmd()
+			}
+			return
+		}
+		t.Fatalf("no %q on the sign-in screen:\n%s", text, ansi.Strip(app.Client.View().Content))
+	}
+	click("forged")
+	if len(opened) != 0 {
+		t.Fatalf("a link the screen does not offer opened %q", opened)
+	}
+	click("https://login.example")
+	if !slices.Equal(opened, []string{page}) {
+		t.Fatalf("clicking the sign-in link opened %q", opened)
 	}
 }
 
@@ -776,6 +818,175 @@ func TestEffortSelectorOpensOnTheSessionsTier(t *testing.T) {
 			t.Errorf("session at %q opened the selector on %q", tier, got)
 		}
 		m.Close()
+	}
+}
+
+func TestTierSelectorOpensOnTheSessionsTierAndAppliesOnEnter(t *testing.T) {
+	available := []daemon.TierOption{
+		{ID: "standard", Label: "standard"},
+		{ID: "fast", Label: "fast"},
+		{ID: "ultrafast", Label: "ultrafast"},
+	}
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := &daemon.Session{ID: "tier-test", Provider: "nexus", Model: "m", Tier: "ultrafast"}
+	m := NewChatModel(session, daemon.NewChatClient(conn, session.ID))
+	defer m.Close()
+	m.SetSize(70, 20)
+	m.openCommandTier(&daemon.TierResult{Session: "ultrafast", Default: "standard", Source: "the endpoint's /models list", Status: "supported", Available: available})
+	if len(m.tierOptions) != 4 || m.tierOptions[m.tierSelected].Value != "ultrafast" {
+		t.Fatalf("selector opened on %#v", m.tierOptions[m.tierSelected])
+	}
+	if view := ansi.Strip(m.View()); strings.Contains(view, "/models list") || !strings.Contains(view, "tier · ultrafast") {
+		t.Fatalf("selector view:\n%s", view)
+	}
+	m, cmd := m.Update(keyEnter)
+	if cmd == nil {
+		t.Fatal("enter must apply the choice")
+	}
+	if result, ok := cmd().(ChatExecuteCommandMsg); !ok || result.Name != "/tier" || result.Args != "ultrafast" {
+		t.Fatalf("applied wrong choice: %#v", cmd())
+	}
+	m.openCommandTier(&daemon.TierResult{Session: "ultrafast", Default: "standard", Status: "supported", Available: available})
+	if _, cmd = m.Update(keyEsc); cmd != nil || len(m.tierOptions) != 0 {
+		t.Fatal("escape must close the selector without applying it")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if m.TextArea.Value() != "a" {
+		t.Fatalf("escape left the selector open: composer %q", m.TextArea.Value())
+	}
+	m.openCommandTier(&daemon.TierResult{Session: "", Default: "standard", Status: "supported", Available: available})
+	if m.tierSelected != 0 {
+		t.Fatalf("an unset tier opened on %#v", m.tierOptions[m.tierSelected])
+	}
+	_, cmd = m.Update(keyEnter)
+	if got := cmd().(ChatExecuteCommandMsg).Args; got != "default" {
+		t.Fatalf("default row sent %q", got)
+	}
+	m.openCommandTier(&daemon.TierResult{Session: "", Default: "standard", Status: "supported", Available: available})
+	m, _ = m.Update(keyDown)
+	_, cmd = m.Update(keyEnter)
+	if got := cmd().(ChatExecuteCommandMsg).Args; got != "standard" {
+		t.Fatalf("down then enter sent %q", got)
+	}
+}
+
+func TestTierSelectorFillsTheFrameAndTakesClicks(t *testing.T) {
+	available := []daemon.TierOption{
+		{ID: "standard", Label: "standard"},
+		{ID: "fast", Label: "fast"},
+		{ID: "ultrafast", Label: "ultrafast"},
+		{ID: "spot", Label: "spot"},
+	}
+	for _, height := range []int{20, 12} {
+		conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+		session := &daemon.Session{ID: "tier-rows", Provider: "nexus", Model: "m"}
+		m := NewChatModel(session, daemon.NewChatClient(conn, session.ID))
+		m.SetSize(70, height)
+		m.openCommandTier(&daemon.TierResult{Default: "standard", Status: "supported", Available: available})
+		m.syncLayout()
+		lines := strings.Split(ansi.Strip(m.View()), "\n")
+		if len(lines) != height {
+			t.Fatalf("height %d drew %d rows:\n%s", height, len(lines), strings.Join(lines, "\n"))
+		}
+		clicked := 0
+		for y, line := range lines {
+			label := strings.TrimPrefix(strings.TrimPrefix(line, "● "), "  ")
+			i := slices.IndexFunc(m.tierOptions, func(option tierChoice) bool {
+				return label == option.Label || label == option.Label+" · "+option.Note
+			})
+			if i < 0 {
+				continue
+			}
+			m.handleInput(tea.MouseClickMsg{X: 3, Y: y, Button: tea.MouseLeft})
+			if m.tierSelected != i {
+				t.Fatalf("height %d: a click on %q selected %q", height, label, m.tierOptions[m.tierSelected].Label)
+			}
+			clicked++
+		}
+		if clicked != m.tierVisibleRows() {
+			t.Fatalf("height %d: clicked %d of %d rows", height, clicked, m.tierVisibleRows())
+		}
+		m.Close()
+	}
+}
+
+func TestSessionFactsAndModelSwitchCarryTheTier(t *testing.T) {
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := daemon.Session{ID: "s", Workspace: "/work", Provider: "nexus", Model: "a", Tier: "ultrafast"}
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{session}}, &session, "/work", false, nil)
+	defer app.Chat.Close()
+	if app.Chat.Tier != "ultrafast" {
+		t.Fatalf("chat opened on tier %q", app.Chat.Tier)
+	}
+	app.applyModelSelection(&daemon.ModelSelection{Provider: "nexus", Model: "b", Effort: "inherit", Tier: "", ETag: `"e2"`})
+	if app.ActiveSession.Tier != "" || app.Chat.Tier != "" {
+		t.Fatalf("model switch kept tier %q/%q", app.ActiveSession.Tier, app.Chat.Tier)
+	}
+	read := session
+	read.Model, read.Tier = "b", "fast"
+	app.applySessionFacts(sessionFactsMsg{SessionID: "s", Session: read})
+	if app.ActiveSession.Tier != "fast" || app.Chat.Tier != "fast" {
+		t.Fatalf("facts read left tier %q/%q", app.ActiveSession.Tier, app.Chat.Tier)
+	}
+}
+
+// The saved default can reach the client as a settings refresh before the
+// change is answered, so the notice compares with the default before it.
+func TestModelSwitchSaysWhenNewSessionsStartElsewhere(t *testing.T) {
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := daemon.Session{ID: "s", Workspace: "/work", Provider: "nexus", Model: "a"}
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{session}}, &session, "/work", false, nil)
+	defer app.Chat.Close()
+	saved := config.Profiles{Active: "nexus", ETag: `"p2"`, Providers: map[string]config.Settings{"nexus": {Model: "b"}}}
+	app.Profiles = saved
+	for startedOn, want := range map[string]int{"nexus/a": 1, "nexus/b": 0} {
+		selection := daemon.ModelSelection{Profiles: &saved, Provider: "nexus", Model: "b", Effort: "inherit", ETag: `"e2"`}
+		app.handleModelChangedMsg(modelChangedMsg{Selection: &selection, StartedOn: startedOn, SessionID: "s", Gen: app.ModelGen})
+		if len(app.Chat.Notices) != want || want == 1 && app.Chat.Notices[0].Message != "new sessions now start on nexus/b" {
+			t.Fatalf("from %s: notices = %+v, want %d", startedOn, app.Chat.Notices, want)
+		}
+	}
+}
+
+// A choice made in a busy session shows beside the value it replaces until the
+// daemon reports it applied, and the selectors open on it.
+func TestAChoiceInABusySessionShowsAsPendingUntilItApplies(t *testing.T) {
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := daemon.Session{ID: "s", Workspace: "/work", Provider: "nexus", Model: "a", Tier: "fast", Effort: "low"}
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{session}}, &session, "/work", false, nil)
+	defer app.Chat.Close()
+	app.State = AppStateChat
+	app.Chat.Status = daemon.AgentStatus{Running: true}
+	available := []daemon.TierOption{{ID: "fast", Label: "fast"}, {ID: "slow", Label: "slow"}}
+	app.handleCommandExecutedMsg(commandExecutedMsg{Name: "/tier", SessionID: "s", TierResult: &daemon.TierResult{Session: "fast", Status: "supported", Available: available}})
+	if len(app.Chat.tierOptions) != 3 {
+		t.Fatalf("a busy session refused the tier selector: %#v", app.Chat.tierOptions)
+	}
+	app.Chat.tierOptions = nil
+
+	pending := &daemon.PendingSwitch{Tier: &protocol.PendingChoice{Value: new("slow")}}
+	app.handleCommandExecutedMsg(buildCommandExecutedMsg("/tier", "slow", "s", 0, daemon.CommandResult{Tier: &daemon.TierResult{Session: "fast", Pending: pending}}, ""))
+	pending = &daemon.PendingSwitch{Tier: &protocol.PendingChoice{Value: new("slow")}, Effort: &protocol.PendingChoice{Value: new("high")}}
+	app.handleCommandExecutedMsg(buildCommandExecutedMsg("/effort", "high", "s", 0, daemon.CommandResult{Effort: &daemon.EffortResult{Effort: "low", Pending: pending}}, ""))
+	if header := ansi.Strip(app.Chat.header(100)); !strings.Contains(header, "fast") || !strings.Contains(strings.ToLower(header), "low → slow") || !strings.Contains(strings.ToLower(header), "high") {
+		t.Fatalf("header %q", header)
+	}
+	app.Chat.openEffortSelector([]string{"low", "high"})
+	if got := app.Chat.selectedEffort(); got != "high" {
+		t.Fatalf("effort selector opened on %q", got)
+	}
+	app.Chat.effortOptions = nil
+	app.Chat.openCommandTier(&daemon.TierResult{Session: "fast", Status: "supported", Available: available})
+	if got := app.Chat.tierOptions[app.Chat.tierSelected].Value; got != "slow" {
+		t.Fatalf("tier selector opened on %q", got)
+	}
+	app.Chat.tierOptions = nil
+
+	read := session
+	read.Tier, read.Effort = "slow", "high"
+	app.applySessionFacts(sessionFactsMsg{SessionID: "s", Session: read})
+	if header := ansi.Strip(app.Chat.header(100)); strings.Contains(header, "→") {
+		t.Fatalf("an applied choice still shows as pending: %q", header)
 	}
 }
 
@@ -1141,4 +1352,24 @@ func FuzzThumbnails(f *testing.F) {
 			}
 		}
 	})
+}
+
+// An idle chat polls its started sessions rarely, so a session started from a
+// suggestion went missing from it until the next poll.
+func TestAStartedSuggestionListsItsSessionAtOnce(t *testing.T) {
+	m := startedChat(t)
+	m.artifactConn = daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	settle := func(msg ChatQuestionsSettledMsg) bool {
+		msg.SessionID, msg.Generation = m.SessionID, m.Generation
+		before := m.startedPoll
+		m.handleQuestionsSettledMsg(msg)
+		return m.startedPoll != before
+	}
+	decision := questions.Decision{SetID: "q", Index: 1}
+	if !settle(ChatQuestionsSettledMsg{Decision: decision}) {
+		t.Error("a started suggestion did not read the started sessions")
+	}
+	if settle(ChatQuestionsSettledMsg{Decision: decision, Err: errors.New("refused")}) || settle(ChatQuestionsSettledMsg{}) {
+		t.Error("read the started sessions when nothing could have started")
+	}
 }

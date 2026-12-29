@@ -3,7 +3,7 @@
 //// where every read must equal pricing the session's current rows with the
 //// current catalog.
 
-import albedo/usage/session_cost
+import albedo/records/usage/session_cost
 import albedo_sdk/store
 import albedo_sqlite
 import gleam/float

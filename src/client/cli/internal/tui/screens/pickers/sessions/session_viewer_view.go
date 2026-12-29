@@ -294,6 +294,12 @@ func (m *Viewer) footerStatus(now time.Time) (string, bool) {
 		status, urgent = chrome.DefaultStyles.Error.Render(m.notice), true
 	case m.Loading:
 		status = chrome.DefaultStyles.Faint.Render("loading…")
+	case m.search.err != nil:
+		status, urgent = chrome.DefaultStyles.Error.Render("Could not search transcripts: "+chrome.SingleLine(m.search.err.Error())), true
+	case m.search.request != nil:
+		status = chrome.DefaultStyles.Faint.Render("searching transcripts…")
+	case m.search.more:
+		status = chrome.DefaultStyles.Faint.Render("more matches past the last row")
 	}
 	return status, urgent
 }
@@ -373,6 +379,8 @@ func (m *Viewer) column(width, height int, now time.Time) []string {
 			message = "   No archived sessions yet"
 		case m.Loading:
 			message = "   loading sessions…"
+		case m.search.request != nil:
+			message = "   searching transcripts…"
 		}
 		return widgets.ScrollWindow([]string{chrome.DefaultStyles.Faint.Render(message)}, -1, width, height)
 	}
@@ -515,9 +523,33 @@ func (m *Viewer) row(item widgets.PickerItem, s daemon.Session, sec int, selecte
 	if editing {
 		title = m.rename.View(cols.title)
 	}
-	line := bar + st(iconStyle).Render(glyph) + st(lipgloss.NewStyle()).Render(" ") + title
+	line := bar + st(iconStyle).Render(glyph) + st(lipgloss.NewStyle()).Render(" ")
+	if excerpt := m.Found[item.ID]; excerpt != "" && !editing {
+		line += m.matchedCells(item.Label, excerpt, &cols, titleStyle, st)
+	} else {
+		line += title
+	}
 	line += m.sessionRowCells(s, selected, cols, now, st)
 	return fill(line)
+}
+
+// matchedCells is the title and the transcript text that matched, drawn over
+// the title, model, folder and cost columns.
+func (m *Viewer) matchedCells(label, excerpt string, cols *svColumns, titleStyle lipgloss.Style, st func(lipgloss.Style) lipgloss.Style) string {
+	width := cols.title
+	for _, column := range []*int{&cols.model, &cols.workspace, &cols.cost} {
+		if *column > 0 {
+			width += *column + 2
+			*column = 0
+		}
+	}
+	title := min(ansi.StringWidth(label), width/2)
+	room := max(0, width-title-2)
+	text, hits := m.matchedText(excerpt, room)
+	shown := min(room, ansi.StringWidth(text))
+	return st(titleStyle).Render(chrome.Cell(label, title, false)+"  ") +
+		widgets.MarkedCell(text, hits, shown, st(chrome.DefaultStyles.Faint)) +
+		st(lipgloss.NewStyle()).Render(strings.Repeat(" ", room-shown))
 }
 
 func sessionRowIcon(s daemon.Session, sec int, bar string, editing, selected bool, now time.Time) (string, string, lipgloss.Style) {
@@ -592,7 +624,7 @@ func rowModelCell(s daemon.Session, selected bool, width int, st func(lipgloss.S
 	if selected {
 		ms = lipgloss.NewStyle()
 	}
-	model := cmp.Or(chrome.SingleLine(s.Model), "—")
+	model := chrome.ShortModelID(cmp.Or(chrome.SingleLine(s.Model), "—"))
 	switch {
 	case s.Moved != nil:
 		ms, model = chrome.DefaultStyles.Faint, chrome.Icon.ItemMoved+" "+chrome.SingleLine(s.Moved.Host)
@@ -635,6 +667,12 @@ func (m *Viewer) preview(width, height int, now time.Time) []string {
 	case s.MovePending != nil:
 		top = append(top, chrome.DefaultStyles.Warning.Render("moving to "+chrome.SingleLine(s.MovePending.Host)+" · checklist pending"), chrome.DefaultStyles.Faint.Render("open it, then enter or /cd reopens the checklist"))
 	}
+	if excerpt := m.Found[s.ID]; excerpt != "" {
+		text, _ := m.matchedText(excerpt, 2*inner)
+		for _, line := range widgets.WrapText("matched: "+text, inner, 3) {
+			top = append(top, chrome.DefaultStyles.Muted.Render(line))
+		}
+	}
 	top = append(top, chrome.DefaultStyles.Decor.Render(strings.Repeat("─", inner)))
 	bottom := m.transcript(s, inner, max(0, height-len(top)-1))
 	return widgets.PaneBox(append(top, bottom...), inner, width, height)
@@ -646,7 +684,7 @@ func (m *Viewer) previewMetaLine(s daemon.Session, now time.Time) string {
 		meta = append(meta, chrome.DefaultStyles.Agent.Render(chrome.Icon.ItemPinned+" pinned"))
 	}
 	if s.Model != "" {
-		meta = append(meta, chrome.DefaultStyles.Muted.Render(chrome.SingleLine(s.Model)))
+		meta = append(meta, chrome.DefaultStyles.Muted.Render(chrome.ShortModelID(chrome.SingleLine(s.Model))))
 	}
 	if s.Workspace != "" {
 		meta = append(meta, chrome.DefaultStyles.Muted.Render(chrome.SingleLine(folder.SessionPlace(s))))

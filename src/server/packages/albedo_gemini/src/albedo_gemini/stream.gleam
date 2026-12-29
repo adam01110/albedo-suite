@@ -1,15 +1,18 @@
 //// Gemini `streamGenerateContent` SSE chunks reduced to albedo events and a
-//// chat-shaped replay message. The message keeps the model's own parts, with
-//// each thought signature it issued, so a replay sends the signature back
-//// unmodified.
+//// chat-shaped replay message, which also records the model's own parts with
+//// each thought signature it issued (albedo-suite, see `model_parts`).
 
+import albedo_gemini/generated/protocol.{type Part, Part}
+import albedo_gemini/model_parts
 import albedo_gemini/refusal
+import albedo_gemini/request
 import albedo_json/decoding
 import albedo_json/fields
 import albedo_model as types
 import albedo_model/replay
 import albedo_model_stream.{type Reducer}
 import gleam/bit_array
+import gleam/bool
 import gleam/crypto
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -17,7 +20,6 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/set.{type Set}
 import gleam/string
 
 type Block {
@@ -25,38 +27,26 @@ type Block {
   Call(call: types.ToolCall, signature: Option(String))
 }
 
-/// The detail type a replayed Vertex turn carries its model parts under.
-const parts_detail = "vertex.parts"
-
 type State {
-  State(
-    blocks: List(Block),
-    call_ids: Set(String),
-    usage: Option(types.Usage),
-    finish: Option(String),
-  )
+  State(blocks: List(Block), usage: Option(types.Usage), finish: Option(Stop))
+}
+
+/// A candidate's `finishReason`, and the `finishMessage` that explains it.
+type Stop {
+  Stop(reason: String, message: Option(String))
 }
 
 type Chunk {
   Chunk(
     parts: List(Part),
-    finish: Option(String),
+    finish: Option(Stop),
     usage: Option(types.Usage),
     blocked: Option(String),
   )
 }
 
-type Part {
-  Part(
-    text: String,
-    thought: Bool,
-    call: Option(#(String, String, String)),
-    signature: Option(String),
-  )
-}
-
 pub fn reducer() -> Reducer {
-  albedo_model_stream.wrap(State([], set.new(), None, None), step, finish)
+  albedo_model_stream.wrap(State([], None, None), step, finish)
 }
 
 fn step(
@@ -87,38 +77,44 @@ fn decode_chunk(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event)), types.Error) {
-  use error <- result.try(
-    decode.run(
-      value,
-      object({
-        use error <- decode.optional_field(
-          "error",
-          None,
-          present(
-            object({
-              use _ <- decode.optional_field("message", "", decode.string)
-              use _ <- decode.optional_field("status", "", decode.string)
-              decode.success(Nil)
-            }),
-          ),
-        )
-        decode.success(error)
-      }),
-    )
-    |> result.replace_error(types.InvalidEvent("invalid Gemini stream error")),
-  )
-  case error {
-    Some(_) -> Error(refusal.event(value, "unknown Gemini stream error"))
-    None -> {
-      use chunk <- result.try(
-        decode.run(value, chunk_decoder())
-        |> result.replace_error(types.InvalidEvent(
-          "invalid Gemini stream chunk",
-        )),
-      )
-      apply(state, chunk)
+  use <- bool.lazy_guard(!fields.absent(value, "error"), fn() {
+    case decode.run(value, protocol.error_envelope_decoder()) {
+      Ok(_) -> Error(refusal.event(value, "unknown Gemini stream error"))
+      Error(_) -> Error(types.InvalidEvent("invalid Gemini stream error"))
     }
+  })
+  use chunk <- result.try(
+    decode.run(value, protocol.chunk_decoder())
+    |> result.replace_error(types.InvalidEvent("invalid Gemini stream chunk")),
+  )
+  apply(state, project(chunk))
+}
+
+/// Validate every candidate, but publish only the first.
+fn project(chunk: protocol.Chunk) -> Chunk {
+  let #(parts, finish) = case chunk.candidates {
+    Some([first, ..]) -> {
+      let parts = option.then(first.content, fn(content) { content.parts })
+      let message = option.flatten(first.finish_message)
+      #(
+        option.unwrap(parts, []),
+        option.map(first.finish_reason, Stop(_, message)),
+      )
+    }
+    _ -> #([], None)
   }
+  let usage =
+    option.map(chunk.usage_metadata, fn(value) {
+      to_usage(
+        option.unwrap(value.prompt_token_count, 0),
+        option.unwrap(value.candidates_token_count, 0),
+        value.cached_content_token_count,
+        value.thoughts_token_count,
+      )
+    })
+  let blocked =
+    option.then(chunk.prompt_feedback, fn(feedback) { feedback.block_reason })
+  Chunk(parts, finish, usage, blocked)
 }
 
 fn apply(
@@ -128,64 +124,67 @@ fn apply(
   case chunk.blocked {
     Some(reason) -> Error(refusal.blocked(reason))
     None -> {
-      let #(state, events) =
-        list.fold(chunk.parts, #(state, []), fn(acc, part) {
-          let #(state, new) = add(acc.0, part)
-          #(
-            state,
-            list.fold(new, acc.1, fn(events, event) { [event, ..events] }),
-          )
+      let #(blocks, events) =
+        list.fold(chunk.parts, #(state.blocks, []), fn(acc, part) {
+          let #(blocks, new) = add(acc.0, part)
+          #(blocks, list.append(acc.1, new))
         })
       Ok(#(
         State(
-          ..state,
-          usage: option.or(chunk.usage, state.usage),
-          finish: option.or(chunk.finish, state.finish),
+          blocks,
+          option.or(chunk.usage, state.usage),
+          option.or(chunk.finish, state.finish),
         ),
-        list.reverse(events),
+        events,
       ))
     }
   }
 }
 
-fn add(state: State, part: Part) -> #(State, List(types.Event)) {
-  case part {
-    Part(call: Some(#(id, name, arguments)), signature: signature, ..) -> {
-      let index = set.size(state.call_ids)
-      let id = case id == "" || set.contains(state.call_ids, id) {
+fn add(blocks: List(Block), part: Part) -> #(List(Block), List(types.Event)) {
+  let signature = signature(part)
+  let thought = part.thought == Some(True)
+  case part.function_call, option.unwrap(part.text, "") {
+    Some(call), _ -> {
+      let id = option.unwrap(call.id, "")
+      let name = call.name
+      let arguments =
+        option.unwrap(call.args, dynamic.properties([]))
+        |> types.encode_value
+        |> json.to_string
+      let existing = calls(blocks)
+      let index = list.length(existing)
+      let id = case id == "" || list.any(existing, fn(call) { call.id == id }) {
         True -> call_id()
         False -> id
       }
-      #(
-        State(
-          ..state,
-          blocks: [
-            Call(types.ToolCall(id, name, arguments), signature),
-            ..state.blocks
-          ],
-          call_ids: set.insert(state.call_ids, id),
-        ),
-        [
-          types.CallStarted(index, id, name),
-          types.ArgumentsDelta(index, name, arguments),
-        ],
-      )
+      #([Call(types.ToolCall(id, name, arguments), signature), ..blocks], [
+        types.CallStarted(index, id, name),
+        types.ArgumentsDelta(index, name, arguments),
+      ])
     }
-    Part(text: "", signature: None, ..) -> #(state, [])
-    Part(text: text, thought: thought, signature: signature, ..) -> {
-      let blocks = case state.blocks, signature {
+    None, "" if signature == None -> #(blocks, [])
+    None, text -> {
+      let blocks = case blocks, signature {
         [Text(previous, was_thought, None), ..rest], None
           if was_thought == thought
         -> [Text([text, ..previous], thought, None), ..rest]
-        _, _ -> [Text([text], thought, signature), ..state.blocks]
+        _, _ -> [Text([text], thought, signature), ..blocks]
       }
-      #(State(..state, blocks: blocks), case text, thought {
+      #(blocks, case text, thought {
         "", _ -> []
         _, True -> [types.ThinkingDelta(text)]
         _, False -> [types.TextDelta(0, 0, text)]
       })
     }
   }
+}
+
+/// The signature Google issued with a part; the contract leaves its type
+/// open, and only text can be sent back.
+fn signature(part: Part) -> Option(String) {
+  use value <- option.then(part.thought_signature)
+  decode.run(value, decode.string) |> option.from_result
 }
 
 fn calls(blocks: List(Block)) -> List(types.ToolCall) {
@@ -204,9 +203,9 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
   case state.finish {
     // Even a nonempty body can be truncated midway through a function call.
     None -> Error(types.UnexpectedEnd)
-    Some(reason) -> {
+    Some(stop) -> {
       let all_calls = calls(state.blocks)
-      let finish = finish_reason(reason, all_calls)
+      let finish = finish_reason(stop, all_calls)
       // The loop executes any nonempty tool_calls regardless of finish.
       // Never publish calls from a limited, filtered or failed completion.
       let calls = case finish {
@@ -231,12 +230,7 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
       use item <- result.map(
         types.replay_from_json(
           types.ChatCompletions,
-          message(
-            text,
-            thinking,
-            details(blocks, finish == types.ToolCalls),
-            calls,
-          ),
+          message(text, thinking, recorded(blocks, finish), calls),
         )
         |> result.map_error(fn(error) {
           types.InvalidEvent(
@@ -261,8 +255,8 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
   }
 }
 
-fn finish_reason(reason: String, calls: List(types.ToolCall)) -> types.Finish {
-  case reason {
+fn finish_reason(stop: Stop, calls: List(types.ToolCall)) -> types.Finish {
+  case stop.reason {
     "STOP" ->
       case calls {
         [] -> types.Complete
@@ -274,7 +268,7 @@ fn finish_reason(reason: String, calls: List(types.ToolCall)) -> types.Finish {
     | "PROHIBITED_CONTENT"
     | "BLOCKLIST"
     | "SPII"
-    | "IMAGE_SAFETY" -> types.ContentFiltered
+    | "IMAGE_SAFETY" -> types.content_filtered(Some(stop.reason), stop.message)
     other -> types.OtherFinish(other)
   }
 }
@@ -292,84 +286,24 @@ fn message(
   replay.message(content, thinking, details, calls)
 }
 
-/// The model's own parts in arrival order, for a replay that returns each
-/// thought signature exactly as it came.
-fn details(blocks: List(Block), include_calls: Bool) -> Option(json.Json) {
-  let parts =
-    list.filter_map(blocks, fn(block) {
-      case block {
-        Call(_, _) if !include_calls -> Error(Nil)
-        _ -> model_part(block)
-      }
-    })
-  case parts {
-    [] -> None
-    parts ->
-      Some(
-        json.preprocessed_array([
-          json.object([
-            #("type", json.string(parts_detail)),
-            #("parts", json.preprocessed_array(parts)),
-          ]),
-        ]),
-      )
-  }
-}
-
-fn model_part(block: Block) -> Result(json.Json, Nil) {
-  case block {
-    Text(chunks, thought, signature) ->
-      text_model_part(chunks, thought, signature)
-    Call(types.ToolCall(id, name, arguments), signature) ->
-      Ok(
-        json.object([
-          #(
-            "functionCall",
-            json.object([
-              #("name", json.string(name)),
-              #(
-                "args",
-                json.parse(arguments, decode.dynamic)
-                  |> result.map(types.encode_value)
-                  |> result.unwrap(json.object([])),
-              ),
-              #("id", json.string(id)),
-            ]),
-          ),
-          ..case signature {
-            Some(signature) -> [#("thoughtSignature", json.string(signature))]
-            None -> []
-          }
-        ]),
-      )
-  }
-}
-
-fn text_model_part(
-  chunks: List(String),
-  thought: Bool,
-  signature: Option(String),
-) -> Result(json.Json, Nil) {
-  let text = flat(chunks)
-  case text, signature {
-    "", None -> Error(Nil)
-    _, _ ->
-      Ok(
-        json.object([
-          #("text", json.string(text)),
-          ..list.append(
-            case thought {
-              True -> [#("thought", json.bool(True))]
-              False -> []
-            },
-            case signature {
-              Some(signature) -> [#("thoughtSignature", json.string(signature))]
-              None -> []
-            },
-          )
-        ]),
-      )
-  }
+/// The model's own parts in arrival order; its calls only when they run.
+fn recorded(blocks: List(Block), finish: types.Finish) -> Option(json.Json) {
+  list.filter_map(blocks, fn(block) {
+    case block {
+      Text(chunks, thought, signature) ->
+        model_parts.text(flat(chunks), thought, signature)
+        |> option.to_result(Nil)
+      Call(call, signature) if finish == types.ToolCalls ->
+        Ok(model_parts.call(
+          call.id,
+          call.name,
+          request.arguments(call.arguments),
+          signature,
+        ))
+      Call(..) -> Error(Nil)
+    }
+  })
+  |> model_parts.details
 }
 
 fn flat(chunks: List(String)) -> String {
@@ -383,71 +317,6 @@ fn call_id() -> String {
     |> bit_array.base16_encode
     |> string.lowercase
   }
-}
-
-// Validate object containers too: optional fields alone would accept a
-// scalar/null container as if every field were absent.
-fn object(decoder: decode.Decoder(a)) -> decode.Decoder(a) {
-  use _ <- decode.then(decode.dict(decode.string, decode.dynamic))
-  decoder
-}
-
-fn present(decoder: decode.Decoder(a)) -> decode.Decoder(Option(a)) {
-  use value <- decode.then(decoder)
-  decode.success(Some(value))
-}
-
-fn chunk_decoder() -> decode.Decoder(Chunk) {
-  let candidate =
-    object({
-      use parts <- decode.optional_field(
-        "content",
-        [],
-        object({
-          use parts <- decode.optional_field(
-            "parts",
-            [],
-            decode.list(part_decoder()),
-          )
-          decode.success(parts)
-        }),
-      )
-      use finish <- decode.optional_field(
-        "finishReason",
-        None,
-        present(decode.string),
-      )
-      decode.success(#(parts, finish))
-    })
-  object({
-    use candidates <- decode.optional_field(
-      "candidates",
-      [],
-      decode.list(candidate),
-    )
-    use usage <- decode.optional_field(
-      "usageMetadata",
-      None,
-      present(usage_decoder()),
-    )
-    use blocked <- decode.optional_field(
-      "promptFeedback",
-      None,
-      object({
-        use reason <- decode.optional_field(
-          "blockReason",
-          None,
-          present(decode.string),
-        )
-        decode.success(reason)
-      }),
-    )
-    let #(parts, finish) = case candidates {
-      [first, ..] -> first
-      [] -> #([], None)
-    }
-    decode.success(Chunk(parts, finish, usage, blocked))
-  })
 }
 
 /// What `chunk_decoder` reads from a chunk without an error, prompt
@@ -473,7 +342,7 @@ fn text_chunk(value: dynamic.Dynamic) -> Result(Chunk, Nil) {
 
 fn text_candidate(
   candidate: dynamic.Dynamic,
-) -> Result(#(List(Part), Option(String)), Nil) {
+) -> Result(#(List(Part), Option(Stop)), Nil) {
   use content <- result.try(fields.present_object(candidate, "content"))
   use parts <- result.try(case content {
     Some(content) ->
@@ -481,8 +350,9 @@ fn text_candidate(
       |> result.try(list.try_map(_, text_part))
     None -> Ok([])
   })
-  use finish <- result.map(fields.present_string(candidate, "finishReason"))
-  #(parts, finish)
+  use finish <- result.try(fields.present_string(candidate, "finishReason"))
+  use message <- result.map(fields.present_string(candidate, "finishMessage"))
+  #(parts, option.map(finish, Stop(_, message)))
 }
 
 fn text_part(part: dynamic.Dynamic) -> Result(Part, Nil) {
@@ -490,7 +360,7 @@ fn text_part(part: dynamic.Dynamic) -> Result(Part, Nil) {
   use text <- result.try(fields.string_or(part, "text", ""))
   use thought <- result.try(fields.bool_or(part, "thought", False))
   use signature <- result.map(fields.present_string(part, "thoughtSignature"))
-  Part(text, thought, None, signature)
+  Part(Some(text), Some(thought), None, option.map(signature, dynamic.string))
 }
 
 fn read_usage(usage: dynamic.Dynamic) -> Result(types.Usage, Nil) {
@@ -499,66 +369,6 @@ fn read_usage(usage: dynamic.Dynamic) -> Result(types.Usage, Nil) {
   use cached <- result.try(fields.present_int(usage, "cachedContentTokenCount"))
   use thoughts <- result.map(fields.present_int(usage, "thoughtsTokenCount"))
   to_usage(prompt, candidates, cached, thoughts)
-}
-
-fn part_decoder() -> decode.Decoder(Part) {
-  object({
-    use text <- decode.optional_field("text", "", decode.string)
-    use thought <- decode.optional_field("thought", False, decode.bool)
-    use call <- decode.optional_field(
-      "functionCall",
-      None,
-      present(
-        object(
-          function_call({
-            use _ <- decode.then(decode.dict(decode.string, decode.dynamic))
-            decode.dynamic
-          }),
-        )
-        |> decode.map(fn(call) {
-          #(call.0, call.1, json.to_string(types.encode_value(call.2)))
-        }),
-      ),
-    )
-    use signature <- decode.optional_field(
-      "thoughtSignature",
-      None,
-      decode.optional(decode.string),
-    )
-    decode.success(Part(text, thought, call, signature))
-  })
-}
-
-/// Decode a Gemini function call with the argument shape accepted by its endpoint.
-fn function_call(
-  arguments: decode.Decoder(dynamic.Dynamic),
-) -> decode.Decoder(#(String, String, dynamic.Dynamic)) {
-  use id <- decode.optional_field("id", "", decode.string)
-  use name <- decode.field("name", decode.string)
-  use args <- decode.optional_field("args", dynamic.properties([]), arguments)
-  decode.success(#(id, name, args))
-}
-
-fn usage_decoder() -> decode.Decoder(types.Usage) {
-  object({
-    use prompt <- decode.optional_field("promptTokenCount", 0, decode.int)
-    use candidates <- decode.optional_field(
-      "candidatesTokenCount",
-      0,
-      decode.int,
-    )
-    use cached <- decode.optional_field(
-      "cachedContentTokenCount",
-      None,
-      present(decode.int),
-    )
-    use thoughts <- decode.optional_field(
-      "thoughtsTokenCount",
-      None,
-      present(decode.int),
-    )
-    decode.success(to_usage(prompt, candidates, cached, thoughts))
-  })
 }
 
 /// Gemini reports candidate and thinking token counts separately.

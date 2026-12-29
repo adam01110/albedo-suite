@@ -58,8 +58,8 @@ func TestContextFormattingSpacingAndMarkdown(t *testing.T) {
 
 func TestContextFormattingRawToggleAndCache(t *testing.T) {
 	content := "# Heading\n\n[{\"name\":\"canvas\"}]"
-	page := &daemon.ContextPage{Content: content}
-	d := &ContextDetail{Value: page, Section: daemon.ContextSection{Pages: 2}, Scroll: 10}
+	page := &daemon.ContextPage{Text: content}
+	d := &ContextDetail{Value: page, Section: daemon.ContextSection{PageCount: 2}, Scroll: 10}
 	m := Model{Detail: d}
 	formatted := strings.Join(d.rows(100), "\n")
 	if strings.Contains(ansi.Strip(formatted), "# Heading") {
@@ -76,7 +76,7 @@ func TestContextFormattingRawToggleAndCache(t *testing.T) {
 	if got := strings.Join(d.rows(100), "\n"); got != formatted || d.Raw {
 		t.Fatal("toggle reused the wrong cached rows")
 	}
-	if page.Content != content {
+	if page.Text != content {
 		t.Fatal("formatting mutated the request snapshot")
 	}
 	for _, width := range []int{1, 2, 20, 80} {
@@ -89,7 +89,7 @@ func TestContextFormattingRawToggleAndCache(t *testing.T) {
 			}
 		}
 	}
-	page2 := &daemon.ContextPage{Content: "Replacement page"}
+	page2 := &daemon.ContextPage{Text: "Replacement page"}
 	d.Value = page2
 	if got := ansi.Strip(strings.Join(d.rows(80), "\n")); !strings.Contains(got, "Replacement page") {
 		t.Fatal("page change reused old rows")

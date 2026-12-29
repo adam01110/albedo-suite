@@ -27,14 +27,14 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case sessionFactsMsg:
 		return m.handleSessionFactsMsg(msg), true
-	case sessionlist.PreviewMsg:
+	case sessionlist.PreviewMsg, sessionlist.SearchDueMsg, sessionlist.SearchMsg:
 		var cmd tea.Cmd
 		m.SessionPicker, cmd = m.SessionPicker.Update(msg)
 		return cmd, true
 	case sessionDeletedMsg:
 		return m.handleSessionDeletedMsg(msg), true
 	case chrome.SessionRenameMsg:
-		m.SessionGen++
+		m.ListingGen++
 		return m.renameSessionCmd(msg), true
 	case chrome.SessionRenamedMsg:
 		return m.handleSessionRenamedMsg(msg), true
@@ -86,9 +86,9 @@ func (m *Workspace) handleSessionDeletedMsg(msg sessionDeletedMsg) tea.Cmd {
 	m.Sessions = slices.DeleteFunc(m.Sessions, func(s daemon.Session) bool { return slices.Contains(deleted, s.ID) })
 	m.SessionPicker.ApplyDeletion(deleted, m.Sessions, m.ActiveSession, msg.Result)
 	if !msg.Result.OK || msg.Result.Truncated {
+		relist := m.loadSessionsCmd(msg.Result.Message)
 		m.AddNotice(msg.Result.Message)
-		m.SessionGen++
-		return m.loadSessionsCmd(m.SessionGen, msg.Result.Message)
+		return relist
 	}
 	return nil
 }
@@ -115,7 +115,7 @@ func (m *Workspace) handleSessionRenamedMsg(msg chrome.SessionRenamedMsg) tea.Cm
 }
 
 func (m *Workspace) handleSessionsLoadedMsg(msg sessionsLoadedMsg) tea.Cmd {
-	if msg.Gen != m.SessionGen {
+	if msg.Gen != m.ListingGen {
 		return nil
 	}
 	m.listingSessions = false
@@ -125,8 +125,6 @@ func (m *Workspace) handleSessionsLoadedMsg(msg sessionsLoadedMsg) tea.Cmd {
 	}
 	m.SessionPicker.TotalCost = msg.TotalCost
 	m.applySessionList(msg.Sessions)
-
-	m.ClearNotices()
 	if msg.Notice != "" {
 		m.AddNotice(msg.Notice)
 	}
@@ -157,13 +155,16 @@ func (m *Workspace) handleSessionCreationRecoveryMsg(msg sessionCreationRecovery
 }
 
 func (m *Workspace) handleSessionCreatedMsg(msg sessionCreatedMsg) tea.Cmd {
-	if msg.Gen != m.SessionGen && (msg.Handle == nil || m.pendingCreations[msg.Handle.ID()].Handle == nil) {
+	if msg.Gen != m.CreationGen && (msg.Handle == nil || m.pendingCreations[msg.Handle.ID()].Handle == nil) {
 		return nil
 	}
 	if cmd, handled := m.handlePendingSessionCreated(msg); handled {
 		return cmd
 	}
-	if msg.Gen != m.SessionGen || m.State == AppStatePersonasPage {
+	if msg.Gen == m.CreationGen {
+		m.leaveCreating()
+	}
+	if msg.Gen != m.CreationGen || m.State == AppStatePersonasPage {
 		if msg.Err != nil {
 			m.AddError(msg.Err.Error())
 			return nil
@@ -184,7 +185,17 @@ func (m *Workspace) handleSessionCreatedMsg(msg sessionCreatedMsg) tea.Cmd {
 		m.AddError(chrome.OperationError(msg.Err, "Could not create a session: ", "The session may already exist. Check the session list before creating another."))
 		return nil
 	}
+	m.ClearNotices()
 	return m.setChatSession(msg.Session, true)
+}
+
+// leaveCreating puts back the screen "new session" was chosen on, where a
+// failure is shown.
+func (m *Workspace) leaveCreating() {
+	if m.State == AppStatePersonaPicker && m.PersonaPicker.Creating() {
+		m.State = m.personaReturnState
+		m.ClearNotices()
+	}
 }
 
 func (m *Workspace) handlePendingSessionCreated(msg sessionCreatedMsg) (tea.Cmd, bool) {
@@ -199,20 +210,31 @@ func (m *Workspace) handlePendingSessionCreated(msg sessionCreatedMsg) (tea.Cmd,
 		pending := m.pendingCreations[msg.Handle.ID()]
 		pending.Expired = true
 		m.pendingCreations[msg.Handle.ID()] = pending
+		if msg.Gen == m.CreationGen {
+			m.leaveCreating()
+		}
 		m.AddError("Session operation " + msg.Handle.ID() + " expired; its outcome is unresolved.")
 		return nil, true
 	}
 	if msg.Err != nil {
-		if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err); uncertain {
-			m.AddError("Not sure whether that session was created. Checking…")
-			return creationRecoveryCmd(m.Tick, msg.Handle, msg.Gen), true
-		}
-		if api, ok := errors.AsType[*daemon.APIError](msg.Err); ok && (api.Code == "operation_unknown" || api.StatusCode >= 500) {
+		_, uncertain := errors.AsType[*daemon.UncertainOutcomeError](msg.Err)
+		api, refused := errors.AsType[*daemon.APIError](msg.Err)
+		if uncertain || refused && (api.Code == "operation_unknown" || api.StatusCode >= 500) {
+			m.reportUncertainCreation(msg.Gen)
 			return creationRecoveryCmd(m.Tick, msg.Handle, msg.Gen), true
 		}
 	}
 	delete(m.pendingCreations, msg.Handle.ID())
 	return nil, false
+}
+
+// reportUncertainCreation says that a creation is still being checked. The
+// picker keeps waiting for it, and escape leaves the message behind.
+func (m *Workspace) reportUncertainCreation(gen creationGen) {
+	if gen == m.CreationGen && m.State == AppStatePersonaPicker {
+		m.PersonaPicker, _ = m.PersonaPicker.Update(personas.CreationUncertainMsg{})
+	}
+	m.AddError("Not sure whether that session was created. Checking…")
 }
 
 // sessionFilter is the filter the start screen lists under: the saved one,
@@ -229,26 +251,29 @@ func (m *Workspace) relistForFilter() tea.Cmd {
 	if filter, _ := m.sessionFilter(); filter.Equal(m.listedFilter) {
 		return nil
 	}
-	m.SessionGen++
-	return m.loadSessionsCmd(m.SessionGen)
+	return m.loadSessionsCmd()
 }
 
 // SessionsUnderSavedFilter is the start screen's first listing: the sessions
-// under the saved filter. It is whole when the filter asks nothing or the
-// daemon cannot say.
-func SessionsUnderSavedFilter(ctx context.Context, conn *daemon.Connection, whole []daemon.Session) []daemon.Session {
+// under the saved filter. A failed read returns the original rows and the error.
+func SessionsUnderSavedFilter(ctx context.Context, conn *daemon.Connection, whole []daemon.Session) ([]daemon.Session, error) {
 	filter := fields.CurrentPreferences().SessionFilterValue()
 	if filter.Equal(daemon.SessionFilter{}) {
-		return whole
+		return whole, nil
 	}
 	listed, err := daemon.ListSessionsUnder(ctx, conn, filter, true)
 	if err != nil {
-		return whole
+		return whole, err
 	}
-	return listed
+	return listed, nil
 }
 
-func (m *Workspace) loadSessionsCmd(gen int, notices ...string) tea.Cmd {
+// loadSessionsCmd lists the sessions again. Messages clear when the listing is
+// asked for, not when it lands, so it never wipes one reported meanwhile.
+func (m *Workspace) loadSessionsCmd(notices ...string) tea.Cmd {
+	m.ListingGen++
+	gen := m.ListingGen
+	m.ClearNotices()
 	m.listingSessions = true
 	filter, typed := m.SessionPicker.SyncChips()
 	keepPins := typed.Worktree == nil
@@ -259,9 +284,6 @@ func (m *Workspace) loadSessionsCmd(gen int, notices ...string) tea.Cmd {
 		notice = notices[0]
 	}
 	return func() tea.Msg {
-		if conn == nil {
-			return sessionsLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		sessions, total, err := daemon.ListSessionsUnderWithTotal(context.Background(), conn, filter, keepPins)
 		return sessionsLoadedMsg{Sessions: sessions, TotalCost: total, Err: err, Gen: gen, Notice: notice}
 	}
@@ -270,9 +292,6 @@ func (m *Workspace) loadSessionsCmd(gen int, notices ...string) tea.Cmd {
 func (m *Workspace) renameSessionCmd(rename chrome.SessionRenameMsg) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return chrome.SessionRenamedMsg{SessionRenameMsg: rename, Err: errors.New("daemon connection unavailable")}
-		}
 		etag := rename.ETag
 		if etag == "" {
 			current, err := currentCondition(conn, rename.ID)
@@ -287,12 +306,9 @@ func (m *Workspace) renameSessionCmd(rename chrome.SessionRenameMsg) tea.Cmd {
 }
 
 func (m *Workspace) deleteSessionCmd(id string, condition daemon.SessionCondition) tea.Cmd {
-	m.SessionGen++
+	m.ListingGen++
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return sessionDeletedMsg{ID: id, Err: errors.New("daemon connection unavailable")}
-		}
 		if condition.ETag == "" || condition.FamilyRevision == "" {
 			current, err := currentCondition(conn, id)
 			if err != nil {
@@ -311,12 +327,9 @@ func currentCondition(conn *daemon.Connection, id string) (daemon.SessionConditi
 	return daemon.SessionCondition{ETag: current.ETag, FamilyRevision: current.FamilyRevision}, err
 }
 
-func (m *Workspace) createSessionCmd(gen int, workspace, persona string) tea.Cmd {
+func (m *Workspace) createSessionCmd(gen creationGen, workspace, persona string) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return sessionCreatedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		request := daemon.CreateSessionRequest{Workspace: workspace}
 		if persona != "" {
 			definition, _, err := daemon.GetPersona(context.Background(), conn, workspace, persona)
@@ -338,7 +351,7 @@ func (m *Workspace) createSessionCmd(gen int, workspace, persona string) tea.Cmd
 	}
 }
 
-func creationRecoveryCmd(tick screenstate.TickFunc, handle *daemon.OperationHandle, gen int) tea.Cmd {
+func creationRecoveryCmd(tick screenstate.TickFunc, handle *daemon.OperationHandle, gen creationGen) tea.Cmd {
 	return screenstate.After(tick, 15*time.Second, func(time.Time) tea.Msg { return sessionCreationRecoveryMsg{Handle: handle, Gen: gen} })
 }
 
@@ -350,7 +363,8 @@ func (m *Workspace) updateSessionPickerItems() {
 }
 
 func (m *Workspace) setChatSession(s daemon.Session, prepend bool) tea.Cmd {
-	m.SessionGen++
+	m.ListingGen++
+	m.CreationGen++
 	m.afterReset = ""
 	if m.pendingBySession == nil {
 		m.pendingBySession = make(map[string]pendingSessionIntents)
@@ -402,7 +416,7 @@ func (m *Workspace) openSessionPersonaPicker() tea.Cmd {
 }
 
 func (m *Workspace) newSessionCmdFor(workspace string) tea.Cmd {
-	m.SessionGen++
+	m.CreationGen++
 	if m.State != AppStatePersonaPicker {
 		m.personaReturnState = m.State
 	}
@@ -466,7 +480,7 @@ type sessionFactsMsg struct {
 // observed before any of them is refused when it is used. One read in flight at
 // a time answers all of them, and one that arrives meanwhile is read once more.
 func (m *Workspace) refreshSessionFactsCmd() tea.Cmd {
-	if m.Conn == nil || m.ActiveSession == nil {
+	if m.ActiveSession == nil {
 		return nil
 	}
 	if m.refreshingSession {
@@ -492,9 +506,9 @@ func (m *Workspace) applySessionFacts(msg sessionFactsMsg) tea.Cmd {
 	session := *m.ActiveSession
 	windowChanged := windowTokens(read.ContextWindow) != windowTokens(session.ContextWindow)
 	session.ETag, session.FamilyRevision = read.ETag, read.FamilyRevision
-	session.Model, session.Effort, session.Provider, session.Fast = read.Model, read.Effort, read.Provider, read.Fast
+	session.Model, session.Effort, session.Tier, session.Provider, session.Fast = read.Model, read.Effort, read.Tier, read.Provider, read.Fast
 	session.ContextWindow = read.ContextWindow
-	session.CyberAccess = read.CyberAccess
+	session.CyberAccess, session.Pending = read.CyberAccess, read.Pending
 	if profile, known := m.Profiles.Providers[session.Provider]; known {
 		session.Protocol = profile.Protocol
 	}
@@ -670,16 +684,16 @@ func (m *Workspace) afterChatStreamEvent(event ChatStreamEventMsg) tea.Cmd {
 			m.afterReset = ""
 		}
 	}
-	if !event.Event.Replayed && event.Event.Invalidation != nil {
-		if event.Event.Invalidation.Catalog {
+	if changed := event.Event.Invalidation; !event.Event.Replayed && changed != nil {
+		if changed.Kind == "catalog" {
 			m.CatalogGen++
 			cmd = tea.Batch(cmd, m.loadCommandCatalogCmd(m.CatalogGen))
 		}
-		if event.Event.Invalidation.Settings {
+		if changed.Kind == "settings" {
 			cmd = tea.Batch(cmd, m.refreshSettingsCmd())
 		}
 		// The configuration resource is what a change is conditional on.
-		if event.Event.Invalidation.Settings || event.Event.Invalidation.Session {
+		if changed.Kind == "settings" || changed.Kind == "session" {
 			cmd = tea.Batch(cmd, m.refreshSessionFactsCmd())
 		}
 	}
@@ -757,7 +771,7 @@ func (m *Workspace) handleCD(msg tea.Msg) (tea.Cmd, bool) {
 
 func (m *Workspace) movedAway(move transfer.Arrival) tea.Cmd {
 	host, _ := daemon.SplitLocation(move.Target)
-	m.markMove(move.Session, &daemon.SessionMoved{Host: move.Host, Workspace: move.Target, TransferID: move.Transfer, At: time.Now()}, nil)
+	m.markMove(move.Session, &daemon.SessionMoved{Host: move.Host, Workspace: move.Target, TransferID: move.Transfer, At: time.Now().UTC().Format(time.RFC3339Nano)}, nil)
 	draft := m.Chat.currentDraft().text
 	if draft == "" && move.Retry != nil {
 		draft = move.Retry.Prompt

@@ -24,7 +24,7 @@ import (
 
 // signInFor finds the daemon sign-in a profile extension or provider name uses.
 func (m *Model) signInFor(provider string) (daemon.SignIn, bool) {
-	i := slices.IndexFunc(m.SignIns, func(login daemon.SignIn) bool { return login.Provider == provider })
+	i := slices.IndexFunc(m.SignIns, func(login daemon.SignIn) bool { return login.ID == provider })
 	if i < 0 {
 		return daemon.SignIn{}, false
 	}
@@ -118,14 +118,14 @@ func (m *Model) buildAdvancedPicker() {
 	}
 	var services []loginItem
 	for _, login := range m.SignIns {
-		accounts := m.accountsFor(login.Provider)
+		accounts := m.accountsFor(login.ID)
 		if login.Kind == "service" {
 			detail := login.Detail
 			if len(accounts) > 0 {
 				detail = joinDetail(detail, "signed in")
 			}
 			services = append(services, loginItem{
-				ID: "signin:" + login.Provider, Label: ProviderName(login.Provider, login.Label), Detail: detail, section: sectionSignIn,
+				ID: "signin:" + login.ID, Label: ProviderName(login.ID, login.Label), Detail: detail, section: sectionSignIn,
 				facts: signInFacts(login, accounts),
 				note:  "service sign-in for tools",
 			})
@@ -133,7 +133,7 @@ func (m *Model) buildAdvancedPicker() {
 		}
 		detail := cmp.Or(login.Detail, "sign in")
 		items = append(items, loginItem{
-			ID: "signin:" + login.Provider, Label: ProviderName(login.Provider, login.Label), Detail: detail, section: sectionNew,
+			ID: "signin:" + login.ID, Label: ProviderName(login.ID, login.Label), Detail: detail, section: sectionNew,
 			lead:  chrome.DefaultStyles.Muted.Render("+"),
 			facts: append(signInFacts(login, accounts), loginFact{"auth", "one signed-in account, or a rotation of them"}),
 			note:  "enter names a new setup, then picks the account it signs in with",
@@ -171,7 +171,7 @@ func (m *Model) profileDetail(settings config.Settings, extension string) string
 	if settings.Agent != nil && len(settings.Agent.Command) > 0 {
 		return detail + " · " + settings.Agent.Command[0]
 	}
-	if browserOnly(extension) && hasKey(settings) {
+	if daemon.SignInOnly(extension) && hasKey(settings) {
 		return detail + " · stored key unused"
 	}
 	if _, signIn := m.signInFor(extension); signIn && hasKey(settings) {
@@ -311,7 +311,7 @@ func signInFacts(login daemon.SignIn, accounts []daemon.Account) []loginFact {
 		labels[i] = account.Label
 	}
 	return []loginFact{
-		{"provider", ProviderName(login.Provider, login.Label)},
+		{"provider", ProviderName(login.ID, login.Label)},
 		{"accounts", chrome.JoinOr(labels, ", ", "none yet")},
 	}
 }
@@ -399,11 +399,8 @@ func (m *Model) removeCmd(target removal) tea.Cmd {
 func (m *Model) selectAccountCmd(account daemon.Account) tea.Cmd {
 	conn, name, profiles := m.Conn, m.Name, m.Profiles
 	profiles.Providers = maps.Clone(profiles.Providers)
-	// A browser-only profile's only credential is an account, so choosing one
-	// also clears a key left from the removed manual-token path.
-	clearKey := browserOnly(profiles.Providers[name].Extension)
 	return m.reloadCmd(func(ctx context.Context) error {
-		return daemon.SelectProfileAccount(ctx, conn, name, account, profiles, clearKey)
+		return daemon.SelectProfileAccount(ctx, conn, name, account, profiles)
 	})
 }
 
@@ -526,8 +523,8 @@ func (m *Model) termsKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) beginSignIn(login daemon.SignIn) tea.Cmd {
-	m.Provider = login.Provider
-	m.Draft = signedInDraft(m.Draft, cmp.Or(m.Draft.Extension, login.Provider))
+	m.Provider = login.ID
+	m.Draft = signedInDraft(m.Draft, cmp.Or(m.Draft.Extension, login.ID))
 	m.Generation = screenstate.NextGeneration()
 	m.LoginFields = slices.Clone(login.Fields)
 	m.LoginValues = map[string]json.RawMessage{}
@@ -666,7 +663,7 @@ func (m *Model) inputSignInCmd(id, input string, gen int) tea.Cmd {
 // daemon's callback listener.
 func (m *Model) cancelSignInCmd(id string) tea.Cmd {
 	conn := m.Conn
-	if id == "" || conn == nil {
+	if id == "" {
 		return nil
 	}
 	return func() tea.Msg {
@@ -732,7 +729,7 @@ func mcpServers(settings daemon.Settings) map[string]config.MCPServer {
 }
 
 func accountLead(a daemon.Account, now time.Time) string {
-	if a.NeedsSignIn {
+	if needsSignIn(a, now) {
 		return chrome.DefaultStyles.Error.Render(chrome.Icon.StatusFailed)
 	}
 	if _, limited := limitedUntil(a, now); limited {
@@ -744,6 +741,9 @@ func accountLead(a daemon.Account, now time.Time) string {
 func accountTag(a daemon.Account, now time.Time) string {
 	if a.NeedsSignIn {
 		return chrome.DefaultStyles.Error.Render("needs sign-in")
+	}
+	if keyExpired(a, now) {
+		return chrome.DefaultStyles.Error.Render("key expired")
 	}
 	until, limited := limitedUntil(a, now)
 	if !limited {

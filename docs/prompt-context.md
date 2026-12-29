@@ -93,6 +93,6 @@ unchanged prefix after documentation reads and memory writes. They also test
 full reference retrieval, remote access, omitted-memory recall, skill paging
 and activation, and capability-collision fallback.
 `test/proptest/prompt_docs_delta_prop.gleam` checks the projection against
-the contract of `albedo/composition/prompt_docs.gleam`. These checks establish
+the contract of `albedo/assembly/composition/prompt_docs.gleam`. These checks establish
 prefix stability and API behavior, not a measured provider cache hit rate,
 billing reduction or model task-success benchmark.

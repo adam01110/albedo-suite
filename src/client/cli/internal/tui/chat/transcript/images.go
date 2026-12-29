@@ -48,13 +48,13 @@ func (r Renderer) renderToolImages(entry Entry, width int) []string {
 		label := fmt.Sprintf("image #%d · %d×%d", i+1, attachment.Width, attachment.Height)
 		switch {
 		case thumb != nil:
-			label += " · " + string(attachment.MimeType)
+			label += " · " + attachment.MimeType
 		case preview.Failed:
 			label += " · preview unavailable"
 		case cached && preview.Pending:
 			label += " · loading preview"
 		default:
-			label += " · " + string(attachment.MimeType)
+			label += " · " + attachment.MimeType
 		}
 		rows = append(rows, MarkChrome+chrome.DefaultStyles.Faint.Render(ansi.Truncate(label, width, "…")))
 		if thumb != nil {

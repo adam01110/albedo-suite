@@ -8,22 +8,21 @@
 
 import albedo_json/decoding
 import albedo_model.{
-  type Error, type Input, Assistant, ChatCompletions, InvalidRequest, Replay,
-  Responses,
+  Assistant, ChatCompletions, InvalidRequest, Replay, Responses,
 } as types
 import albedo_model/cost
 import albedo_model/replay
 import albedo_model_stream.{type Reducer}
+import albedo_openai/generated/protocol as api
+import albedo_openai/recorded_reasoning
 import albedo_openai/stream as reducer
+import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-
-/// The detail type retained by earlier OpenCode Go histories.
-const reasoning_detail = "openai.reasoning"
 
 /// Replays portable input as the Responses items they correspond to: a
 /// ChatCompletions assistant message becomes its text and one `function_call`
@@ -47,67 +46,34 @@ fn responses_input(
         Responses -> Ok([Replay(item)])
         ChatCompletions -> {
           use message <- result.try(
-            types.inspect_item(item, replay.message_decoder(detail_decoder()))
+            types.inspect_item(
+              item,
+              replay.message_decoder(recorded_reasoning.detail_decoder()),
+            )
             |> result.replace_error(InvalidRequest(
               "replayed assistant message is not portable",
             )),
           )
-          use reasoning_items <- result.try(list.try_map(
-            recorded_reasoning(message.details),
-            responses_replay_item,
-          ))
+          use reasoning <- result.try(recorded_reasoning.inputs(message.details))
           let text_inputs = case message.text {
             "" -> []
             text -> [Assistant(text)]
           }
           use call_inputs <- result.map(list.try_map(message.calls, call_item))
-          list.append(reasoning_items, list.append(text_inputs, call_inputs))
+          list.flatten([reasoning, text_inputs, call_inputs])
         }
       }
     other -> Ok([other])
   }
 }
 
-type Recorded {
-  Recorded(items: List(json.Json))
-}
-
-fn detail_decoder() -> decode.Decoder(Option(Recorded)) {
-  use kind <- decode.field("type", decode.string)
-  use items <- decode.optional_field("items", [], decode.list(decode.dynamic))
-  decode.success(case kind == reasoning_detail {
-    True -> Some(Recorded(list.map(items, types.encode_value)))
-    False -> None
-  })
-}
-
-/// The reasoning items a turn recorded, in the order the provider issued
-/// them: a reasoning item comes before the message it precedes.
-fn recorded_reasoning(details: List(Recorded)) -> List(json.Json) {
-  details
-  |> list.map(fn(detail) {
-    let Recorded(items) = detail
-    items
-  })
-  |> list.flatten
-}
-
-fn responses_replay_item(item: json.Json) -> Result(Input, Error) {
-  json.parse(json.to_string(item), types.replay_decoder(Responses))
-  |> result.map(Replay)
-  |> result.replace_error(InvalidRequest(
-    "could not replay a recorded reasoning item",
-  ))
-}
-
 fn call_item(call: types.ToolCall) -> Result(types.Input, types.Error) {
   let raw =
-    json.object([
-      #("type", json.string("function_call")),
-      #("call_id", json.string(call.id)),
-      #("name", json.string(call.name)),
-      #("arguments", json.string(call.arguments)),
-    ])
+    api.encode_function_call(api.FunctionCall(
+      call.id,
+      call.name,
+      call.arguments,
+    ))
     |> json.to_string
   json.parse(raw, types.replay_decoder(Responses))
   |> result.map(Replay)
@@ -177,28 +143,15 @@ fn turn_to_chat(
     "" -> json.null()
     _ -> json.string(text)
   }
-  // The provider's reasoning items are kept whole: encrypted reasoning only
-  // continues a conversation if the next request sends it back.
-  let reasoning =
-    turn.output
-    |> list.filter(fn(item) { item_kind(item) == "reasoning" })
-    |> list.map(types.replay_json)
-  let details = case reasoning {
-    [] -> None
-    items ->
-      Some(
-        json.preprocessed_array([
-          json.object([
-            #("type", json.string(reasoning_detail)),
-            #("items", json.preprocessed_array(items)),
-          ]),
-        ]),
-      )
-  }
   use item <- result.map(
     types.replay_from_json(
       ChatCompletions,
-      replay.message(content, thinking, details, calls),
+      replay.message(
+        content,
+        thinking,
+        recorded_reasoning.details(turn.output),
+        calls,
+      ),
     )
     |> result.map_error(fn(error) {
       types.InvalidEvent(
@@ -211,44 +164,29 @@ fn turn_to_chat(
 }
 
 fn item_text(item: types.ReplayItem) -> String {
-  let part = decode.field("text", decode.string, decode.success)
-  types.inspect_item(
-    item,
-    decode.field(
-      "content",
-      decode.list(decode.one_of(part, [decode.success("")])),
-      decode.success,
-    ),
-  )
+  types.inspect_item(item, api.content_decoder())
+  |> result.map(fn(content) { list.filter_map(content.content, fragment) })
   |> result.unwrap([])
   |> string.concat
 }
 
-fn item_kind(item: types.ReplayItem) -> String {
-  types.inspect_item(item, decode.field("type", decode.string, decode.success))
-  |> result.unwrap("")
+fn fragment(
+  value: dynamic.Dynamic,
+) -> Result(String, List(decode.DecodeError)) {
+  decode.run(value, api.fragment_decoder())
+  |> result.map(fn(part) { part.text })
 }
 
 fn item_thinking(item: types.ReplayItem) -> String {
-  let kind =
-    types.inspect_item(
-      item,
-      decode.field("type", decode.string, decode.success),
-    )
-    |> result.unwrap("")
-  case kind {
-    "reasoning" -> {
-      let part = decode.field("text", decode.string, decode.success)
-      let fragments = fn(name: String) {
-        types.inspect_item(
-          item,
-          decode.field(name, decode.list(part), decode.success),
-        )
-        |> result.unwrap([])
-      }
-      let parts = case fragments("summary") {
-        [] -> fragments("content")
-        summary -> summary
+  case types.inspect_item(item, api.kind_decoder()) {
+    Ok(api.Kind("reasoning")) -> {
+      let parts = case types.inspect_item(item, api.summary_decoder()) {
+        Ok(api.Summary([_, ..] as summary)) ->
+          list.map(summary, fn(part) { part.text })
+        _ ->
+          types.inspect_item(item, api.content_decoder())
+          |> result.try(fn(content) { list.try_map(content.content, fragment) })
+          |> result.unwrap([])
       }
       string.join(parts, "\n\n")
     }

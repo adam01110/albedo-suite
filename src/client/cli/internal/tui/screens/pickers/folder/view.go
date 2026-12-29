@@ -14,6 +14,7 @@ import (
 	"albedo/cli/internal/terminalclient/widgets"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/terminalclient/chrome"
@@ -480,15 +481,15 @@ func (m *Picker) preview(width, height int) []string {
 	}
 	c := m.previews[row.path]
 	var body []string
-	var languages []daemon.LanguageShare
-	var tree *daemon.FolderPreview
+	var contents protocol.WorkspacePreview
+	loaded := false
 	switch {
 	case c == nil || c.loading:
 		body = []string{chrome.DefaultStyles.Faint.Render("looking…")}
 	case c.err:
 		body = []string{chrome.DefaultStyles.Faint.Render("Could not open this folder")}
 	default:
-		languages, tree = c.Languages, &c.FolderPreview
+		contents, loaded = c.Contents, true
 		if c.Repo != nil {
 			body = append(body, repoLine(c.Repo, time.Now()))
 		}
@@ -496,14 +497,14 @@ func (m *Picker) preview(width, height int) []string {
 	// The tree fits around a third of the pane kept for the sessions, then
 	// the sessions fill whatever the tree left.
 	sessions := m.sessionsIn(row.path)
-	if tree != nil {
+	if loaded {
 		kept := 0
 		if len(sessions) > 0 {
 			kept = sessionHead + min(len(sessions), max(3, height/3))
 		}
-		body = append(body, fitTree(*tree, height-2-len(body)-kept)...)
+		body = append(body, fitTree(contents, height-2-len(body)-kept)...)
 	}
-	lines := []string{m.paneRule(row.path, languages, width), ""}
+	lines := []string{m.paneRule(row.path, contents, width), ""}
 	if m.inSessions && height-len(lines)-len(body)-sessionHead < min(3, len(sessions)) {
 		lines = append(lines[:1], m.sessionRows(sessions, width, height-1, 1)...)
 		return append(lines, make([]string, max(0, height-len(lines)))...)[:height]
@@ -629,12 +630,13 @@ func (m *Picker) sessionsFor(row folderRow) []daemon.Session {
 // paneRule heads the preview like sectionRule heads the list: the folder's
 // breadcrumbs, then a rule split by language share, then the language that
 // leads.
-func (m *Picker) paneRule(p string, languages []daemon.LanguageShare, w int) string {
+func (m *Picker) paneRule(p string, contents protocol.WorkspacePreview, w int) string {
+	languages := contents.Languages
 	parts := crumbParts(m.homed(p))
 	lead := func() string { return chrome.DefaultStyles.Decor.Render("─ ") + crumbs(parts) + " " }
 	tail := ""
 	if len(languages) > 0 {
-		tail = " " + chrome.LanguageStyle(languages[0].Name, knownLanguageColor(languages[0].Color)).Render(strings.ToLower(languages[0].Name)) + " "
+		tail = " " + chrome.LanguageStyle(languages[0].Name, textOf(languages[0].Color)).Render(strings.ToLower(languages[0].Name)) + " "
 	}
 	for len(parts) > 2 && ansi.StringWidth(lead()+tail) > w-8 {
 		parts = append([]string{"…"}, parts[2:]...)
@@ -648,7 +650,7 @@ func (m *Picker) paneRule(p string, languages []daemon.LanguageShare, w int) str
 	for _, l := range languages {
 		sum += l.Share
 		k := min(n, int(float64(n)*sum+0.5)) - used
-		rule.WriteString(chrome.LanguageStyle(l.Name, knownLanguageColor(l.Color)).Render(strings.Repeat("─", k)))
+		rule.WriteString(chrome.LanguageStyle(l.Name, textOf(l.Color)).Render(strings.Repeat("─", k)))
 		used += k
 	}
 	rule.WriteString(chrome.DefaultStyles.Decor.Render(strings.Repeat("─", n-used)))
@@ -701,7 +703,7 @@ func repoLine(r *daemon.Repo, now time.Time) string {
 // fitTree is the preview's tree in at most rows lines. When the two levels
 // do not fit, directories show fewer children, then none, and last the
 // top level itself is cut short.
-func fitTree(p daemon.FolderPreview, rows int) []string {
+func fitTree(p protocol.WorkspacePreview, rows int) []string {
 	for _, children := range []int{math.MaxInt, 2, 0} {
 		if out := folderTree(p, children, len(p.Tree)); len(out) <= rows {
 			return out
@@ -719,10 +721,10 @@ func fitTree(p daemon.FolderPreview, rows int) []string {
 // directory and top entries in all: directories muted with a slash, files
 // in their language's color, changes noted beside them. With no children
 // shown, directories stand alone.
-func folderTree(p daemon.FolderPreview, children, top int) []string {
+func folderTree(p protocol.WorkspacePreview, children, top int) []string {
 	colors := map[string]string{}
 	for _, l := range p.Languages {
-		colors[l.Name] = knownLanguageColor(l.Color)
+		colors[l.Name] = textOf(l.Color)
 	}
 	branch := func(last bool) string {
 		text := "├─ "
@@ -732,21 +734,21 @@ func folderTree(p daemon.FolderPreview, children, top int) []string {
 		return chrome.DefaultStyles.Decor.Render(text)
 	}
 	more := func(n int) string { return chrome.DefaultStyles.Faint.Render(fmt.Sprintf("… %d more", n)) }
-	name := func(n daemon.FolderNode) string {
-		s := chrome.DefaultStyles.Muted.Render(n.Name) + chrome.DefaultStyles.Decor.Render("/")
-		if !n.Dir {
-			s = chrome.LanguageStyle(n.Language, colors[n.Language]).Render(n.Name)
+	name := func(name, kind string, language *string, changed int64) string {
+		s := chrome.DefaultStyles.Muted.Render(name) + chrome.DefaultStyles.Decor.Render("/")
+		if kind != "directory" {
+			s = chrome.LanguageStyle(textOf(language), colors[textOf(language)]).Render(name)
 		}
-		if n.Changed > 0 {
-			s += "  " + chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%s %d", chrome.Icon.Changed, n.Changed))
+		if changed > 0 {
+			s += "  " + chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%s %d", chrome.Icon.Changed, changed))
 		}
 		return s
 	}
-	tree, hidden := p.Tree[:min(top, len(p.Tree))], p.More+max(0, len(p.Tree)-top)
+	tree, hidden := p.Tree[:min(top, len(p.Tree))], int(p.More)+max(0, len(p.Tree)-top)
 	var out []string
 	for i, entry := range tree {
 		last := i == len(tree)-1 && hidden == 0
-		out = append(out, branch(last)+name(entry))
+		out = append(out, branch(last)+name(entry.Name, entry.Kind, entry.Language, entry.Changed))
 		if children == 0 {
 			continue
 		}
@@ -756,9 +758,9 @@ func folderTree(p daemon.FolderPreview, children, top int) []string {
 		}
 		indent := chrome.DefaultStyles.Decor.Render(indentText)
 		shown := entry.Children[:min(children, len(entry.Children))]
-		rest := entry.More + len(entry.Children) - len(shown)
+		rest := int(entry.More) + len(entry.Children) - len(shown)
 		for j, child := range shown {
-			out = append(out, indent+branch(j == len(shown)-1 && rest == 0)+name(child))
+			out = append(out, indent+branch(j == len(shown)-1 && rest == 0)+name(child.Name, child.Kind, child.Language, child.Changed))
 		}
 		if rest > 0 {
 			out = append(out, indent+branch(true)+more(rest))
@@ -770,9 +772,9 @@ func folderTree(p daemon.FolderPreview, children, top int) []string {
 	return out
 }
 
-func knownLanguageColor(color *string) string {
-	if color != nil {
-		return *color
+func textOf(value *string) string {
+	if value != nil {
+		return *value
 	}
 	return ""
 }

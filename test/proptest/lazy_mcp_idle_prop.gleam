@@ -7,9 +7,9 @@
 //// counters report how often each held. Load history keeps load order, also
 //// within one second.
 
-import albedo/composition/mcp_owner_support
+import albedo/assembly/composition/mcp_owner_support
 import albedo/lifecycle/host_install
-import albedo/storage/core_store
+import albedo/runtime/services/core_store
 import albedo_clock
 import albedo_ext_mcp/lazy
 import albedo_ext_mcp/loads

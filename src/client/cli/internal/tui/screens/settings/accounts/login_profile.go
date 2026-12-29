@@ -99,7 +99,7 @@ func (m *Model) acceptProfileName() (Model, tea.Cmd) {
 		m.Draft.AccountID = &m.SelectedAccount.ID
 		m.Draft.AccountIDs = nil
 		if m.SelectedAccount.Kind == "key" {
-			m.Draft.BaseURL = cmp.Or(deref(m.SelectedAccount.Endpoint), m.Draft.BaseURL)
+			m.Draft.BaseURL = cmp.Or(chrome.Text(m.SelectedAccount.Endpoint), m.Draft.BaseURL)
 		}
 		return *m, m.credentialChosen()
 	}
@@ -111,12 +111,15 @@ func (m *Model) acceptProfileName() (Model, tea.Cmd) {
 // Every other provider keeps its key in the profile itself.
 var keyAccountExtensions = map[string]bool{
 	"openai":           true,
+	albedoProvider:     true,
+	"nexus":            true,
 	"anthropic-api":    true,
 	"opencode-go":      true,
 	"perplexity":       true,
 	"mistral":          true,
 	"github-copilot":   true,
 	"google-ai-studio": true,
+	"stencil":          true,
 }
 
 // keyAccounts reports whether the draft's extension stores its API keys as
@@ -328,7 +331,7 @@ func (m *Model) highlightedProfile() (string, bool) {
 func (m *Model) editable(name string) bool {
 	settings := m.Profiles.Providers[name]
 	extension := cmp.Or(settings.Extension, "openai")
-	if _, signIn := m.signInFor(extension); signIn && (browserOnly(extension) || !hasKey(settings)) {
+	if _, signIn := m.signInFor(extension); signIn && (daemon.SignInOnly(extension) || !hasKey(settings)) {
 		return true
 	}
 	return slices.ContainsFunc(customProviders, func(p customProvider) bool { return p.Extension == extension })
@@ -345,7 +348,7 @@ func (m *Model) editCredential(name string) tea.Cmd {
 	m.SelectedAccount = nil
 	m.Error = ""
 	m.CredentialTicks = nil
-	if _, signIn := m.signInFor(settings.Extension); m.keyAccounts() || (signIn && (browserOnly(settings.Extension) || !hasKey(settings))) {
+	if _, signIn := m.signInFor(settings.Extension); m.keyAccounts() || (signIn && (daemon.SignInOnly(settings.Extension) || !hasKey(settings))) {
 		return m.chooseCredential()
 	}
 	return m.askEndpoint()

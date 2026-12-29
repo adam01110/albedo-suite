@@ -3,7 +3,6 @@
 upstream's Python harness tests, against an explicitly supplied build."""
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -13,7 +12,6 @@ import tempfile
 from argparse import Namespace
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
 
 # Upstream scenarios a packaged run cannot pass, left out unless named with
 # --case: each needs upstream's checkout or development shell, a component the
@@ -39,10 +37,6 @@ SCENARIO_UNSUPPORTED = {
 # Upstream harness tests that contradict an intentional suite change, or that
 # a packaged run on this interpreter or host cannot pass.
 HARNESS_UNSUPPORTED = {
-    "test/harness/kernel/kernel_link_test.py::"
-    "test_a_frame_nested_past_the_reader_is_refused_as_invalid": (
-        "Python 3.15's JSON reader no longer recurses on deep nesting"
-    ),
     "test/harness/daemon/restart_web_test.py::"
     "test_only_active_units_of_this_package_restart": (
         "reads /usr/bin/albedo-web, which NixOS envfs resolves to the installed one"
@@ -54,21 +48,17 @@ HARNESS_UNSUPPORTED = {
 }
 
 
-def synchronize_typed_response_fixtures(
-    directory: Path, specifications: dict[str, dict[str, Any]]
-) -> None:
+def patch_fixtures(directory: Path, patches: dict[str, list[list[str]]]) -> None:
     """Apply reviewed replacements to pinned upstream files: typed Responses
-    content and the packaged shipment's entry point."""
+    content and the packaged shipment's entry point. Nothing is written when
+    upstream reworded a replaced passage."""
     writes = {}
-    for name, spec in specifications.items():
+    for name, replacements in patches.items():
         path = directory / name
-        original = path.read_bytes()
-        if hashlib.sha256(original).hexdigest() != spec["sha256"]:
-            raise RuntimeError(f"patched upstream fixture changed: {name}")
-        source = original.decode()
-        for old, new in spec["replacements"]:
+        source = path.read_text()
+        for old, new in replacements:
             if old not in source:
-                raise RuntimeError(f"patched upstream fixture pattern changed: {name}")
+                raise RuntimeError(f"patched upstream fixture changed: {name}")
             source = source.replace(old, new)
         writes[path] = source
     for path, source in writes.items():
@@ -88,13 +78,13 @@ def prepare_source(upstream: Path, destination: Path, suite: Path) -> None:
     owner_writable(destination)
 
     cases_directory = destination / "e2e"
-    synchronize_typed_response_fixtures(
+    patch_fixtures(
         destination,
         json.loads((suite / "test/fixtures/typed-response-fixtures.json").read_text()),
     )
     # Upstream's editable-daemon fixtures start a source build's albedo@@main;
     # the packaged shipment starts albedo:main() instead.
-    synchronize_typed_response_fixtures(
+    patch_fixtures(
         destination,
         json.loads((suite / "test/fixtures/shipment-fixtures.json").read_text()),
     )

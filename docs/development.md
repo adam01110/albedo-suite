@@ -140,8 +140,8 @@ run.
 source and package instead, as upstream's `test.sh harness` does, with a
 writable copy of the package's compiled applications as the daemon snapshot.
 `HARNESS_UNSUPPORTED` deselects the tests that contradict a suite change or
-that a packaged run cannot pass (Python 3.15's
-non-recursive JSON reader, NixOS envfs, `albedo@@main`), each with its reason;
+that a packaged run cannot pass (NixOS envfs, `albedo@@main`), each with its
+reason;
 `SCENARIO_UNSUPPORTED` does the same for single scenario tests, such as one
 that builds a reference daemon from a git checkout.
 
@@ -176,9 +176,9 @@ Kernel startup failures retain queued inputs and pause automatic retries.
 After fixing startup, send another message to retry; replaying the same input
 ID does not retry. Applying a workspace move resumes the retained queue.
 A daemon restart makes one new attempt. Other transient preparation failures
-keep the upstream 15-second retry. The pause is the `awaiting_person` flag in
-the session state's single `suite: Suite` field, beside `composing_context`
-(a context read under composition); `current_status` treats it as blocking.
+keep the upstream 15-second retry. The pause is upstream's own `blocked_until`, set
+to a time no clock reaches (`hold_queue` in `session_state.gleam`), so everything
+that clears or reports a blocked queue also covers it.
 
 The `e2e` flake check runs the real-daemon regression cases in
 `test/kernel_workspace_e2e_test.py`, including the former retry deadline and
@@ -199,9 +199,9 @@ CLI and daemon share a machine; it does not query remote zoxide databases.
 
 ## Typed Responses input items
 
-`src/server/packages/albedo_openai/src/albedo_openai/request.gleam` replaces
-the upstream Responses
-encoder, which writes messages it builds itself as `{"role": ..., "content":
+`src/server/packages/albedo_openai/src/albedo_openai/responses_input.gleam`,
+called from the replaced `request.gleam`, encodes Responses messages instead of
+the upstream encoder, which writes messages it builds itself as `{"role": ..., "content":
 ...}` input items; a strict endpoint parses the input as a `type`-tagged union
 and rejects the request before any model sees it (Zed's cloud answers
 `missing field 'type'`). The replacement adds the `message` discriminator and
@@ -235,10 +235,11 @@ baseline checksum when upstream emits typed items.
 
 ## Temporary Codex error decoding
 
-`src/server/packages/albedo_openai/src/albedo_openai/responses.gleam` retains
+`src/server/packages/albedo_openai/src/albedo_openai/stream_failure.gleam`, called
+from the replaced `responses.gleam`, retains
 upstream support for
 nested `error.message` and top-level `message`, and temporarily adds string
-`error` and code-only error events. Messages take precedence over codes. Unknown
+`error`, `detail` and code-only error events. Messages take precedence over codes. Unknown
 or non-string shapes retain typed malformed-error diagnostics without dumping raw
 payloads. This exposes provider failures; it does not retry or suppress them.
 The original failing payload was not captured, so its exact shape is unverified.
@@ -364,7 +365,7 @@ upstream file is a trivial merge retaining ours. Suite-only additions remain
 unchanged. When upstream moved a replaced file (git's rename detection: the same
 file name, or at least 80% similar), the suite file is merged at the new path and
 the report's `renamed` lists the move; check that each pairing is right. Imports
-of moved Gleam modules are rewritten on both sides before merging, and in
+of moved Gleam modules, and their compiled names (`albedo@session`), are rewritten on both sides before merging, and in
 suite-only sources and `test/`, so a reorganised tree leaves only real edits.
 Conflicts, missing baselines, upstream deletions,
 file/directory collisions, symlinks, executable mode changes and changed binary
@@ -376,7 +377,8 @@ write errors roll back. No files outside the existing overlay are copied into
 
 With `--apply-conflicts`, an update whose only unresolved items are text
 conflicts is applied in full: clean merges, the lock, pin and both manifests
-are written, and each conflicted replacement receives `git merge-file --diff3`
+are written, upstream's notices in `LICENSES/` and the revision named in
+`THIRD_PARTY_NOTICES.md` are refreshed, and each conflicted replacement receives `git merge-file --diff3`
 markers labelled `suite`, `old-upstream` and `new-upstream`. Resolve the markers
 in place; `scripts/validate-upstream.sh` refuses to build while any remain in
 `src` or `test`. Replacements whose upstream file was deleted or collides with a suite-only addition are set aside: removed from `src` and
@@ -425,17 +427,17 @@ sets how many run at once (default 2). Failed tests are rerun once, serially,
 with pytest's `--lf`; a pass there is printed as `FLAKY` and the run succeeds.
 `--no-retry` keeps the first result.
 
-Two helpers shorten the merge loop. `scripts/regen-api.sh` reruns upstream's
-`cli/tools/apigen` with upstream's toolchain (the `overlay-tree` dev shell) on
-the pinned source with the suite's `src/server/docs/openapi.yaml`, and copies
-every generated file the overlay carries or the suite contract changes back
-into the overlay (reference pages under `docs/` and the web client excepted),
-so merge only the contract and regenerate the rest. apigen's own Go modules
-are fetched on first use. `scripts/overlay-tree.sh server|client [dir]`
+Upstream generates its API wire modules, Go protocol package and digests at build
+time from `docs/openapi.yaml` and each provider's `*.openapi.yaml`, so the
+overlay holds no generated API code: merge only the contract. Never add a
+generated file to `src`; upstream's `.gitignore` lists them.
+
+One helper shortens the merge loop. `scripts/overlay-tree.sh server|client [dir]`
 copies the pinned source and the overlay to `/tmp/albedo-overlay-<component>`
 and builds it once with `gleam build` in `apps/albedo` or `go build ./...` in
 `cli`, leaving the tree even when the build fails. Its `shell` runs commands in
-the `overlay-tree` dev shell, which has upstream's toolchains; the first build
+the `overlay-tree` dev shell, which has upstream's toolchains, after bringing the
+generated code up to date with upstream's `codegen.sh`; the first build
 fetches Hex packages and Go modules. After edits,
 `scripts/overlay-tree.sh sync <component> [dir]` recopies the overlay, and
 `<dir>/shell gleam build` or `<dir>/shell go build ./...` compiles incrementally.

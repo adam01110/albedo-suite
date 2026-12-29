@@ -96,7 +96,10 @@ type Viewer struct {
 	previewFlags transcript.DisplayFlags
 	active       *daemon.Session
 	// Fetch loads a preview; nil disables previews.
-	Fetch        func(id, older string) (*daemon.HistoryPage, error)
+	Fetch func(id, older string) (*daemon.HistoryPage, error)
+	// Search reads a page of a transcript search; nil searches only the list.
+	Search       func(ctx context.Context, search daemon.SessionSearch, next string) (daemon.SessionMatches, error)
+	search       transcriptSearch
 	now          func() time.Time
 	previews     map[string]*cachedPreview
 	section      map[string]int
@@ -176,12 +179,15 @@ func New(workspace string) Viewer {
 	return m
 }
 
-// ForWorkspace binds preview reads and the saved filter before
+// ForWorkspace binds preview and search reads and the saved filter before
 // the first listing starts.
 func ForWorkspace(conn *daemon.Connection, workspace string, saved func() daemon.SessionFilter) Viewer {
 	m := New(workspace)
 	m.Fetch = func(id, older string) (*daemon.HistoryPage, error) {
 		return daemon.NewChatClient(conn, id).HistoryWindow(context.Background(), older, 16)
+	}
+	m.Search = func(ctx context.Context, search daemon.SessionSearch, next string) (daemon.SessionMatches, error) {
+		return daemon.SearchSessions(ctx, conn, search, next)
 	}
 	m.saved = saved
 	m.Filter = saved().Chips(daemon.SessionFilter{})
@@ -625,6 +631,8 @@ func (m *Viewer) setArchive(open bool) {
 	m.ArchiveView = open
 	m.confirm.Dismiss()
 	m.SearchInput.SetValue("")
+	m.search.stop()
+	m.Found = nil
 	m.filterMenu = false
 	if !open {
 		m.SyncChips()
@@ -652,6 +660,12 @@ func (m *Viewer) Init() tea.Cmd {
 }
 
 func (m *Viewer) Update(msg tea.Msg) (Viewer, tea.Cmd) {
+	next, cmd := m.update(msg)
+	search := next.followSearch(msg)
+	return next, tea.Batch(cmd, search)
+}
+
+func (m *Viewer) update(msg tea.Msg) (Viewer, tea.Cmd) {
 	m.ensure()
 	before, _ := m.Highlighted()
 	var handled bool
@@ -674,6 +688,12 @@ func (m *Viewer) Update(msg tea.Msg) (Viewer, tea.Cmd) {
 	switch msg := msg.(type) {
 	case PreviewMsg:
 		return m.handlePreviewMsg(msg)
+	case SearchDueMsg:
+		cmd := m.handleSearchDue(msg)
+		return *m, cmd
+	case SearchMsg:
+		cmd := m.handleSearchMsg(msg)
+		return *m, cmd
 	case sessionPreviewTickMsg:
 		if item, ok := m.Highlighted(); ok && item.ID == msg.ID {
 			return *m, m.fetchPreview(msg.ID)
@@ -728,7 +748,7 @@ func (m *Viewer) clickSuggestions(click tea.MouseClickMsg) (Viewer, tea.Cmd, boo
 			key = tea.KeySpace
 		}
 	}
-	next, cmd := m.Update(tea.KeyPressMsg{Code: key})
+	next, cmd := m.update(tea.KeyPressMsg{Code: key})
 	return next, cmd, true
 }
 

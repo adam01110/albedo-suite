@@ -29,7 +29,7 @@ func activityText(m ChatModel) string {
 }
 
 func activityStart(m *ChatModel, id, title string) {
-	activityEvent(m, daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{CallID: id, Name: "python", Phase: "running", Title: title}})
+	activityEvent(m, daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{CallID: id, Name: "python", Phase: "running", Title: &title}})
 }
 
 func activityFinish(m *ChatModel, id, title, result string) {
@@ -159,7 +159,7 @@ func TestActivityOrderBoundsAndSanitization(t *testing.T) {
 	}
 	// Every row carries the mark of its tone.
 	for _, row := range m.activityRows() {
-		mark := map[PageTone]string{ToneActive: "●", ToneWarning: "!"}[row.Tone]
+		mark := map[string]string{ToneActive: "●", ToneWarning: "!"}[row.Tone]
 		if mark == "" {
 			mark = "○"
 		}

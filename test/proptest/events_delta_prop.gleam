@@ -4,7 +4,7 @@
 //// so a client that understands neither still reads the same event.
 
 import albedo/observation/events as view
-import albedo/usage/usage
+import albedo/records/usage/usage
 import albedo_model as types
 import gleam/int
 import gleam/json
@@ -157,20 +157,22 @@ fn cost_is_only_addition(
   input: #(Option(usage.Metadata), Option(types.Cost), Option(Float)),
 ) -> Nil {
   let #(metadata, spent, estimate) = input
-  let plain = json.to_string(view.usage(metadata, spent))
-  let costed = json.to_string(view.costed_usage(metadata, spent, estimate))
-  // The estimate is one field in front of the usage event, and a missing
-  // estimate is still the field, null rather than absent.
+  let encode = fn(event) { json.to_string(view.encode(7, event)) }
+  let plain = encode(view.Usage(metadata, spent))
+  let costed = encode(view.CostedUsage(metadata, spent, estimate))
+  // The estimate is one field of the usage event, and a missing estimate is
+  // still the field, null rather than absent.
+  let missing = "\"session_cost_usd\":null"
   let field = case estimate {
-    None -> "\"session_cost_usd\":null,"
-    Some(value) ->
-      "\"session_cost_usd\":" <> json.to_string(json.float(value)) <> ","
+    None -> missing
+    Some(value) -> "\"session_cost_usd\":" <> json.to_string(json.float(value))
   }
   proptest.bump(case estimate {
     None -> "no_estimate"
     Some(_) -> "estimate"
   })
-  assert costed == "{" <> field <> string.slice(plain, 1, string.length(plain))
+  assert string.contains(plain, missing)
+  assert costed == string.replace(plain, missing, field)
 }
 
 pub fn main() -> Nil {

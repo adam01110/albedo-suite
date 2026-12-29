@@ -7,6 +7,9 @@ if grep -rlIE --exclude-dir=__pycache__ '^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>) ' src
   exit 1
 fi
 nix fmt --no-update-lock-file -- --fail-on-change
+# `nix fmt` skips src/, so check it before the long builds.
+system=$(nix eval --raw --impure --expr builtins.currentSystem)
+nix build --no-update-lock-file --no-link ".#checks.$system.upstream-treefmt"
 nix build --no-update-lock-file .#albedo-defaults .#albedo-patched --no-link
 nix flake check --no-update-lock-file --keep-going
 package_path=$(nix build --no-update-lock-file .#albedo-defaults --no-link --print-out-paths)

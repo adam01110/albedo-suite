@@ -3,25 +3,27 @@
 
 import albedo/runtime/state as runtime_state
 import albedo_bytes/scalars
-import albedo_model/size
 
-import albedo/commands/shell_commands
-import albedo/composition/selection
-import albedo/history/projection as history_projection
+import albedo/assembly/composition/selection
 import albedo/kernel as python
-import albedo/observation/tool_progress as progress
-import albedo/refusal
-import albedo/session/session_activity
-import albedo/session/side_question
-import albedo/storage/operations
-import albedo/usage/usage
+import albedo/kernel/commands/tool_progress as progress
+import albedo/observation/session_activity
+import albedo/platform/refusal
+import albedo/records/commands/shell_commands
+import albedo/records/history/projection as history_projection
+import albedo/records/side_question
+import albedo/records/storage/operations
+import albedo/records/usage/usage
 import albedo_clock
 import albedo_model as types
-import albedo_model/cost
 import albedo_sdk/compaction
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/kernel as sdk_kernel
 import albedo_sdk/page
+import albedo_wire/common
+import albedo_wire/sessions as wire
+import albedo_wire/unreferenced as stream
+import albedo_wire_router as router
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -66,15 +68,14 @@ pub type Event {
     position: Int,
     failed: Bool,
   )
-  /// `Tool` with the session's committed tool results, this one included, or
-  /// None when the ledger could not be read (albedo-suite).
+  /// `Tool` with the session's running tool call count (albedo-suite).
   CountedTool(
     call: types.ToolCall,
     output: String,
     progress_id: String,
     position: Int,
     failed: Bool,
-    tool_calls: Option(Int),
+    session_tool_calls: Option(Int),
   )
   Note(origin: String, text: String)
   Retry(run_id: String, attempt: Int, reason: String, delay_ms: Int)
@@ -83,8 +84,12 @@ pub type Event {
   /// clears the measurement, and a provider that names no price leaves the
   /// total empty.
   Usage(usage: Option(usage.Metadata), spent: Option(types.Cost))
-  /// `Usage` with the suite's catalog-rate session estimate.
-  CostedUsage(Option(usage.Metadata), Option(types.Cost), Option(Float))
+  /// `Usage` with the catalog-rate session estimate (albedo-suite).
+  CostedUsage(
+    usage: Option(usage.Metadata),
+    spent: Option(types.Cost),
+    session_cost_usd: Option(Float),
+  )
   Committed(
     high_water: Int,
     replaces_live_ids: List(String),
@@ -102,7 +107,7 @@ pub type Event {
     summary: String,
   )
   Failure(run_id: Option(String), code: FailureCode, message: String)
-  Invalidate(kind: InvalidateKind, url: String)
+  Invalidate(data: stream.SessionInvalidateEventData)
   /// The kernel's job facts changed; published only when they did.
   Kernel(KernelFacts)
   /// The loaded extensions' sidebar values changed; published only when they did.
@@ -135,25 +140,57 @@ fn failure_code_name(code: FailureCode) -> String {
   }
 }
 
-/// Which resource a client should read again.
-pub type InvalidateKind {
-  StaleSession
-  StaleContext
-  StaleSettings
-  StaleCatalog
-  StaleExtension
-  StaleCompaction
+/// Pair each invalidation kind with the resource the client should fetch.
+pub fn stale_session(id: String) -> stream.SessionInvalidateEventData {
+  stream.SessionInvalidateEventData(
+    stream.SessionInvalidateEventDataKindSession,
+    router.path(router.GetSession(id)),
+  )
 }
 
-fn invalidate_kind_name(kind: InvalidateKind) -> String {
-  case kind {
-    StaleSession -> "session"
-    StaleContext -> "context"
-    StaleSettings -> "settings"
-    StaleCatalog -> "catalog"
-    StaleExtension -> "extension"
-    StaleCompaction -> "compaction"
-  }
+pub fn stale_context(id: String) -> stream.SessionInvalidateEventData {
+  stream.SessionInvalidateEventData(
+    stream.SessionInvalidateEventDataKindContext,
+    router.path(router.GetContext(id)),
+  )
+}
+
+pub fn stale_configuration(id: String) -> stream.SessionInvalidateEventData {
+  stream.SessionInvalidateEventData(
+    stream.SessionInvalidateEventDataKindSettings,
+    router.path(router.GetSessionConfiguration(id)),
+  )
+}
+
+pub fn stale_catalog(id: String) -> stream.SessionInvalidateEventData {
+  stream.SessionInvalidateEventData(
+    stream.SessionInvalidateEventDataKindCatalog,
+    router.path(router.GetCatalog(id)),
+  )
+}
+
+pub fn stale_extension(url: String) -> stream.SessionInvalidateEventData {
+  stream.SessionInvalidateEventData(
+    stream.SessionInvalidateEventDataKindExtension,
+    url,
+  )
+}
+
+pub fn stale_compaction(
+  session: String,
+  id: String,
+) -> stream.SessionInvalidateEventData {
+  stream.SessionInvalidateEventData(
+    stream.SessionInvalidateEventDataKindCompaction,
+    router.path(router.GetCompaction(session, id)),
+  )
+}
+
+pub fn stale_ui_settings() -> stream.SessionInvalidateEventData {
+  stream.SessionInvalidateEventData(
+    stream.SessionInvalidateEventDataKindSettings,
+    router.path(router.GetUiSettings),
+  )
 }
 
 pub fn error(message: String) -> Event {
@@ -203,290 +240,364 @@ pub fn clear_tool_progress() -> Event {
 }
 
 pub fn encode(sequence: Int, event: Event) -> json.Json {
-  let #(kind, data) = case event {
-    Status(value) -> #("status", status(value))
-    Input(value, _) -> #("input", json.object([#("input", input(value))]))
-    Text(run_id, message_id, text) -> #(
-      "text",
-      delta(run_id, message_id, text, None),
-    )
-    Thinking(run_id, message_id, text, elapsed) -> #(
-      "thinking",
-      delta(run_id, message_id, text, elapsed),
-    )
-    SideQuestion(exchange) -> #(
-      "side_question",
-      json.object([#("side_question", side_question.encode(exchange))]),
-    )
-    ShellCommand(command) -> #(
-      "shell_command",
-      json.object([#("shell_command", shell_commands.encode(command))]),
-    )
-    Message(entry, replaces) -> #(
-      "message",
-      json.object([
-        #("entry_id", json.string(entry.id)),
-        #("position", json.int(entry.position)),
-        #("kind", json.string(entry.kind)),
-        #("replaces_live_ids", json.array(replaces, json.string)),
-      ]),
-    )
-    ToolProgress(value) -> #(
-      "tool_progress",
-      json.object([#("progress", json.nullable(value, progress))]),
-    )
-    Tool(call, _, progress_id, position, failed) -> #(
-      "tool",
-      tool_notice(call, progress_id, position, failed, None),
-    )
-    CountedTool(call, _, progress_id, position, failed, tool_calls) -> #(
-      "tool",
-      tool_notice(call, progress_id, position, failed, tool_calls),
-    )
-    Note(origin, text) -> #(
-      "note",
-      json.object([
-        #("origin", json.string(sdk_http_api.scalar_prefix(origin, 256))),
-        #("text", json.string(sdk_http_api.scalar_prefix(text, 262_144))),
-      ]),
-    )
-    Retry(run_id, attempt, reason, delay_ms) -> #(
-      "retry",
-      json.object([
-        #("run_id", json.string(run_id)),
-        #("attempt", json.int(attempt)),
-        #("reason", sdk_http_api.reason("provider_retry", reason)),
-        #("delay_ms", json.int(delay_ms)),
-      ]),
-    )
-    Usage(metadata, spent) -> #("usage", usage(metadata, spent))
-    CostedUsage(metadata, spent, cost) -> #(
-      "usage",
-      costed_usage(metadata, spent, cost),
-    )
-    Committed(high_water, replaces_live_ids, replaces_all_live) -> #(
-      "committed",
-      json.object([
-        #("high_water", json.int(high_water)),
-        #("replaces_live_ids", json.array(replaces_live_ids, json.string)),
-        #("replaces_all_live", json.bool(replaces_all_live)),
-      ]),
-    )
-    TurnCompleted(run_id, state, ids, outcome) -> #(
-      "turn_completed",
-      json.object([
-        #("run_id", json.string(run_id)),
-        #("state", json.string(operations.turn_state_name(state))),
-        #("input_ids", json.array(list.take(ids, 200), json.string)),
-        #("input_count", json.int(list.length(ids))),
-        #("truncated", json.bool(list.length(ids) > 200)),
-        #(
-          "outcome",
-          json.nullable(outcome, fn(reason) {
-            sdk_http_api.reason(reason.0, reason.1)
-          }),
+  case event {
+    Status(value) ->
+      stream.encode_session_status_event(stream.SessionStatusEvent(
+        sequence:,
+        data: status(value),
+      ))
+    Input(value, _) -> input_event(sequence, value)
+    Text(run_id, message_id, text) ->
+      stream.encode_session_text_event(stream.SessionTextEvent(
+        sequence:,
+        data: stream.SessionTextEventData(run_id:, message_id:, text:),
+      ))
+    Thinking(run_id, message_id, text, elapsed) ->
+      stream.encode_session_thinking_event(stream.SessionThinkingEvent(
+        sequence:,
+        data: stream.SessionThinkingEventData(
+          run_id:,
+          message_id:,
+          text:,
+          elapsed_ms: elapsed,
         ),
-      ]),
-    )
-    Compacted(observation, evicted, summary) -> #(
-      "compacted",
-      json.object([
-        #(
-          "strategy",
-          json.nullable(
-            option.map(observation, fn(value) { value.strategy }),
-            json.string,
-          ),
+      ))
+    SideQuestion(exchange) ->
+      stream.encode_session_side_question_event(stream.SessionSideQuestionEvent(
+        sequence:,
+        data: wire.SideQuestionEnvelope(side_question.to_wire(exchange)),
+      ))
+    ShellCommand(command) ->
+      stream.encode_session_shell_command_event(stream.SessionShellCommandEvent(
+        sequence:,
+        data: wire.ShellCommandResponse(shell_commands.to_wire(command)),
+      ))
+    Message(entry, replaces) -> message_event(sequence, entry, replaces)
+    ToolProgress(value) ->
+      stream.encode_session_tool_progress_event(stream.SessionToolProgressEvent(
+        sequence:,
+        data: stream.SessionToolProgressEventData(progress: option.map(
+          value,
+          progress,
+        )),
+      ))
+    Tool(call, _, progress_id, position, failed) ->
+      tool_event(sequence, call.id, progress_id, position, failed, None)
+    CountedTool(call, _, progress_id, position, failed, tool_calls) ->
+      tool_event(sequence, call.id, progress_id, position, failed, tool_calls)
+    Note(origin, text) ->
+      stream.encode_session_note_event(stream.SessionNoteEvent(
+        sequence:,
+        data: stream.SessionNoteEventData(
+          origin: sdk_http_api.scalar_prefix(origin, 256),
+          text: sdk_http_api.scalar_prefix(text, 262_144),
         ),
-        #("evicted_entries", json.int(evicted)),
-        #("summary", json.string(sdk_http_api.scalar_prefix(summary, 32_768))),
-      ]),
-    )
-    Failure(run_id, code, message) -> #(
-      "error",
-      json.object([
-        #("run_id", json.nullable(run_id, json.string)),
-        #("code", json.string(failure_code_name(code))),
-        #("message", json.string(sdk_http_api.scalar_prefix(message, 4096))),
-      ]),
-    )
-    Invalidate(kind, url) -> #(
-      "invalidate",
-      json.object([
-        #("kind", json.string(invalidate_kind_name(kind))),
-        #("url", json.string(url)),
-      ]),
-    )
-    Kernel(facts) -> #("kernel", json.object([#("kernel", kernel(facts))]))
-    Glances(values) -> #(
-      "glances",
-      json.object([#("glances", glances(values))]),
-    )
-    Checkpoint | ProviderStarted | Responding -> #("checkpoint", json.null())
+      ))
+    Retry(run_id, attempt, detail, delay_ms) ->
+      stream.encode_session_retry_event(stream.SessionRetryEvent(
+        sequence:,
+        data: stream.SessionRetryEventData(
+          run_id:,
+          attempt:,
+          reason: reason("provider_retry", detail),
+          delay_ms:,
+        ),
+      ))
+    Usage(metadata, spent) ->
+      encode(sequence, CostedUsage(metadata, spent, None))
+    CostedUsage(metadata, spent, estimate) ->
+      stream.encode_session_usage_event(stream.SessionUsageEvent(
+        sequence:,
+        data: usage.to_wire(metadata, spent, estimate:),
+      ))
+    Committed(high_water, replaces_live_ids, replaces_all_live) ->
+      stream.encode_session_committed_event(stream.SessionCommittedEvent(
+        sequence:,
+        data: stream.SessionCommittedEventData(
+          high_water:,
+          replaces_live_ids:,
+          replaces_all_live:,
+        ),
+      ))
+    TurnCompleted(run_id, state, ids, outcome) ->
+      completed_event(sequence, run_id, state, ids, outcome)
+    Compacted(observation, evicted, summary) ->
+      stream.encode_session_compacted_event(stream.SessionCompactedEvent(
+        sequence:,
+        data: compaction_observation(observation, evicted, summary),
+      ))
+    Failure(run_id, code, message) ->
+      stream.encode_session_error_event(stream.SessionErrorEvent(
+        sequence:,
+        data: stream.SessionErrorEventData(
+          run_id:,
+          code: failure_code_name(code),
+          message: sdk_http_api.scalar_prefix(message, 4096),
+        ),
+      ))
+    Invalidate(data) ->
+      stream.encode_session_invalidate_event(stream.SessionInvalidateEvent(
+        sequence:,
+        data:,
+      ))
+    Kernel(facts) ->
+      stream.encode_session_kernel_event(stream.SessionKernelEvent(
+        sequence:,
+        data: stream.SessionKernelEventData(kernel: kernel(facts)),
+      ))
+    Glances(values) ->
+      stream.encode_session_glances_event(stream.SessionGlancesEvent(
+        sequence:,
+        data: stream.SessionGlancesEventData(glances: glances(values)),
+      ))
+    // These handshakes are consumed before publication in session_state.emit.
+    Checkpoint | ProviderStarted | Responding -> json.null()
   }
-  json.object([
-    #("type", json.string(kind)),
-    #("sequence", json.int(sequence)),
-    #("data", data),
-  ])
 }
 
-fn delta(
-  run_id: String,
-  message_id: String,
-  text: String,
-  elapsed: Option(Int),
+fn input_event(sequence: Int, value: operations.InputOutcome) -> json.Json {
+  case input(value) {
+    Ok(record) ->
+      stream.encode_session_input_event(stream.SessionInputEvent(
+        sequence:,
+        data: stream.SessionInputEventData(input: record),
+      ))
+    Error(previous) ->
+      json.object([
+        #("type", json.string("input")),
+        #("sequence", json.int(sequence)),
+        #("data", json.object([#("input", previous)])),
+      ])
+  }
+}
+
+fn message_event(
+  sequence: Int,
+  entry: history_projection.Entry,
+  replaces: List(String),
 ) -> json.Json {
-  let fields = [
-    #("run_id", json.string(run_id)),
-    #("message_id", json.string(message_id)),
-    #("text", json.string(text)),
-  ]
-  json.object(case elapsed {
-    None -> fields
-    Some(value) -> [#("elapsed_ms", json.int(value)), ..fields]
-  })
+  case stream.session_message_event_data_kind_from_string(entry.kind) {
+    Error(Nil) -> encode(sequence, error("unknown history entry kind"))
+    Ok(kind) ->
+      stream.encode_session_message_event(stream.SessionMessageEvent(
+        sequence:,
+        data: stream.SessionMessageEventData(
+          entry_id: entry.id,
+          position: entry.position,
+          kind:,
+          replaces_live_ids: replaces,
+        ),
+      ))
+  }
 }
 
-fn tool_notice(
-  call: types.ToolCall,
+fn tool_event(
+  sequence: Int,
+  id: String,
   progress_id: String,
   position: Int,
   failed: Bool,
   tool_calls: Option(Int),
 ) -> json.Json {
-  json.object([
-    #("entry_id", json.string(int.to_string(position))),
-    #("position", json.int(position)),
-    #("tool_call_id", json.string(call.id)),
-    #("progress_call_id", json.string(progress_id)),
-    #("session_tool_calls", json.nullable(tool_calls, json.int)),
-    #(
-      "status",
-      json.string(case failed {
-        True -> "failed"
-        False -> "completed"
-      }),
+  stream.encode_session_tool_event(stream.SessionToolEvent(
+    sequence:,
+    data: stream.SessionToolEventData(
+      entry_id: int.to_string(position),
+      position:,
+      tool_call_id: id,
+      progress_call_id: progress_id,
+      session_tool_calls: Some(tool_calls),
+      status: case failed {
+        True -> stream.SessionToolEventDataStatusFailed
+        False -> stream.SessionToolEventDataStatusCompleted
+      },
     ),
-  ])
+  ))
 }
 
-pub fn kernel(facts: KernelFacts) -> json.Json {
+fn completed_event(
+  sequence: Int,
+  run_id: String,
+  state: operations.TurnState,
+  ids: List(String),
+  outcome: Option(#(String, String)),
+) -> json.Json {
+  case
+    stream.session_turn_completed_event_data_state_from_string(
+      operations.turn_state_name(state),
+    )
+  {
+    Error(Nil) -> encode(sequence, error("turn has not finished"))
+    Ok(state) -> {
+      let count = list.length(ids)
+      stream.encode_session_turn_completed_event(
+        stream.SessionTurnCompletedEvent(
+          sequence:,
+          data: stream.SessionTurnCompletedEventData(
+            run_id:,
+            state:,
+            input_ids: list.take(ids, 200),
+            input_count: count,
+            truncated: count > 200,
+            outcome: Some(
+              option.map(outcome, fn(failure) { reason(failure.0, failure.1) }),
+            ),
+          ),
+        ),
+      )
+    }
+  }
+}
+
+pub fn kernel(facts: KernelFacts) -> wire.Kernel {
   let reasons = case facts.stale {
     None -> []
     Some(python.Bundle) -> [
-      sdk_http_api.reason("bundle", "kernel bundle differs from the daemon"),
+      common.SafeReason("bundle", "kernel bundle differs from the daemon"),
     ]
     Some(python.Modules) -> [
-      sdk_http_api.reason(
+      common.SafeReason(
         "modules",
         "kernel modules differ from the session selection",
       ),
     ]
     Some(python.Protocol) -> [
-      sdk_http_api.reason("protocol", "kernel protocol differs from the daemon"),
+      common.SafeReason("protocol", "kernel protocol differs from the daemon"),
     ]
   }
-  json.object([
-    #("instance_id", json.nullable(facts.instance_id, json.string)),
-    #("build", json.nullable(facts.build, json.string)),
-    #("state", json.string(runtime_state.kernel_state_name(facts.state))),
-    #("stage", json.nullable(facts.stage, json.string)),
-    #("stale", json.bool(facts.stale != None)),
-    #("staleness_reasons", json.preprocessed_array(reasons)),
-    #("live_job_count", json.nullable(facts.live_job_count, json.int)),
-    #(
-      "running_jobs",
-      json.nullable(facts.running_jobs, fn(jobs) {
-        json.array(jobs, sdk_kernel.job_json)
-      }),
-    ),
-  ])
+  wire.Kernel(
+    instance_id: facts.instance_id,
+    build: facts.build,
+    state: case facts.state {
+      runtime_state.NoKernel -> wire.KernelStateNone
+      runtime_state.KernelBooting -> wire.KernelStateBooting
+      runtime_state.KernelAttached -> wire.KernelStateAttached
+      runtime_state.KernelReattaching -> wire.KernelStateReattaching
+      runtime_state.KernelBusy -> wire.KernelStateBusy
+      runtime_state.KernelLost -> wire.KernelStateLost
+    },
+    stage: option.then(facts.stage, fn(stage) {
+      wire.kernel_stage_from_string(stage) |> option.from_result
+    }),
+    stale: facts.stale != None,
+    staleness_reasons: reasons,
+    live_job_count: facts.live_job_count,
+    running_jobs: option.map(facts.running_jobs, list.map(
+      _,
+      sdk_kernel.wire_job,
+    )),
+  )
 }
 
-pub fn glances(values: List(selection.Glance)) -> json.Json {
-  json.array(values, glance)
+pub fn glances(values: List(selection.Glance)) -> List(common.Glance) {
+  list.map(values, fn(value) {
+    common.Glance(
+      extension: value.extension,
+      title: value.value.title,
+      rows: list.map(value.value.rows, glance_row),
+      url: value.url,
+      data: None,
+    )
+  })
 }
 
-fn glance(value: selection.Glance) -> json.Json {
-  json.object([
-    #("extension", json.string(value.extension)),
-    #("title", json.string(value.value.title)),
-    #("rows", json.array(value.value.rows, glance_row)),
-    #("url", json.string(value.url)),
-  ])
+fn glance_row(row: page.Row) -> common.PageRow {
+  common.PageRow(
+    id: row.id,
+    text: sdk_http_api.scalar_prefix(row.text, 256),
+    badge: Some(row.badge),
+    detail: Some(sdk_http_api.scalar_prefix(row.detail, 256)),
+    resource: json.null(),
+    tone: case row.tone {
+      page.Plain -> common.PageRowTonePlain
+      page.Active -> common.PageRowToneActive
+      page.Warning -> common.PageRowToneWarning
+      page.Muted -> common.PageRowToneMuted
+    },
+  )
 }
 
-fn glance_row(row: page.Row) -> json.Json {
-  json.object([
-    #("id", json.string(row.id)),
-    #("text", json.string(sdk_http_api.scalar_prefix(row.text, 256))),
-    #("badge", json.string(row.badge)),
-    #("detail", json.string(sdk_http_api.scalar_prefix(row.detail, 256))),
-    #("resource", json.null()),
-    #(
-      "tone",
-      json.string(case row.tone {
-        page.Plain -> "plain"
-        page.Active -> "active"
-        page.Warning -> "warning"
-        page.Muted -> "muted"
-      }),
-    ),
-  ])
+pub fn status(value: session_activity.Status) -> wire.SessionStatus {
+  wire.SessionStatus(
+    phase: case value.phase {
+      session_activity.Idle -> wire.SessionStatusPhaseIdle
+      session_activity.Preparing -> wire.SessionStatusPhasePreparing
+      session_activity.Interrupting -> wire.SessionStatusPhaseInterrupting
+      session_activity.Compacting -> wire.SessionStatusPhaseCompacting
+      session_activity.Generating -> wire.SessionStatusPhaseGenerating
+      session_activity.Running -> wire.SessionStatusPhaseRunning
+    },
+    run_id: value.run_id,
+    interrupt_requested: value.interrupt_requested,
+    blocking_reason: option.map(value.blocking_reason, reason(
+      "inputs_blocked",
+      _,
+    )),
+    compaction: Some(option.map(value.compaction, compaction_progress)),
+  )
 }
 
-pub fn status(value: session_activity.Status) -> json.Json {
-  json.object([
-    #("phase", json.string(session_activity.phase_name(value.phase))),
-    #("run_id", json.nullable(value.run_id, json.string)),
-    #("interrupt_requested", json.bool(value.interrupt_requested)),
-    #(
-      "blocking_reason",
-      json.nullable(value.blocking_reason, sdk_http_api.reason(
-        "inputs_blocked",
-        _,
-      )),
-    ),
-    #(
-      "compaction",
-      json.nullable(value.compaction, fn(progress) {
-        json.object([
-          #("strategy", json.string(progress.strategy)),
-          #("stage", json.string(compaction.progress_stage(progress.stage))),
-          #("completed", json.int(progress.completed)),
-          #("total", json.nullable(progress.total, json.int)),
-          #("active", json.int(progress.active)),
-          #("started_at", timestamp(progress.started_at)),
-          ..compaction_hook(progress.stage)
-        ])
-      }),
-    ),
-  ])
+pub fn reason(code: String, detail: String) -> common.SafeReason {
+  common.SafeReason(code:, detail: sdk_http_api.scalar_prefix(detail, 4096))
 }
 
-/// The hook a compaction hook stage is running, and whether it is asking
-/// the model.
-fn compaction_hook(
-  stage: compaction.ProgressStage,
-) -> List(#(String, json.Json)) {
-  case stage {
-    compaction.PreCompactHook(hook:, asking:) -> [
-      #("hook", json.string(hook)),
-      #("asking", json.bool(asking)),
-    ]
-    compaction.PostCompactHook(hook:) -> [#("hook", json.string(hook))]
-    _ -> []
+/// The same observation is published live and recorded in the receipt.
+pub fn compaction_observation(
+  observation: Option(compaction.Observation),
+  evicted: Int,
+  summary: String,
+) -> wire.CompactionObservation {
+  wire.CompactionObservation(
+    strategy: option.map(observation, fn(value) { value.strategy }),
+    evicted_entries: evicted,
+    summary: sdk_http_api.scalar_prefix(summary, 32_768),
+  )
+}
+
+fn compaction_progress(value: compaction.Progress) -> wire.CompactionProgress {
+  let #(stage, hook, asking) = case value.stage {
+    compaction.Preparing -> #(wire.CompactionProgressStagePreparing, None, None)
+    compaction.PreCompactHook(hook:, asking:) -> #(
+      wire.CompactionProgressStagePreCompactHook,
+      Some(hook),
+      Some(asking),
+    )
+    compaction.PostCompactHook(hook:) -> #(
+      wire.CompactionProgressStagePostCompactHook,
+      Some(hook),
+      None,
+    )
+    compaction.Summarizing -> #(
+      wire.CompactionProgressStageSummarizing,
+      None,
+      None,
+    )
+    compaction.Merging -> #(wire.CompactionProgressStageMerging, None, None)
+    compaction.RewritingNotes -> #(
+      wire.CompactionProgressStageNotes,
+      None,
+      None,
+    )
   }
+  wire.CompactionProgress(
+    strategy: value.strategy,
+    stage:,
+    hook:,
+    asking:,
+    completed: value.completed,
+    total: value.total,
+    active: Some(value.active),
+    started_at: albedo_clock.format_rfc3339(value.started_at),
+  )
 }
 
-pub fn activity(value: session_activity.Projection) -> json.Json {
-  let encoded = activity_value(value)
-  case sdk_http_api.encoded_size(encoded) <= 16_384 {
-    True -> encoded
+pub fn activity(value: session_activity.Projection) -> wire.Activity {
+  let record = activity_value(value)
+  case sdk_http_api.encoded_size(wire.encode_activity(record)) <= 16_384 {
+    True -> record
     False ->
       case value.lines {
-        [] -> encoded
+        [] -> record
         [first, ..rest] ->
           activity(
             session_activity.Projection(..value, lines: case first.text {
@@ -507,265 +618,162 @@ pub fn activity(value: session_activity.Projection) -> json.Json {
   }
 }
 
-fn activity_value(value: session_activity.Projection) -> json.Json {
-  json.object([
-    #(
-      "lines",
-      json.array(value.lines, fn(line) {
-        json.object([
-          #("kind", json.string(session_activity.line_kind_name(line.kind))),
-          #("text", json.string(line.text)),
-        ])
+fn activity_value(value: session_activity.Projection) -> wire.Activity {
+  wire.Activity(
+    lines: list.map(value.lines, fn(line) {
+      wire.ActivityLinesItem(text: line.text, kind: case line.kind {
+        session_activity.AssistantLine -> wire.ActivityLinesItemKindAssistant
+        session_activity.ThinkingLine -> wire.ActivityLinesItemKindThinking
+        session_activity.InputLine -> wire.ActivityLinesItemKindInput
+        session_activity.NoteLine -> wire.ActivityLinesItemKindNote
+        session_activity.ToolLine -> wire.ActivityLinesItemKindTool
+        session_activity.ErrorLine -> wire.ActivityLinesItemKindError
+      })
+    }),
+    output_scalars: value.output_scalars,
+    output_utf8_bytes: value.output_utf8_bytes,
+    observed_at: albedo_clock.format_rfc3339(value.observed_at),
+    current_request: Some(
+      option.map(value.current_request, fn(request) {
+        wire.AgentRequest(input_id: request.id, text: request.text)
       }),
     ),
-    #("output_scalars", json.int(value.output_scalars)),
-    #("output_utf8_bytes", json.int(value.output_utf8_bytes)),
-    #("observed_at", timestamp(value.observed_at)),
-    #(
-      "current_request",
-      json.nullable(value.current_request, fn(request) {
-        json.object([
-          #("input_id", json.string(request.id)),
-          #("text", json.string(request.text)),
-        ])
-      }),
-    ),
-    #("latest_progress", json.nullable(value.latest_progress, json.string)),
-    #(
-      "latest_input",
-      json.nullable(value.latest_input, fn(input) {
-        json.object([
-          #("input_id", json.string(input.id)),
-          #(
-            "source",
-            json.string(session_activity.input_source_name(input.source)),
-          ),
-          #("bytes", json.int(input.bytes)),
-        ])
-      }),
-    ),
-    #(
-      "latest_answer",
-      json.nullable(value.latest_answer, fn(answer) {
-        json.object([
-          #("message_id", json.string(answer.id)),
-          #("bytes", json.int(answer.bytes)),
-        ])
-      }),
-    ),
-  ])
+    latest_progress: Some(value.latest_progress),
+    latest_input: option.map(value.latest_input, fn(input) {
+      wire.ActivityLatestInput(
+        input_id: input.id,
+        bytes: input.bytes,
+        source: case input.source {
+          session_activity.Chat -> wire.ActivityLatestInputSourceChat
+          session_activity.Agent -> wire.ActivityLatestInputSourceAgent
+          session_activity.System -> wire.ActivityLatestInputSourceSystem
+        },
+      )
+    }),
+    latest_answer: option.map(value.latest_answer, fn(answer) {
+      wire.ActivityLatestAnswer(message_id: answer.id, bytes: answer.bytes)
+    }),
+  )
 }
 
-pub fn progress(value: progress.Snapshot) -> json.Json {
-  let fields = [
-    #("call_id", json.string(value.call_id)),
-    #("tool_call_id", json.nullable(value.tool_call_id, json.string)),
-    #("name", json.string(value.name)),
-    #("phase", json.string(progress.phase_name(value.phase))),
-    #("title", json.nullable(value.title, json.string)),
-  ]
-  json.object(case value.code {
-    None -> fields
-    Some(#(offset, text)) -> [
-      #(
-        "preview",
-        json.object([
-          #("offset_scalars", json.int(offset)),
-          #("text", json.string(text)),
-        ]),
-      ),
-      ..fields
-    ]
-  })
+pub fn progress(value: progress.Snapshot) -> wire.ToolProgress {
+  wire.ToolProgress(
+    call_id: value.call_id,
+    tool_call_id: value.tool_call_id,
+    name: value.name,
+    phase: case value.phase {
+      progress.Generating -> wire.ToolProgressPhaseGenerating
+      progress.Running -> wire.ToolProgressPhaseRunning
+    },
+    title: Some(value.title),
+    preview: option.map(value.code, fn(code) {
+      wire.ProgressPreview(offset_scalars: code.0, text: code.1)
+    }),
+  )
 }
 
-pub fn input(value: operations.InputOutcome) -> json.Json {
+/// Current receipts use the closed InputKind from OpenAPI. Return the
+/// original JSON shape separately for kinds retained by older ledgers.
+pub fn input(
+  value: operations.InputOutcome,
+) -> Result(common.Input, json.Json) {
   let receipt = value.receipt
-  let admitted = receipt.status == operations.Accepted
+  let #(admission, accepted_at, acceptance_order) = case receipt.status {
+    operations.Accepted -> #(
+      common.InputAdmissionAccepted,
+      Some(albedo_clock.format_rfc3339(receipt.created_at)),
+      Some(value.acceptance_order),
+    )
+    operations.Rejected -> #(common.InputAdmissionRejected, None, None)
+  }
   let problem =
-    json.nullable(receipt.rejection, fn(rejection) {
-      sdk_http_api.problem(
+    option.map(receipt.rejection, fn(rejection) {
+      let failure =
         refusal.failure(refusal.RetainedRejection(
           rejection.status,
           rejection.code,
           rejection.detail,
-        )),
+        ))
+      common.AdmissionProblem(
+        title: failure.code,
+        status: failure.status,
+        detail: failure.detail,
+        code: failure.code,
+        fields: None,
       )
     })
-  json.object([
-    #("id", json.string(receipt.operation.id)),
-    #("session_id", json.string(receipt.operation.target)),
-    #("kind", json.string(operations.kind_name(receipt.operation.kind))),
-    #("admission", json.string(operations.status_name(receipt.status))),
-    #("http_status", json.int(receipt.http_status)),
-    #("problem", problem),
-    #("accepted_at", case admitted {
-      True -> timestamp(receipt.created_at)
-      False -> json.null()
-    }),
-    #("acceptance_order", case admitted {
-      True -> json.int(value.acceptance_order)
-      False -> json.null()
-    }),
-    #(
-      "delivery",
-      json.nullable(receipt.delivery, fn(delivery) {
-        json.string(operations.delivery_name(delivery))
-      }),
-    ),
-    #(
-      "blocking_reason",
-      json.nullable(receipt.blocking_reason, sdk_http_api.reason(
-        "input_blocked",
-        _,
-      )),
-    ),
-    #("transcript_position", json.nullable(receipt.committed_seq, json.int)),
-    #(
-      "turn",
-      json.nullable(value.turn, fn(turn) {
+  let delivery =
+    option.map(receipt.delivery, fn(state) {
+      case state {
+        operations.Awaiting -> common.InputDeliveryPending
+        operations.Committed -> common.InputDeliveryCommitted
+        operations.Cancelled -> common.InputDeliveryCancelled
+      }
+    })
+  let blocking_reason =
+    option.map(receipt.blocking_reason, reason("input_blocked", _))
+  let turn =
+    option.map(value.turn, fn(turn) {
+      common.Turn(
+        id: turn.id,
+        state: case turn.state {
+          operations.Running -> common.TurnStateRunning
+          operations.Completed -> common.TurnStateCompleted
+          operations.Interrupted -> common.TurnStateInterrupted
+          operations.Failed -> common.TurnStateFailed
+          operations.Abandoned -> common.TurnStateAbandoned
+        },
+        started_at: albedo_clock.format_rfc3339(turn.started_at),
+        ended_at: option.map(turn.ended_at, albedo_clock.format_rfc3339),
+        outcome: option.map(turn.outcome, fn(pair) { reason(pair.0, pair.1) }),
+      )
+    })
+  let name = operations.kind_name(receipt.operation.kind)
+  case common.input_kind_from_string(name) {
+    Ok(kind) ->
+      Ok(common.Input(
+        id: receipt.operation.id,
+        session_id: receipt.operation.target,
+        kind:,
+        admission:,
+        http_status: receipt.http_status,
+        problem:,
+        accepted_at:,
+        acceptance_order:,
+        delivery:,
+        blocking_reason:,
+        transcript_position: receipt.committed_seq,
+        turn:,
+        client_id: receipt.operation.client_id,
+      ))
+    Error(Nil) ->
+      Error(
         json.object([
-          #("id", json.string(turn.id)),
-          #("state", json.string(operations.turn_state_name(turn.state))),
-          #("started_at", timestamp(turn.started_at)),
-          #("ended_at", json.nullable(turn.ended_at, timestamp)),
+          #("id", json.string(receipt.operation.id)),
+          #("session_id", json.string(receipt.operation.target)),
+          #("kind", json.string(name)),
+          #("admission", common.encode_input_admission(admission)),
+          #("http_status", json.int(receipt.http_status)),
+          #("problem", json.nullable(problem, common.encode_admission_problem)),
+          #("accepted_at", json.nullable(accepted_at, json.string)),
+          #("acceptance_order", json.nullable(acceptance_order, json.int)),
+          #("delivery", json.nullable(delivery, common.encode_input_delivery)),
           #(
-            "outcome",
-            json.nullable(turn.outcome, fn(reason) {
-              sdk_http_api.reason(reason.0, reason.1)
-            }),
+            "blocking_reason",
+            json.nullable(blocking_reason, common.encode_safe_reason),
           ),
-        ])
-      }),
-    ),
-    #("client_id", json.nullable(receipt.operation.client_id, json.string)),
-  ])
-}
-
-/// The amount that a client shows for the spend of a session, and the statement
-/// that the amount belongs to. The daemon derives both, so the usage of the
-/// session and the request log give the same answer, and no client selects one.
-fn cost(spent: Option(types.Cost)) -> json.Json {
-  case option.then(spent, cost.amount) {
-    Some(#(basis, usd)) ->
-      json.object([
-        #("usd", json.float(usd)),
-        #("basis", json.string(cost.basis_name(basis))),
-      ])
-    None -> json.null()
+          #(
+            "transcript_position",
+            json.nullable(receipt.committed_seq, json.int),
+          ),
+          #("turn", json.nullable(turn, common.encode_turn)),
+          #(
+            "client_id",
+            json.nullable(receipt.operation.client_id, json.string),
+          ),
+        ]),
+      )
   }
-}
-
-pub fn usage(
-  metadata: Option(usage.Metadata),
-  spent: Option(types.Cost),
-) -> json.Json {
-  json.object(usage_fields(metadata, spent))
-}
-
-pub fn costed_usage(
-  metadata: Option(usage.Metadata),
-  spent: Option(types.Cost),
-  estimate: Option(Float),
-) -> json.Json {
-  json.object([
-    #("session_cost_usd", json.nullable(estimate, json.float)),
-    ..usage_fields(metadata, spent)
-  ])
-}
-
-fn usage_fields(
-  metadata: Option(usage.Metadata),
-  spent: Option(types.Cost),
-) -> List(#(String, json.Json)) {
-  let tokens = option.then(metadata, fn(value) { value.tokens })
-  let #(missed, drifted) =
-    usage.loss_tokens(option.then(metadata, fn(value) { value.cache_loss }))
-  list.flatten([
-    [
-      #(
-        "model",
-        json.nullable(
-          option.map(metadata, fn(value) { value.model }),
-          json.string,
-        ),
-      ),
-      #(
-        "observed_at",
-        json.nullable(
-          option.map(metadata, fn(value) { value.recorded_at }),
-          timestamp,
-        ),
-      ),
-    ],
-    token_fields(tokens),
-    [
-      #(
-        "elapsed_ms",
-        json.nullable(
-          option.then(metadata, fn(value) { value.elapsed_ms }),
-          json.int,
-        ),
-      ),
-      #(
-        "tokens_per_second",
-        json.nullable(
-          option.then(metadata, usage.tokens_per_second),
-          json.float,
-        ),
-      ),
-      #(
-        "size",
-        json.nullable(
-          option.then(metadata, fn(value) { value.size }),
-          size.total_json,
-        ),
-      ),
-      #("cache_miss_tokens", json.nullable(missed, json.int)),
-      #("cache_drift_tokens", json.nullable(drifted, json.int)),
-      #("spent", cost(spent)),
-      #("cache_fade", case option.then(metadata, fn(value) { value.cache }) {
-        None -> json.array([], fn(value) { value })
-        Some(fade) ->
-          json.array(list.take(fade.steps, 200), fn(step) {
-            json.object([
-              #("at", timestamp(fade.anchor_ms + step.after_ms)),
-              #("cached_tokens", json.nullable(step.cached, json.int)),
-            ])
-          })
-      }),
-    ],
-  ])
-}
-
-fn token_fields(tokens: Option(usage.Tokens)) -> List(#(String, json.Json)) {
-  let counter = fn(read) { json.nullable(option.map(tokens, read), json.int) }
-  [
-    #("prompt_tokens", counter(fn(value) { value.prompt_tokens })),
-    #(
-      "cached_prompt_tokens",
-      json.nullable(
-        option.then(tokens, fn(value) { value.cached_prompt_tokens }),
-        json.int,
-      ),
-    ),
-    #(
-      "cache_write_tokens",
-      json.nullable(
-        option.then(tokens, fn(value) { value.cache_creation_tokens }),
-        json.int,
-      ),
-    ),
-    #("completion_tokens", counter(fn(value) { value.completion_tokens })),
-    #(
-      "total_tokens",
-      counter(fn(value) { value.prompt_tokens + value.completion_tokens }),
-    ),
-  ]
-}
-
-fn timestamp(value: Int) -> json.Json {
-  json.string(albedo_clock.format_rfc3339(value))
 }
 
 /// Advance bounded live activity from native values, without parsing an
@@ -784,7 +792,7 @@ pub fn observe(
       session_activity.output(projection, session_activity.ThinkingLine, text)
     Input(outcome, Some(display)) -> observe_input(projection, outcome, display)
     Message(entry, _) -> observe_message(projection, entry)
-    Tool(_, output, _, _, _) | CountedTool(_, output, _, _, _, _) -> {
+    Tool(output:, ..) | CountedTool(output:, ..) -> {
       let text =
         json.parse(
           output,

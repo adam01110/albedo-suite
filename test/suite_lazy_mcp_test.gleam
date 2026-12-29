@@ -3,12 +3,13 @@
 //// idle cleanup, catalogue drift, dropped transports, adoption and owner
 //// death.
 
-import albedo/composition/mcp_owner_support
+import albedo/assembly/composition/mcp_owner_support
 import albedo/lifecycle/host_install
-import albedo/storage/core_store
+import albedo/runtime/services/core_store
 import albedo_env
 import albedo_ext_mcp/lazy
 import albedo_ext_mcp/loads
+import albedo_ext_mcp/servers/endpoint
 import albedo_sdk/capabilities
 import albedo_sdk/extension
 import albedo_sdk/page
@@ -228,6 +229,9 @@ fn startup_contacts_nothing_and_loads_once(
   // A server/tool name of a server the session lacks is unknown, so the
   // next MCP source may know it.
   let assert Error(#("unknown", _)) = lazy.describe(source, "blocked/echo")
+  // As an eager session answers it, so an editor's server may be asked.
+  let assert Error(#("not_found", _)) =
+    lazy.with_server(source, "blocked", fn(_) { Ok(json.null()) })
   assert mcp_fixture.read(control <> "/pid") == Error(Nil)
 
   // Concurrent first loads start one client.
@@ -250,6 +254,13 @@ fn startup_contacts_nothing_and_loads_once(
     json.parse(definitions, decode.list(decode.at(["name"], decode.string)))
   assert mcp_fixture.listing(source)
     == [#("a", True, True), #("b", False, False)]
+
+  // A resource or skill request runs over the loaded server's connection.
+  let named = fn(opened: endpoint.Endpoint) { Ok(json.string(opened.name)) }
+  assert lazy.with_server(source, "a", named) == Ok(json.string("a"))
+  assert lazy.with_server(source, "a", fn(_) { Error("refused") })
+    == Error(#("mcp", "refused"))
+  assert mcp_fixture.seen(control, "initialize") == 1
 
   // A server/tool name of a loaded operation does not reload its server.
   let assert Ok(_) = lazy.describe(source, "a/echo")

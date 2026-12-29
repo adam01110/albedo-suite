@@ -221,7 +221,7 @@ pub fn stream_maps_finish_reasons_to_albedo_finish_values_test() -> Nil {
     turn.finish
   }
   assert finish("MAX_TOKENS") == types.LengthLimit
-  assert finish("SAFETY") == types.ContentFiltered
+  assert finish("SAFETY") == types.ContentFiltered(Some("SAFETY"), None)
   assert finish("WEIRD") == types.OtherFinish("WEIRD")
 }
 
@@ -511,7 +511,7 @@ pub fn terminal_limits_and_errors_never_publish_executable_calls_test() -> Nil {
   list.each(
     [
       #("MAX_TOKENS", types.LengthLimit),
-      #("SAFETY", types.ContentFiltered),
+      #("SAFETY", types.ContentFiltered(Some("SAFETY"), None)),
       #("MALFORMED_FUNCTION_CALL", types.OtherFinish("MALFORMED_FUNCTION_CALL")),
     ],
     fn(case_) {

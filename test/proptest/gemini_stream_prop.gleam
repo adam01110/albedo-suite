@@ -309,7 +309,7 @@ fn assert_deltas(c: Case) -> Nil {
   proptest.bump(case turn.finish {
     types.ToolCalls -> "tool_calls"
     types.LengthLimit -> "length_limit"
-    types.ContentFiltered -> "content_filtered"
+    types.ContentFiltered(..) -> "content_filtered"
     types.Complete -> "complete"
     types.OtherFinish(_) -> "other_finish"
   })

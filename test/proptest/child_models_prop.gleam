@@ -7,14 +7,14 @@
 //// lists exactly what the case says, with no network. The properties then
 //// check resolve, available, resolve_switch and fits against the case.
 
-import albedo/history/conversation
-import albedo/refusal
+import albedo/platform/refusal
+import albedo/records/history/conversation
 import albedo/runtime
 import albedo/runtime/admission
+import albedo/runtime/services/core_store
 import albedo/runtime/shared
 import albedo/runtime/state as runtime_state
-import albedo/session/child_models
-import albedo/storage/core_store
+import albedo/session/registry/child_models
 import albedo_model
 import albedo_sdk/extension
 import albedo_sdk/key_environment
@@ -306,11 +306,8 @@ fn endpoint_text(endpoint: Option(String)) -> String {
 fn extension_for(table: Dynamic, name: String) -> extension.Extension {
   let endpoints = ["", "https://a", "https://b"]
   let provider =
-    extension.ModelProvider(
-      catalog_provider: name,
-      resolve: fn(_) { None },
-      fast_mode: None,
-    )
+    // Profiles must be able to chat to be a child's choice.
+    extension.chat_provider(name, fn(_) { None })
   extension.Extension(
     name: name,
     description: "",
@@ -376,6 +373,7 @@ fn info(c: Case, model: String) -> conversation.Info {
     stage: session_info.Idle,
     last_assistant_at: None,
     effort: None,
+    tier: None,
     fast: False,
     cyber_access: None,
     prompts: None,

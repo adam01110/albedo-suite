@@ -3,7 +3,7 @@
 //// under its own name rather than a shared endpoint, and an ordinary profile's
 //// endpoint is its saved base URL trimmed.
 
-import albedo/session/session_provider
+import albedo/session/history/session_provider
 import albedo_sdk/extension
 import gleam/dict
 import gleam/int

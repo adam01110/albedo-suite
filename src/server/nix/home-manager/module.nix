@@ -7,7 +7,7 @@
   inherit (service) web;
   webArgs =
     [
-      (lib.getExe' web.package "albedo-web")
+      (serviceProgram web.package "albedo-web")
       "--foreground"
       "--service"
       "--no-open"
@@ -175,28 +175,32 @@
     if bundleFromAppsDirectory
     then "${config.home.homeDirectory}/${appsDirectory}/Albedo.app/Contents/MacOS/albedo"
     else "${service.appBundle}/Applications/Albedo.app/Contents/MacOS/albedo";
-  # The daemon runs user commands, so its PATH keeps the standard system
-  # directories after the Nix ones: Nix tools win, and `sw_vers`, `curl`, `ps`
-  # and friends stay reachable by bare name, as in a login shell. These are
-  # literal directories rather than store paths, so they bypass makeBinPath,
-  # which appends a `bin` component to everything it is given.
-  systemServicePath = ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"];
-  defaultServicePath =
-    lib.makeBinPath (
-      [config.home.profileDirectory]
-      ++ lib.optional (config.nix.package != null) config.nix.package
-      ++ ["/run/current-system/sw"]
-    )
-    + ":"
-    + (lib.concatStringsSep ":" systemServicePath);
-  servicePath =
-    if pkgs.stdenv.hostPlatform.isLinux
-    then config.systemd.user.sessionVariables.PATH or defaultServicePath
-    else defaultServicePath;
+  # Environment= replaces the manager's PATH and cannot expand $PATH. Keep
+  # its ordering (notably NixOS's setuid wrappers) and fill in missing tools
+  # even when the service starts before a login shell has imported its PATH.
+  inheritPath = pkgs.stdenv.hostPlatform.isLinux && !(config.systemd.user.sessionVariables ? PATH);
+  profileBins =
+    [config.home.profileDirectory]
+    ++ lib.optional (config.nix.package != null) config.nix.package;
+  systemPath = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  fallbackPath = lib.makeBinPath (profileBins ++ ["/nix/var/nix/profiles/default" "/run/wrappers" "/run/current-system/sw"]) + ":" + systemPath;
+  serviceProgram = package: name: let
+    program = lib.getExe' package name;
+    launcher = pkgs.runCommand "${name}-service" {nativeBuildInputs = [pkgs.makeWrapper];} ''
+      makeWrapper ${lib.escapeShellArg program} "$out/bin/${name}" \
+        --suffix PATH : ${lib.escapeShellArg fallbackPath}
+    '';
+  in
+    if inheritPath
+    then "${launcher}/bin/${name}"
+    else program;
   environment =
-    {
-      ALBEDO_HOME = albedoHome;
-      PATH = servicePath;
+    {ALBEDO_HOME = albedoHome;}
+    // lib.optionalAttrs (!inheritPath) {
+      PATH =
+        if pkgs.stdenv.hostPlatform.isLinux
+        then config.systemd.user.sessionVariables.PATH
+        else lib.makeBinPath (profileBins ++ ["/run/current-system/sw"]) + ":" + systemPath;
     }
     // lib.optionalAttrs (service.irohRelay != null) {ALBEDO_IROH_RELAY = service.irohRelay;};
   daemonEnvironment =
@@ -207,7 +211,7 @@
   # systemd and the CLI's unit renderer reject newlines and NUL in service values.
   homeHasControlCharacters = builtins.match ".*[[:cntrl:]].*" albedoHome != null;
   logPath = "${albedoHome}/daemon.log";
-  executable = lib.getExe' service.package "albedo";
+  executable = serviceProgram service.package "albedo";
   escapeSystemdSpecifiers = lib.replaceStrings ["%"] ["%%"];
   quoteSystemdWord = value: "\"${lib.escape ["\\" "\""] (escapeSystemdSpecifiers value)}\"";
   nativeActivation =

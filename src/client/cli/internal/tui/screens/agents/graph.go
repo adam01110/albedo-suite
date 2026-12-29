@@ -56,6 +56,10 @@ func (m *Model) layout() {
 	// Roots and peers sit apart under keys no agent id takes.
 	const rootsKey, peersKey = "", "\x00peers"
 	children := m.groupChildren(rootsKey, peersKey)
+	if !m.graph {
+		m.layoutList()
+		return
+	}
 	rankChildren(children, m.ranks())
 	selectedFold := m.folds[m.selected]
 	levels := m.buildLevels(children, rootsKey, peersKey)

@@ -4,7 +4,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -287,7 +286,6 @@ func TestPropSaveProviderPatch(t *testing.T) {
 			profile.Location = &location
 		}
 		name := randomToken(r, "profile")
-		clearKey := r.Intn(2) == 0
 		var body map[string]any
 		conn := controlledConnection(t, func(w http.ResponseWriter, request *http.Request) {
 			data, _ := io.ReadAll(request.Body)
@@ -299,14 +297,8 @@ func TestPropSaveProviderPatch(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		save := SaveProvider
-		if clearKey {
-			save = func(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string) error {
-				return SaveSignedInProvider(ctx, conn, name, profile, etag, false)
-			}
-		}
 		// The body is the record; the fixture's change document is generic.
-		_ = save(t.Context(), conn, name, profile, `"providers-1"`)
+		_ = SaveProvider(t.Context(), conn, name, profile, `"providers-1"`, false)
 		profiles, ok := body["profiles"].(map[string]any)
 		if !ok {
 			t.Fatalf("case %d: body %v has no profiles", i, body)
@@ -329,10 +321,10 @@ func TestPropSaveProviderPatch(t *testing.T) {
 			want["rotation"] = profile.Rotation
 		}
 		switch {
+		case SignInOnly(profile.Extension):
+			want["api_key"] = nil
 		case profile.APIKey != "":
 			want["api_key"] = profile.APIKey
-		case clearKey:
-			want["api_key"] = nil
 		}
 		for field, expected := range want {
 			got, present := patch[field]

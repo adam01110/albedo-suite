@@ -49,7 +49,7 @@ const chunkBytes = 8000
 
 // complete reports whether every page has arrived.
 func (d *ContextDetail) complete() bool {
-	return d.Value != nil && d.loaded >= max(1, d.Value.Pages)
+	return d.Value != nil && int64(d.loaded) >= max(1, d.Value.PageCount)
 }
 
 // rows is the whole content wrapped to width.
@@ -63,11 +63,11 @@ func (d *ContextDetail) rowsTo(width, need int) []string {
 	if d.Value == nil {
 		return nil
 	}
-	if d.wrappedFrom != d.Value || d.wrappedWidth != width || d.wrappedRaw != d.Raw || len(d.Value.Content) < d.wrappedTo {
+	if d.wrappedFrom != d.Value || d.wrappedWidth != width || d.wrappedRaw != d.Raw || len(d.Value.Text) < d.wrappedTo {
 		d.wrapped, d.wrappedTo, d.ends = nil, 0, nil
 		d.wrappedWidth, d.wrappedFrom, d.wrappedRaw = width, d.Value, d.Raw
 	}
-	content := d.Value.Content
+	content := d.Value.Text
 	complete := d.complete() || d.loaded == 0
 	if d.Raw {
 		// Raw wrapping is cheap; redo the loaded content when it grew.
@@ -119,7 +119,7 @@ func chunkEnding(content string, from int, complete bool) (int, bool) {
 
 // formatted reports whether every row of the content exists.
 func (d *ContextDetail) formatted() bool {
-	return d.Value != nil && d.complete() && d.wrappedTo >= len(d.Value.Content)
+	return d.Value != nil && d.complete() && d.wrappedTo >= len(d.Value.Text)
 }
 
 // scroll moves the content by lines, formatting what the move reaches.
@@ -137,7 +137,7 @@ func (d *ContextDetail) position(bottom int) int {
 	if d.formatted() {
 		return 100 * min(len(d.wrapped), bottom) / max(1, len(d.wrapped))
 	}
-	total := max(1, d.Section.ByteCount, len(d.Value.Content))
+	total := max(1, int(d.Section.UTF8Bytes), len(d.Value.Text))
 	offset := 0
 	for _, end := range d.ends {
 		offset = end.offset
@@ -156,7 +156,7 @@ func (d *ContextDetail) list(width, height int) []string {
 	if d.Raw {
 		mode = "raw"
 	}
-	facts := []string{sec.Source, contextCount(sec.ByteCount, "byte"), mode}
+	facts := []string{chrome.Text(sec.Source), contextCount(sec.UTF8Bytes, "byte"), mode}
 	var rows []string
 	var notes []string
 	switch {
@@ -165,8 +165,8 @@ func (d *ContextDetail) list(width, height int) []string {
 	case d.Value == nil:
 		notes = append(notes, chrome.DefaultStyles.Faint.Render("loading prepared content…"))
 	default:
-		if d.Value.Omitted != "" {
-			notes = append(notes, chrome.DefaultStyles.Warning.Render("omitted: "+d.Value.Omitted))
+		if omitted := chrome.Text(d.Value.Omitted); omitted != "" {
+			notes = append(notes, chrome.DefaultStyles.Warning.Render("omitted: "+omitted))
 		}
 		notes = append(notes, "")
 	}
@@ -177,7 +177,7 @@ func (d *ContextDetail) list(width, height int) []string {
 	}
 	d.Scroll = min(d.Scroll, max(0, len(rows)-room))
 	if !d.complete() && d.Value != nil {
-		facts = append(facts, fmt.Sprintf("loading %d/%d pages", d.loaded, d.Value.Pages))
+		facts = append(facts, fmt.Sprintf("loading %d/%d pages", d.loaded, d.Value.PageCount))
 	}
 	if len(rows) > room || !d.formatted() && d.Value != nil {
 		facts = append(facts, fmt.Sprintf("%d%%", d.position(d.Scroll+room)))
@@ -211,11 +211,13 @@ func (d *ContextDetail) appendPage(page daemon.ContextPage) {
 		whole := page
 		d.Value = &whole
 	} else {
-		d.Value.Content += page.Content
-		d.Value.Pages = page.Pages
-		for reason := range strings.SplitSeq(page.Omitted, "; ") {
-			if reason != "" && !strings.Contains(d.Value.Omitted, reason) {
-				d.Value.Omitted = strings.TrimPrefix(d.Value.Omitted+"; "+reason, "; ")
+		d.Value.Text += page.Text
+		d.Value.PageCount = page.PageCount
+		omitted := chrome.Text(d.Value.Omitted)
+		for reason := range strings.SplitSeq(chrome.Text(page.Omitted), "; ") {
+			if reason != "" && !strings.Contains(omitted, reason) {
+				omitted = strings.TrimPrefix(omitted+"; "+reason, "; ")
+				d.Value.Omitted = &omitted
 			}
 		}
 	}

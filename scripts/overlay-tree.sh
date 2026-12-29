@@ -50,6 +50,12 @@ sync_tree() {
     install -m644 "$(cat "$dir/.src")/$name" "$root/$name"
     echo "pristine (unresolved): $name" >&2
   done
+  # The client's protocol package is generated from the contract, which the
+  # server overlay carries.
+  contract=src/server/docs/openapi.yaml
+  if [ "$component" = client ] && [ -f "$contract" ] && ! grep -qE "$markers" "$contract"; then
+    install -D -m644 "$contract" "$root/docs/openapi.yaml"
+  fi
   (cd "src/$component" && find . \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort) >"$dir/.overlay"
   echo "tree: $(cat "$dir/.tree")"
 }
@@ -75,14 +81,15 @@ chmod -R u+w "$dir/source"
 echo "$dir/source" >"$dir/.root"
 echo "$upstream" >"$dir/.src"
 case $component in
-server) echo "$dir/source/apps/albedo" >"$dir/.tree" ;;
-client) echo "$dir/source/cli" >"$dir/.tree" ;;
+server) echo "$dir/source/apps/albedo" >"$dir/.tree" && codegen=--gleam ;;
+client) echo "$dir/source/cli" >"$dir/.tree" && codegen=--go ;;
 esac
-# `<dir>/shell <command...>` runs a command in the tree inside the dev shell.
+# `<dir>/shell <command...>` runs a command in the tree inside the dev shell,
+# after upstream's codegen, which returns at once for unchanged contracts.
 {
   echo '#!/usr/bin/env bash'
   printf 'cd %q && exec nix develop --no-update-lock-file .#overlay-tree' "$suite"
-  printf ' --command bash -c %q bash "$@"\n' 'export HOME='"$dir"'/home && cd "$(cat '"$dir"'/.tree)" && "$@"'
+  printf ' --command bash -c %q bash "$@"\n' 'export HOME='"$dir"'/home && bash '"$dir"'/source/scripts/codegen.sh '"$codegen"' && cd "$(cat '"$dir"'/.tree)" && "$@"'
 } >"$dir/shell"
 chmod +x "$dir/shell"
 sync_tree

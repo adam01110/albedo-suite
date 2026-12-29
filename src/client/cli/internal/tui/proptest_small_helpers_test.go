@@ -392,7 +392,7 @@ func propImages(seed uint64) []daemon.ImageMetadata {
 	var images []daemon.ImageMetadata
 	for i := range seed % 4 {
 		images = append(images, daemon.ImageMetadata{
-			MimeType: daemon.ImageMimeType(fmt.Sprint("image/", seed%2)),
+			MimeType: fmt.Sprint("image/", seed%2),
 			Width:    int(seed%97) + 1, Height: int((seed>>7)%89) + 1, Bytes: int((seed>>13)%1000) + 1,
 			Reference: fmt.Sprint("/sessions/s/history/entry", i, "/image-", i+1),
 		})
@@ -417,7 +417,7 @@ func TestPropStreamImagesReachEntries(t *testing.T) {
 				user = entry
 			case transcript.EntryTool:
 				tool = entry
-			case transcript.EntryAssistant, transcript.EntryThinking, transcript.EntryShell, transcript.EntryNote, transcript.EntryError, transcript.EntryCompacted, transcript.EntryTurnEnd:
+			case transcript.EntryAssistant, transcript.EntryThinking, transcript.EntryShell, transcript.EntryNote, transcript.EntryError, transcript.EntryCompacted, transcript.EntryTurnEnd, transcript.EntryStarted:
 			}
 		}
 		if user == nil || tool == nil {

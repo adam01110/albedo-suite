@@ -4,10 +4,12 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -54,6 +56,9 @@ type Settings struct {
 	Protocol   string   `json:"protocol"`
 	AccountIDs []string `json:"account_ids,omitempty"`
 	HasKey     bool     `json:"hasKey,omitempty"`
+	// NoChat marks a profile that only scores lines or embeds text, so it is
+	// never offered as a model or a default.
+	NoChat bool `json:"-"`
 }
 
 func (s Settings) IsEnabled() bool { return s.Enabled == nil || *s.Enabled }
@@ -67,7 +72,8 @@ type Agent struct {
 	Env map[string]*AgentValue `json:"env,omitempty"`
 	// Mode is the agent's mode option. Empty keeps the agent's own.
 	Mode string `json:"mode,omitempty"`
-	// Flavor is AgentAntigravity for agy and empty for any other agent.
+	// Flavor names an agent the daemon starts in a way of its own, and is
+	// empty for any other agent.
 	Flavor string `json:"flavor,omitempty"`
 	// Fallback names the profile that sends the session's own requests, such
 	// as titles.
@@ -85,8 +91,11 @@ type AgentValue struct {
 	FromEnv bool   `json:"fromEnv,omitempty"`
 }
 
-// AgentAntigravity is the flavor of Google's Antigravity CLI, agy.
-const AgentAntigravity = "antigravity"
+// The flavors a saved agent can have: Google's `agy acp` and `omp acp`.
+const (
+	AgentAntigravity = "antigravity"
+	AgentOhMyPi      = "omp"
+)
 
 var agentVariableRegex = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,255}$`)
 
@@ -176,6 +185,7 @@ func (s Settings) Validate() (Settings, error) {
 		BaseURL:   endpoint,
 		APIKey:    s.APIKey,
 		HasKey:    s.HasKey,
+		NoChat:    s.NoChat,
 		Model:     model,
 		Protocol:  s.Protocol,
 		Agent:     s.Agent,
@@ -211,4 +221,14 @@ type Profiles struct {
 	ETag      string              `json:"-"`
 	Providers map[string]Settings `json:"providers"`
 	Active    string              `json:"active,omitempty"`
+}
+
+// ChatNames lists the profiles that can run a session, by name with the
+// active one first.
+func (p Profiles) ChatNames() []string {
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(p.Providers)), func(name string) bool { return p.Providers[name].NoChat })
+	if i := slices.Index(names, p.Active); i > 0 {
+		names = append([]string{p.Active}, slices.Delete(names, i, i+1)...)
+	}
+	return names
 }

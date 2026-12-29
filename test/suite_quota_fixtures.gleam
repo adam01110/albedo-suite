@@ -1,5 +1,5 @@
-import albedo/accounts/quota
-import albedo/storage/core_store
+import albedo/platform/accounts/quota
+import albedo/runtime/services/core_store
 import albedo_clock as clock
 import albedo_sdk/store
 import albedo_sdk/usage_feed
@@ -71,7 +71,7 @@ pub fn await_error(db: store.Store, expected: String, deadline: Int) -> Nil {
   case readings {
     [sample] -> {
       let assert Some(error) = sample.error
-      assert string.contains(error, expected)
+      assert string.contains(error.detail, expected)
     }
     _ -> {
       assert clock.monotonic_ms() < deadline as "no failure sample recorded"

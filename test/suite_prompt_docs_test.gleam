@@ -1,5 +1,5 @@
-import albedo/composition/prompt_docs
-import albedo/kernel/base as python
+import albedo/assembly/composition/prompt_docs
+import albedo/kernel/commands/base as python
 import albedo_ext_agents/extension as agents
 import albedo_ext_browser/extension as browser
 import albedo_ext_mail/extension as mail

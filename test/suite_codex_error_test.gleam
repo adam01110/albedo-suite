@@ -11,10 +11,10 @@ pub fn main() -> Nil {
   list.each(
     [
       // Upstream's refusal decoder reads a nested message first, and a message
-      // beats the suite's code fallback.
+      // beats the suite's code fallback. Upstream tags it with the code.
       #(
         "{\"type\":\"error\",\"message\":\"flat\",\"error\":{\"message\":\"nested\",\"code\":\"usage_limit_reached\"}}",
-        "nested",
+        "[usage_limit_reached] nested",
       ),
       // A top-level message names the failure better than the nested error's
       // code, so the detail keeps the message.
@@ -25,6 +25,10 @@ pub fn main() -> Nil {
       #(
         "{\"type\":\"error\",\"error\":\"upstream unavailable\"}",
         "upstream unavailable",
+      ),
+      #(
+        "{\"type\":\"error\",\"detail\":\"Unsupported parameter: x\"}",
+        "Unsupported parameter: x",
       ),
       #(
         "{\"type\":\"error\",\"error\":{\"code\":\"usage_limit_reached\"}}",

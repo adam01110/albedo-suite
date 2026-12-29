@@ -30,6 +30,7 @@ albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_clock = { path = "../../packages/albedo_clock" }
 albedo_env = { path = "../../packages/albedo_env" }
 albedo_ext_acp = { path = "../../extensions/acp" }
+albedo_ext_albedo_proxy = { path = "../../extensions/albedo_proxy" }
 albedo_ext_agents = { path = "../../extensions/agents" }
 albedo_ext_anthropic_api = { path = "../../extensions/anthropic_api" }
 albedo_ext_artifacts = { path = "../../extensions/artifacts" }
@@ -48,6 +49,8 @@ albedo_ext_photon = { path = "../../extensions/photon" }
 albedo_ext_direnv = { path = "../../extensions/direnv" }
 albedo_ext_discord = { path = "../../extensions/discord" }
 albedo_ext_exa = { path = "../../extensions/exa" }
+albedo_ext_export = { path = "../../extensions/export" }
+albedo_ext_ask = { path = "../../extensions/ask" }
 albedo_ext_searxng = { path = "../../extensions/searxng" }
 albedo_ext_files = { path = "../../extensions/files" }
 albedo_ext_git = { path = "../../extensions/git" }
@@ -67,6 +70,7 @@ albedo_ext_mcp = { path = "../../extensions/mcp" }
 albedo_ext_memory = { path = "../../extensions/memory" }
 albedo_ext_mistral = { path = "../../extensions/mistral" }
 albedo_ext_models = { path = "../../extensions/models" }
+albedo_ext_nexus = { path = "../../extensions/nexus" }
 albedo_ext_nix = { path = "../../extensions/nix" }
 albedo_ext_notes = { path = "../../extensions/notes" }
 albedo_ext_openai = { path = "../../extensions/openai" }
@@ -79,10 +83,12 @@ albedo_ext_personas = { path = "../../extensions/personas" }
 albedo_ext_proxy = { path = "../../extensions/proxy" }
 albedo_ext_questions = { path = "../../extensions/questions" }
 albedo_ext_remote = { path = "../../extensions/remote" }
+albedo_ext_rex = { path = "../../extensions/rex" }
 albedo_ext_rolling = { path = "../../extensions/rolling" }
 albedo_ext_run = { path = "../../extensions/run" }
 albedo_ext_schedule = { path = "../../extensions/schedule" }
 albedo_ext_skills = { path = "../../extensions/skills" }
+albedo_ext_stencil = { path = "../../extensions/stencil" }
 albedo_ext_snapcompact = { path = "../../extensions/snapcompact" }
 albedo_ext_vertex = { path = "../../extensions/vertex" }
 albedo_ext_view = { path = "../../extensions/view" }
@@ -132,13 +138,12 @@ include = [
   "tools/lint/test/",
   "tools/marmot/src/",
 ]
-# cli/tools/apigen writes the albedo_wire codecs;
-# packages/albedo_wire/README.md says why they are not linted.
+# gleam-openapi generates all of albedo_wire/src, including the codec runtime.
 exclude = [
   "packages/*/build/",
   "extensions/*/build/",
   "apps/albedo/build/",
-  "packages/albedo_wire/src/albedo_wire/",
+  "packages/albedo_wire/src/",
 ]
 stats = true
 warnings_as_errors = true
@@ -216,6 +221,7 @@ albedo_nolint_reason = "error"
 albedo_sqlite_close = "error"
 albedo_resolve_within = "error"
 albedo_http_json_object = "error"
+albedo_http_manual_decoder = "error"
 albedo_http_options = "error"
 albedo_refusal_owner = "error"
 albedo_unused_exports = "error"
@@ -267,6 +273,7 @@ albedo_unused_exports = "error"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -314,6 +321,7 @@ albedo_unused_exports = "error"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -361,6 +369,7 @@ albedo_unused_exports = "error"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -408,6 +417,7 @@ albedo_unused_exports = "error"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",

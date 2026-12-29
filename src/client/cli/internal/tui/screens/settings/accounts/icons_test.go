@@ -24,9 +24,10 @@ func TestIconsDrawAccountMarks(t *testing.T) {
 		name, got, want string
 	}{
 		{"ready account", first(accountState(daemon.Account{}, now)), "R"},
-		{"disabled account", first(accountState(daemon.Account{Disabled: true}, now)), "O"},
+		{"disabled account", first(accountState(daemon.Account{Enabled: new(false)}, now)), "O"},
 		{"signed-out account", first(accountState(daemon.Account{NeedsSignIn: true}, now)), "F"},
-		{"limited account", first(accountState(daemon.Account{LimitedUntil: limited}, now)), "L"},
+		{"expired key account", first(accountState(daemon.Account{ExpiresAt: new(now.Add(-time.Hour).Format(time.RFC3339))}, now)), "F"},
+		{"limited account", first(accountState(daemon.Account{LimitedUntil: &limited}, now)), "L"},
 		{"account lead", accountLead(daemon.Account{NeedsSignIn: true}, now), "F"},
 		{"ready lead", accountLead(daemon.Account{}, now), "R"},
 	} {

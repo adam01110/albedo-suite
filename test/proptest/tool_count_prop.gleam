@@ -1,8 +1,8 @@
 //// The session tool count against generated transcripts: the count is the
 //// number of committed tool results, whatever text the other rows carry.
 
-import albedo/history/conversation
-import albedo/history/tool_count
+import albedo/records/history/conversation
+import albedo/records/history/tool_count
 import albedo_model as types
 import albedo_sdk/session_info
 import albedo_sdk/store

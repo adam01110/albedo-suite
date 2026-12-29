@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -19,23 +18,15 @@ import (
 	"albedo/cli/internal/platform/config"
 )
 
-type (
-	ReloadResult       struct{ Message, Warning string }
-	UIPreferencesPatch struct {
-		AssistantName *string `json:"assistant_name,omitempty"`
-		LiveOutput    *string `json:"live_output,omitempty"`
-		Thinking      *bool   `json:"thinking,omitempty"`
-		Tools         *bool   `json:"tools,omitempty"`
-		Pinned        *bool   `json:"pinned,omitempty"`
-		Archived      *bool   `json:"archived,omitempty"`
-		ETag          string  `json:"-"`
-	}
-)
+type ReloadResult struct{ Message, Warning string }
 
 type UIPreferences struct {
 	AssistantName string
 	// LiveOutput is the live output mode of sessions without their own.
-	LiveOutput       string
+	LiveOutput string
+	// Prometheus is requested at the next daemon start; nil on older daemons.
+	Prometheus       *bool
+	PrometheusStatus string
 	DismissedNotices []string
 	WebAllow         []string
 	ProxyAllow       []string
@@ -56,18 +47,12 @@ type Settings struct {
 }
 
 func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
-	var wire protocol.Settings
-	err := executeRead(ctx, conn, operation{Name: "read shared settings", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetSettingsRequest(base)
-	}, Policy: readRecovery}, func(data []byte) error {
-		return decodeRequired(data, &wire)
-	})
+	wire, err := requestJSON[protocol.Settings](ctx, conn, operation{Name: "read shared settings", BuildRequest: protocol.NewGetSettingsRequest(), Policy: readRecovery})
 	if err != nil {
 		return Settings{}, err
 	}
-	result := Settings{Profiles: config.Profiles{Active: value(wire.Providers.DefaultProfile), Providers: map[string]config.Settings{}, ETag: wire.GroupResources.Providers.ETag}, MCP: map[string]config.MCPServer{}, Credentials: Credentials{MCP: map[string]MCPSecretNames{}}, ETags: map[string]string{"providers": wire.GroupResources.Providers.ETag, "mcp": wire.GroupResources.MCP.ETag, "extensions": wire.GroupResources.Extensions.ETag, "extension_settings": wire.GroupResources.ExtensionSettings.ETag, "capabilities": wire.GroupResources.Capabilities.ETag, "models": wire.GroupResources.Models.ETag, "ui": wire.GroupResources.UI.ETag}, Extensions: wire.Extensions.Defaults}
+	result := Settings{Profiles: profilesValue(wire.Providers, wire.GroupResources.Providers.ETag), MCP: map[string]config.MCPServer{}, Credentials: Credentials{MCP: map[string]MCPSecretNames{}}, ETags: map[string]string{"providers": wire.GroupResources.Providers.ETag, "mcp": wire.GroupResources.MCP.ETag, "extensions": wire.GroupResources.Extensions.ETag, "extension_settings": wire.GroupResources.ExtensionSettings.ETag, "capabilities": wire.GroupResources.Capabilities.ETag, "models": wire.GroupResources.Models.ETag, "ui": wire.GroupResources.UI.ETag}, Extensions: wire.Extensions.Defaults}
 	for name, profile := range wire.Providers.Profiles {
-		result.Profiles.Providers[name] = config.Settings{ProfileName: name, Enabled: profile.Enabled, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: idsToStrings(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent)}
 		if profile.HasKey {
 			result.Credentials.Providers = append(result.Credentials.Providers, name)
 		}
@@ -76,7 +61,7 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 		enabled := server.Enabled
 		oauth := server.Oauth
 		result.MCP[name] = config.MCPServer{Enabled: &enabled, OAuth: &oauth, Type: server.Transport, Socket: value(server.Socket), Channel: server.Channel, URL: value(server.URL), Command: value(server.Command), Args: server.Arguments, CWD: value(server.Cwd), BearerTokenEnvVar: value(server.BearerTokenEnvVar), Env: sourceValues(server.Environment), Headers: sourceValues(server.Headers), EnabledTools: server.EnabledTools, DisabledTools: server.DisabledTools, StartupTimeoutMs: int(server.StartupTimeoutMs), CallTimeoutMs: int(server.CallTimeoutMs), MaxCallTimeoutMs: int(value(server.MaxCallTimeoutMs)), ProtocolVersion: value(server.ProtocolVersion)}
-		result.Credentials.MCP[name] = MCPSecretNames{BearerToken: server.SecretPresence.BearerToken, Headers: server.SecretPresence.Headers, Env: server.SecretPresence.Environment, Auth: mcpAuth(server.Auth)}
+		result.Credentials.MCP[name] = MCPSecretNames{BearerToken: server.SecretPresence.BearerToken, Headers: server.SecretPresence.Headers, Env: server.SecretPresence.Environment, Auth: server.Auth}
 	}
 	result.Capabilities = config.CapabilityPrefs{Global: map[string]map[string]bool{"mcp": {}}, Sessions: map[string]map[string]map[string]bool{}}
 	for name := range result.MCP {
@@ -91,6 +76,14 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 		}
 	}
 	return result, nil
+}
+
+func profilesValue(wire protocol.ProviderSettings, etag string) config.Profiles {
+	result := config.Profiles{Active: value(wire.DefaultProfile), Providers: map[string]config.Settings{}, ETag: etag}
+	for name, profile := range wire.Profiles {
+		result.Providers[name] = config.Settings{ProfileName: name, Enabled: profile.Enabled, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: slices.Concat(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent), NoChat: profile.Chat != nil && !*profile.Chat}
+	}
+	return result
 }
 
 func sourceValues(values map[string]protocol.ValueSource) map[string]map[string]string {
@@ -145,79 +138,42 @@ func ProviderProfiles(ctx context.Context, conn *Connection) (config.Profiles, e
 	return settings.Profiles, err
 }
 
-func patchSettingsGroup(ctx context.Context, conn *Connection, group, etag string, body, target any) error {
-	headers, err := observedHeaders(etag)
-	if err != nil {
-		return err
+// patchSettings sends one settings group's merge patch and reads back its
+// Change type, whose resource must be the same group's.
+func patchSettings[Change any](ctx context.Context, conn *Connection, group, etag string, body any) (Change, error) {
+	var change, none Change
+	op := operation{
+		Name: "edit " + group + " settings", Method: http.MethodPatch, Path: "/settings/" + group, Body: body, Policy: authRecovery,
+		Headers: http.Header{"Content-Type": {"application/merge-patch+json"}, "If-Match": {etag}},
 	}
-	return executeMutation(ctx, conn, operation{Name: "edit " + group + " settings", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return buildSettingsPatchRequest(base, group, etag, body)
-	}, Headers: headers, Body: body, Policy: authRecovery}, []int{200}, func(data []byte, _ int) error {
-		if err := decodeRequired(data, target); err != nil {
+	err := execute(ctx, conn, op, func(data []byte) error {
+		if err := decodeRequired(data, &change); err != nil {
 			return err
 		}
-		savedGroup, savedURL, savedETag, ok := settingsChangeResource(target)
-		if !ok {
-			return fieldError("settings group")
+		var saved struct {
+			Group    string `json:"group"`
+			Resource struct {
+				ETag string `json:"etag"`
+				URL  string `json:"url"`
+			} `json:"resource"`
 		}
-		if savedGroup != group || savedETag == "" || savedURL != "/settings/"+group {
+		if err := json.Unmarshal(data, &saved); err != nil {
+			return err
+		}
+		if saved.Group != group || saved.Resource.ETag == "" || saved.Resource.URL != op.Path {
 			return fieldError("settings resource")
 		}
 		return nil
 	})
-}
-
-func buildSettingsPatchRequest(base, group, etag string, body io.Reader) (*http.Request, error) {
-	switch group {
-	case "providers":
-		return protocol.NewPatchProviderSettingsRequestWithBody(base, &protocol.PatchProviderSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-	case "mcp":
-		return protocol.NewPatchMCPSettingsRequestWithBody(base, &protocol.PatchMCPSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-	case "extensions":
-		return protocol.NewPatchExtensionSettingsRequestWithBody(base, &protocol.PatchExtensionSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-	case "extension_settings":
-		return protocol.NewPatchDeclaredSettingsRequestWithBody(base, &protocol.PatchDeclaredSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-	case "capabilities":
-		return protocol.NewPatchCapabilitySettingsRequestWithBody(base, &protocol.PatchCapabilitySettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-	case "models":
-		return protocol.NewPatchModelSettingsRequestWithBody(base, &protocol.PatchModelSettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-	case "ui":
-		return protocol.NewPatchUISettingsRequestWithBody(base, &protocol.PatchUISettingsParams{IfMatch: etag}, "application/merge-patch+json", body)
-	default:
-		return nil, fieldError("settings group")
+	if err != nil {
+		return none, err
 	}
+	return change, nil
 }
 
-func settingsChangeResource(target any) (string, string, string, bool) {
-	switch change := target.(type) {
-	case *protocol.ProviderSettingsChange:
-		return change.Group, change.Resource.URL, change.Resource.ETag, true
-	case *protocol.CapabilitySettingsChange:
-		return change.Group, change.Resource.URL, change.Resource.ETag, true
-	case *protocol.MCPSettingsChange:
-		return change.Group, change.Resource.URL, change.Resource.ETag, true
-	case *protocol.DeclaredSettingsChange:
-		return change.Group, change.Resource.URL, change.Resource.ETag, true
-	case *protocol.ExtensionSettingsChange:
-		return change.Group, change.Resource.URL, change.Resource.ETag, true
-	case *protocol.ModelSettingsChange:
-		return change.Group, change.Resource.URL, change.Resource.ETag, true
-	case *protocol.UISettingsChange:
-		return change.Group, change.Resource.URL, change.Resource.ETag, true
-	default:
-		return "", "", "", false
-	}
-}
-
-func SaveProvider(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string) error {
-	return saveProvider(ctx, conn, name, profile, etag, false, false)
-}
-
-func SaveAndSelectProvider(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string) error {
-	return saveProvider(ctx, conn, name, profile, etag, true, false)
-}
-
-func saveProvider(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string, selectDefault, clearKey bool) error {
+// SaveProvider saves a profile, and makes it the default when selectDefault
+// is set.
+func SaveProvider(ctx context.Context, conn *Connection, name string, profile config.Settings, etag string, selectDefault bool) error {
 	profilePatch := protocol.ProviderProfilePatch{
 		Extension: protocol.SetPatch(profile.Extension), Endpoint: nullablePatch(optionalText(profile.BaseURL)),
 		Protocol: protocol.SetPatch(profile.Protocol), Model: protocol.SetPatch(profile.Model), Effort: nullablePatch(profile.Effort),
@@ -227,12 +183,16 @@ func saveProvider(ctx context.Context, conn *Connection, name string, profile co
 	if profile.API != "" {
 		profilePatch.API = protocol.SetPatch(profile.API)
 	}
+	if profile.NoChat {
+		profilePatch.Chat = protocol.SetPatch(false)
+	}
 	if profile.Rotation != "" {
 		profilePatch.Rotation = protocol.SetPatch(profile.Rotation)
 	}
 	if profile.APIKey != "" {
 		profilePatch.APIKey = protocol.SetNullablePatch(profile.APIKey)
-	} else if clearKey {
+	}
+	if SignInOnly(profile.Extension) {
 		profilePatch.APIKey = protocol.ClearPatch[string]()
 	}
 	if profile.Agent != nil {
@@ -242,17 +202,15 @@ func saveProvider(ctx context.Context, conn *Connection, name string, profile co
 	if selectDefault {
 		body.DefaultProfile = protocol.SetNullablePatch(name)
 	}
-
-	var change protocol.ProviderSettingsChange
-	err := patchSettingsGroup(ctx, conn, "providers", etag, body, &change)
+	_, err := patchSettings[protocol.ProviderSettingsChange](ctx, conn, "providers", etag, body)
 	return err
 }
 
 // RenameProvider renames a saved profile. The default profile, its saved key
 // and every session on it follow the new name.
 func RenameProvider(ctx context.Context, conn *Connection, from, to, etag string) error {
-	var change protocol.ProviderSettingsChange
-	return patchSettingsGroup(ctx, conn, "providers", etag, protocol.ProviderSettingsPatch{Renames: protocol.SetPatch(map[string]string{from: to})}, &change)
+	_, err := patchSettings[protocol.ProviderSettingsChange](ctx, conn, "providers", etag, protocol.ProviderSettingsPatch{Renames: protocol.SetPatch(map[string]string{from: to})})
+	return err
 }
 
 func DeleteProvider(ctx context.Context, conn *Connection, name string, profiles config.Profiles) error {
@@ -260,47 +218,45 @@ func DeleteProvider(ctx context.Context, conn *Connection, name string, profiles
 	if profiles.Active == name {
 		body.DefaultProfile = protocol.ClearPatch[string]()
 	}
-	var change protocol.ProviderSettingsChange
-	err := patchSettingsGroup(ctx, conn, "providers", profiles.ETag, body, &change)
+	_, err := patchSettings[protocol.ProviderSettingsChange](ctx, conn, "providers", profiles.ETag, body)
 	return err
 }
 
+// CapabilitySelectionRequest chooses whether one capability is on, for the
+// session or, in the global scope, for every session. A nil Enabled drops the
+// choice.
 type CapabilitySelectionRequest struct {
 	Kind, Name, Scope, ETag, Revision string
 	Enabled                           *bool
 }
 
 func SetCapability(ctx context.Context, conn *Connection, session string, request CapabilitySelectionRequest) (ReloadResult, error) {
-	return setSelection(ctx, conn, session, request.Kind, request.Name, request.Revision, request.Scope, request.ETag, request.Enabled)
-}
-
-func setSelection(ctx context.Context, conn *Connection, session, kind, id, revision, scope, etag string, enabled *bool) (ReloadResult, error) {
-	if scope == "global" {
-		var change protocol.CapabilitySettingsChange
-		err := patchSettingsGroup(ctx, conn, "capabilities", etag, protocol.CapabilitySettingsPatch{
-			CatalogSessionID: session, CatalogRevision: revision, Choices: map[string]*bool{id: enabled},
-		}, &change)
+	choices := map[string]*bool{request.Name: request.Enabled}
+	if request.Scope == "global" {
+		_, err := patchSettings[protocol.CapabilitySettingsChange](ctx, conn, "capabilities", request.ETag, protocol.CapabilitySettingsPatch{
+			CatalogSessionID: session, CatalogRevision: request.Revision, Choices: choices,
+		})
 		return ReloadResult{Message: "Saved the global default; reload open sessions to apply it."}, err
 	}
-	choices := protocol.SetNullablePatch(map[string]*bool{id: enabled})
+	selected := protocol.SetNullablePatch(choices)
 	selection := protocol.SelectionPatch{}
-	switch kind {
+	switch request.Kind {
 	case "extensions":
-		selection.Extensions = choices
+		selection.Extensions = selected
 	case "skills":
-		selection.Skills = choices
+		selection.Skills = selected
 	case "instructions":
-		selection.Instructions = choices
+		selection.Instructions = selected
 	case "mcp":
-		selection.MCP = choices
+		selection.MCP = selected
 	default:
 		return ReloadResult{}, fieldError("selection kind")
 	}
 	body := protocol.SessionPatch{Selection: protocol.SetPatch(selection)}
-	if kind == "skills" || kind == "instructions" {
-		body.CatalogRevision = protocol.SetPatch(revision)
+	if request.Kind == "skills" || request.Kind == "instructions" {
+		body.CatalogRevision = protocol.SetPatch(request.Revision)
 	}
-	_, err := patchSession(ctx, conn, session, etag, body)
+	_, err := patchSession(ctx, conn, session, protocol.PatchSessionParams{IfMatch: request.ETag}, body)
 	return ReloadResult{Message: "Saved the session selection; reload the session to apply it."}, err
 }
 
@@ -315,22 +271,7 @@ func SaveMCP(ctx context.Context, conn *Connection, session string, request MCPU
 	var definition *protocol.MCPDefinitionPatch
 	if request.Server != nil {
 		server := request.Server
-		secrets := request.Secrets
-		if secrets.ClearHeaders {
-			secrets.ClearHeaders = false
-			secrets.Headers = map[string]*string{}
-			for _, name := range request.StoredSecrets.Headers {
-				secrets.Headers[name] = nil
-			}
-		}
-		if secrets.ClearEnv {
-			secrets.ClearEnv = false
-			secrets.Env = map[string]*string{}
-			for _, name := range request.StoredSecrets.Env {
-				secrets.Env[name] = nil
-			}
-		}
-		secretPatch, err := secrets.wire()
+		secretPatch, err := request.Secrets.wire(request.StoredSecrets)
 		if err != nil {
 			return ReloadResult{}, err
 		}
@@ -348,10 +289,9 @@ func SaveMCP(ctx context.Context, conn *Connection, session string, request MCPU
 		}
 		setTimeouts(definition, server)
 	}
-	var change protocol.MCPSettingsChange
-	err := patchSettingsGroup(ctx, conn, "mcp", request.ETag, protocol.MCPSettingsPatch{
+	change, err := patchSettings[protocol.MCPSettingsChange](ctx, conn, "mcp", request.ETag, protocol.MCPSettingsPatch{
 		Definitions: protocol.SetPatch(map[string]*protocol.MCPDefinitionPatch{request.Name: definition}),
-	}, &change)
+	})
 	return applicationResult(change.Application), err
 }
 
@@ -373,24 +313,11 @@ func setTimeouts(definition *protocol.MCPDefinitionPatch, server *config.MCPServ
 // SignOutMCP drops an MCP server's OAuth tokens; the server stays saved and
 // asks for a sign-in on its next request.
 func SignOutMCP(ctx context.Context, conn *Connection, name, etag string) error {
-	var change protocol.MCPSettingsChange
-	return patchSettingsGroup(ctx, conn, "mcp", etag, protocol.MCPSettingsPatch{
+	_, err := patchSettings[protocol.MCPSettingsChange](ctx, conn, "mcp", etag, protocol.MCPSettingsPatch{
 		Definitions:        protocol.SetPatch(map[string]*protocol.MCPDefinitionPatch{name: {Secrets: protocol.SetPatch(protocol.MCPSecretsPatch{Oauth: protocol.ClearPatch[any]()})}}),
 		ValidateConnection: protocol.SetPatch(false),
-	}, &change)
-}
-
-// StartMCPSignIn starts the daemon's browser sign-in for one MCP server.
-func StartMCPSignIn(ctx context.Context, conn *Connection, name string) (StartedSignIn, error) {
-	return StartProviderLogin(ctx, conn, "mcp:"+name, "browser", nil)
-}
-
-func mcpAuth(wire protocol.MCPAuth) MCPAuth {
-	auth := MCPAuth{State: wire.State, Account: value(wire.Account), Scope: value(wire.Scope), StepUp: value(wire.StepUp), Reason: value(wire.Reason), Client: value(wire.Client), ClientIssuer: value(wire.ClientIssuer)}
-	if at := value(wire.ExpiresAt); at != "" {
-		auth.ExpiresAt, _ = time.Parse(time.RFC3339, at)
-	}
-	return auth
+	})
+	return err
 }
 
 func nonNil[T any](s []T) []T {
@@ -429,23 +356,16 @@ func applicationResult(application protocol.SettingsApplication) ReloadResult {
 	return result
 }
 
-func PatchUI(ctx context.Context, conn *Connection, patch UIPreferencesPatch) (UIPreferences, error) {
-	if patch.Pinned != nil || patch.Archived != nil {
-		return UIPreferences{}, errors.New("pin and archive are session preferences")
-	}
-	var change protocol.UISettingsChange
-	err := patchSettingsGroup(ctx, conn, "ui", patch.ETag, patch, &change)
+// PatchUI saves the shared ui preferences patch names. The etag is the last
+// observed validator.
+func PatchUI(ctx context.Context, conn *Connection, etag string, patch protocol.UISettingsPatch) (UIPreferences, error) {
+	change, err := patchSettings[protocol.UISettingsChange](ctx, conn, "ui", etag, patch)
 	return uiPreferences(change.Resource.Value, change.Resource.ETag), err
 }
 
 func GetUI(ctx context.Context, conn *Connection) (UIPreferences, error) {
-	var wire protocol.UISettings
 	var etag string
-	err := executeRead(ctx, conn, operation{Name: "read ui settings", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetUISettingsRequest(base)
-	}, Validator: &etag, Policy: readRecovery}, func(data []byte) error {
-		return decodeRequired(data, &wire)
-	})
+	wire, err := requestJSON[protocol.UISettings](ctx, conn, operation{Name: "read ui settings", BuildRequest: protocol.NewGetUISettingsRequest(), Validator: &etag, Policy: readRecovery})
 	return uiPreferences(wire, etag), err
 }
 
@@ -461,37 +381,27 @@ func DismissNotice(ctx context.Context, conn *Connection, id string) (UIPreferen
 		if slices.Contains(ui.DismissedNotices, id) {
 			return ui, nil
 		}
-		var change protocol.UISettingsChange
-		err = patchSettingsGroup(ctx, conn, "ui", ui.ETag, protocol.UISettingsPatch{DismissedNotices: protocol.SetPatch(append(slices.Clip(ui.DismissedNotices), id))}, &change)
+		saved, err := PatchUI(ctx, conn, ui.ETag, protocol.UISettingsPatch{DismissedNotices: protocol.SetPatch(append(slices.Clip(ui.DismissedNotices), id))})
 		if apiErr, stale := errors.AsType[*APIError](err); stale && apiErr.StatusCode == http.StatusPreconditionFailed && attempt == 0 {
 			continue
 		}
-		if err != nil {
-			return UIPreferences{}, err
-		}
-		return uiPreferences(change.Resource.Value, change.Resource.ETag), nil
+		return saved, err
 	}
 }
 
 func uiPreferences(wire protocol.UISettings, etag string) UIPreferences {
-	return UIPreferences{AssistantName: value(wire.AssistantName), LiveOutput: cmp.Or(value(wire.LiveOutput), DefaultLiveOutput), DismissedNotices: wire.DismissedNotices, WebAllow: wire.WebAllow, ProxyAllow: wire.ProxyAllow, Thinking: wire.Thinking, Tools: wire.Tools, ETag: etag}
+	return UIPreferences{
+		AssistantName: value(wire.AssistantName), LiveOutput: cmp.Or(value(wire.LiveOutput), DefaultLiveOutput),
+		Prometheus: wire.Prometheus, PrometheusStatus: value(wire.PrometheusStatus),
+		DismissedNotices: wire.DismissedNotices, WebAllow: wire.WebAllow, ProxyAllow: wire.ProxyAllow,
+		Thinking: wire.Thinking, Tools: wire.Tools, ETag: etag,
+	}
 }
 
 // PatchSessionUI pins or archives one session. Session lists carry no ETag,
 // so a caller without one has the session's current ETag read first.
-func PatchSessionUI(ctx context.Context, conn *Connection, session string, patch UIPreferencesPatch) (UIPreferences, error) {
-	if patch.AssistantName != nil || patch.LiveOutput != nil || patch.Thinking != nil || patch.Tools != nil {
-		return UIPreferences{}, errors.New("only pin and archive are session preferences")
-	}
-	if patch.ETag == "" {
-		current, err := GetSessionConfiguration(ctx, conn, session)
-		if err != nil {
-			return UIPreferences{}, err
-		}
-		patch.ETag = current.ETag
-	}
-	body := protocol.SessionPatch{Preferences: protocol.SetPatch(protocol.PreferencePatch{Pinned: patchIfPresent(patch.Pinned), Archived: patchIfPresent(patch.Archived)})}
-	updated, err := patchSession(ctx, conn, session, patch.ETag, body)
+func PatchSessionUI(ctx context.Context, conn *Connection, session, etag string, patch protocol.PreferencePatch) (UIPreferences, error) {
+	updated, err := patchCurrentSession(ctx, conn, session, protocol.PatchSessionParams{IfMatch: etag}, protocol.SessionPatch{Preferences: protocol.SetPatch(patch)})
 	prefs := UIPreferences{SessionETags: map[string]string{session: updated.ETag}}
 	if updated.Value.Preferences.Pinned {
 		prefs.Pinned = []string{session}
@@ -503,22 +413,12 @@ func PatchSessionUI(ctx context.Context, conn *Connection, session string, patch
 }
 
 func RecordOpen(ctx context.Context, conn *Connection, session string) (UIPreferences, error) {
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return UIPreferences{}, err
 	}
-	var visit protocol.Visit
-	err = executeMutation(ctx, conn, operation{Name: "record session visit", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewRecordVisitRequestWithBody(base, session, id, "application/json", body)
-	}, Body: struct{}{}, Policy: noRecovery}, []int{201, 200}, func(data []byte, _ int) error {
-		if decodeErr := decodeRequired(data, &visit); decodeErr != nil {
-			return decodeErr
-		}
-		if visit.VisitID != id || visit.SessionID != session {
-			return fieldError("visit identity")
-		}
-		return nil
-	})
+	visit, err := requestJSON(ctx, conn, operation{Name: "record session visit", BuildRequest: protocol.NewRecordVisitRequest(session, id), Body: struct{}{}, Policy: noRecovery, Statuses: []int{201, 200}},
+		expect("visit identity", func(visit protocol.Visit) bool { return visit.VisitID == id && visit.SessionID == session }))
 	return UIPreferences{Opens: map[string]int{session: int(visit.Opens)}}, err
 }
 
@@ -629,25 +529,14 @@ type ExtensionSettings struct {
 // GetExtensionSettings reads every declared section, with its fields and
 // their saved values, under the group validator.
 func GetExtensionSettings(ctx context.Context, conn *Connection) (ExtensionSettings, error) {
-	var result ExtensionSettings
-	err := executeRead(ctx, conn, operation{Name: "read extension settings", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetDeclaredSettingsRequest(base)
-	}, Validator: &result.ETag, Policy: readRecovery}, func(data []byte) error {
-		var wire protocol.DeclaredSettings
-		if err := decodeRequired(data, &wire); err != nil {
-			return err
-		}
-		if result.ETag == "" {
-			return fieldError("settings group validator")
+	var etag string
+	return requestAs(ctx, conn, operation{Name: "read extension settings", BuildRequest: protocol.NewGetDeclaredSettingsRequest(), Validator: &etag, Policy: readRecovery}, func(wire protocol.DeclaredSettings) (ExtensionSettings, error) {
+		if etag == "" {
+			return ExtensionSettings{}, fieldError("settings group validator")
 		}
 		sections, err := declaredSettings(wire)
-		result.Sections = sections
-		return err
+		return ExtensionSettings{Sections: sections, ETag: etag}, err
 	})
-	if err != nil {
-		return ExtensionSettings{}, err
-	}
-	return result, nil
 }
 
 // SaveExtensionSetting saves one declared setting: value replaces the saved
@@ -656,9 +545,9 @@ func GetExtensionSettings(ctx context.Context, conn *Connection) (ExtensionSetti
 func SaveExtensionSetting(ctx context.Context, conn *Connection, etag, section, key string, value json.RawMessage) (ExtensionSettings, error) {
 	// A nil value marshals to JSON null, which is how the daemon is asked to
 	// drop the saved value.
-	var change protocol.DeclaredSettingsChange
 	body := protocol.DeclaredSettingsPatch{Values: map[string]map[string]json.RawMessage{section: {key: value}}}
-	if err := patchSettingsGroup(ctx, conn, "extension_settings", etag, body, &change); err != nil {
+	change, err := patchSettings[protocol.DeclaredSettingsChange](ctx, conn, "extension_settings", etag, body)
+	if err != nil {
 		return ExtensionSettings{}, err
 	}
 	sections, err := declaredSettings(change.Resource.Value)
@@ -682,9 +571,6 @@ func declaredSettings(wire protocol.DeclaredSettings) ([]ExtensionSettingsSectio
 		fields := make([]ExtensionSetting, 0, len(section.Fields))
 		for _, field := range section.Fields {
 			kind := SettingKind(field.Kind)
-			if kind != SettingBoolean && kind != SettingInteger && kind != SettingText && kind != SettingLimit && kind != SettingMap && kind != SettingChoices && kind != SettingInfo {
-				return nil, fmtField(field.Key, fieldError("kind"))
-			}
 			declared, err := declaredValue(kind, field.Default)
 			if err != nil {
 				return nil, fmtField(field.Key+" default", err)
@@ -703,45 +589,28 @@ func declaredSettings(wire protocol.DeclaredSettings) ([]ExtensionSettingsSectio
 // declaredValue reads one default or saved value as its kind reads it. The
 // union's null is nothing set.
 func declaredValue(kind SettingKind, raw json.RawMessage) (SettingValue, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return SettingValue{}, nil
+	var value SettingValue
+	var target any
+	switch kind {
+	case SettingBoolean:
+		target = &value.Boolean
+	case SettingMap, SettingChoices:
+		target = &value.Map
+	case SettingText, SettingInfo:
+		target = &value.Text
+	case SettingInteger, SettingLimit:
+		target = &value.Number
+	default:
+		return value, fieldError("kind")
 	}
-	if kind == SettingBoolean {
-		var boolean bool
-		if err := json.Unmarshal(raw, &boolean); err != nil {
-			return SettingValue{}, err
-		}
-		return SettingValue{Boolean: &boolean}, nil
+	if len(raw) == 0 {
+		return value, nil
 	}
-	if kind == SettingMap || kind == SettingChoices {
-		var pairs map[string]string
-		if err := json.Unmarshal(raw, &pairs); err != nil {
-			return SettingValue{}, err
-		}
-		return SettingValue{Map: pairs}, nil
-	}
-	if kind == SettingText || kind == SettingInfo {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return SettingValue{}, err
-		}
-		return SettingValue{Text: &text}, nil
-	}
-	var number int64
-	if err := json.Unmarshal(raw, &number); err != nil {
-		return SettingValue{}, err
-	}
-	return SettingValue{Number: &number}, nil
+	err := json.Unmarshal(raw, target)
+	return value, err
 }
 
-// Pointer adapters make the caller's existing omission or clear intent explicit.
-func patchIfPresent[T any](value *T) protocol.PatchField[T] {
-	if value == nil {
-		return protocol.PatchField[T]{}
-	}
-	return protocol.SetPatch(*value)
-}
-
+// nullablePatch sets a field to value, or clears it when value is nil.
 func nullablePatch[T any](value *T) protocol.NullablePatchField[T] {
 	if value == nil {
 		return protocol.ClearPatch[T]()
@@ -773,39 +642,20 @@ func int64Pointer(value *int) *int64 {
 	return &converted
 }
 
-type SignIn struct {
-	Provider, Label, Detail, Protocol, Kind string
-	Flows                                   []string
-	Fields                                  []FormField
-	Terms                                   *Terms
-}
+// SignIn is a sign-in service the daemon offers.
+type SignIn = protocol.LoginProvider
 
 // Terms is a provider's warning that its sign-in breaks its terms outside its
 // own apps. ID is the notice id its dismissal is saved under.
-type Terms struct {
-	ID, About, Headline string
-	Paragraphs          []string
-}
-type Account struct {
-	Endpoint                                                *string
-	Provider, ID, Label, Detail, Kind, Source, LimitedUntil string
-	// Email and Plan are what the provider reported for a sign-in; empty
-	// when it reported nothing.
-	Email, Plan        string
-	RotatedByProfiles  []string
-	SelectedByProfiles []string
-	Selected           bool
-	// NeedsSignIn marks a saved sign-in the provider no longer accepts; it
-	// works again after signing in again.
-	NeedsSignIn bool
-	// Disabled marks a saved account switched off by the user: it stays
-	// signed in, but no rotation or pin uses it until it is enabled again.
-	Disabled bool
-}
-type SignIns struct {
-	Logins   []SignIn
-	Accounts []Account
-}
+type Terms = protocol.LoginTerms
+
+// Account is a saved sign-in or key. Email and Plan are what the provider
+// reported, nil when it reported nothing.
+type Account = protocol.Account
+
+// SignIns are the sign-ins on offer and the accounts already saved.
+type SignIns = protocol.Auth
+
 type (
 	// StartedSignIn is a sign-in the daemon admitted. Failure is the daemon's
 	// reason when it ended as it started, as a refused client registration
@@ -817,92 +667,52 @@ type (
 	}
 )
 
-func accountValue(w protocol.Account) Account {
-	return Account{Provider: w.Provider, ID: w.ID, Label: w.Label, Detail: w.Detail, Kind: w.Kind, Source: w.Source, Endpoint: w.Endpoint, LimitedUntil: value(w.LimitedUntil), Email: value(w.Email), Plan: value(w.Plan), NeedsSignIn: w.NeedsSignIn, Disabled: w.Enabled != nil && !*w.Enabled, RotatedByProfiles: idsToStrings(w.RotatedByProfiles), Selected: len(w.SelectedByProfiles) > 0, SelectedByProfiles: idsToStrings(w.SelectedByProfiles)}
-}
-
-func idsToStrings(ids []protocol.ID) []string {
-	if len(ids) == 0 {
-		return nil
-	}
-	result := make([]string, len(ids))
-	copy(result, ids)
-	return result
-}
-
 // PutKeyAccount stores a key under a client-generated UUIDv7.
 func PutKeyAccount(ctx context.Context, conn *Connection, provider, endpoint, key, label string) (Account, error) {
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return Account{}, err
 	}
 	body := protocol.KeyAccountRequest{Provider: provider, APIKey: &key, Endpoint: endpoint, Label: optionalText(label)}
-	var result Account
-	err = executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "save API key", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPutKeyAccountRequestWithBody(base, id, "application/json", body)
-	}, Body: body, Policy: noRecovery}, []int{200, 201}, decodeAccount(&result))
-	return result, err
+	return requestAccount(ctx, conn, operation{Name: "save API key", BuildRequest: protocol.NewPutKeyAccountRequest(id), Body: body, Policy: noRecovery, Statuses: []int{http.StatusOK, http.StatusCreated}})
 }
 
 // RenameAccount changes a saved account label; the daemon rejects env accounts.
 func RenameAccount(ctx context.Context, conn *Connection, id, label string) (Account, error) {
-	var result Account
-	err := executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "rename provider account", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPatchAccountRequestWithBody(base, id, "application/merge-patch+json", body)
-	}, Body: protocol.AccountPatch{Label: protocol.SetPatch(label)}, Policy: noRecovery}, []int{200}, decodeAccount(&result))
-	return result, err
+	return requestAccount(ctx, conn, operation{Name: "rename provider account", BuildRequest: protocol.NewPatchAccountRequest(id), Body: protocol.AccountPatch{Label: protocol.SetPatch(label)}, Policy: noRecovery})
 }
 
 // ClearAccountLimit forgets the rate or usage limit recorded against an
 // account and returns the account without it.
 func ClearAccountLimit(ctx context.Context, conn *Connection, id string) (Account, error) {
-	var result Account
-	err := executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "clear provider account limit", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewClearAccountLimitRequest(base, id)
-	}, Policy: noRecovery}, []int{200}, decodeAccount(&result))
-	return result, err
+	return requestAccount(ctx, conn, operation{Name: "clear provider account limit", BuildRequest: protocol.NewClearAccountLimitRequest(id), Policy: noRecovery})
 }
 
-// decodeAccount reads an account response into result.
-func decodeAccount(result *Account) func([]byte, int) error {
-	return func(data []byte, _ int) error {
-		var wire protocol.Account
-		if err := decodeRequired(data, &wire); err != nil {
-			return err
-		}
-		*result = accountValue(wire)
-		return nil
-	}
+func requestAccount(ctx context.Context, conn *Connection, op operation) (Account, error) {
+	op.Capability = "provider_auth"
+	return requestJSON[Account](ctx, conn, op)
 }
 
 func SignInList(ctx context.Context, conn *Connection) (SignIns, error) {
-	var result SignIns
-	err := executeRead(ctx, conn, operation{Capability: "provider_auth", Name: "list provider accounts", BuildRequest: func(base string, body io.Reader) (*http.Request, error) { return protocol.NewGetAuthRequest(base) }, Policy: readRecovery}, func(data []byte) error {
-		var w protocol.Auth
-		if err := json.Unmarshal(data, &w); err != nil {
-			return err
+	return requestJSON[SignIns](ctx, conn, operation{Capability: "provider_auth", Name: "list provider accounts", BuildRequest: protocol.NewGetAuthRequest(), Policy: readRecovery})
+}
+
+// requestLogin reads the login id and its validator. The id alone matches the
+// answer: a resolver may show a provider other than the one asked for, such as
+// an editor server's origin for its full URL.
+func requestLogin(ctx context.Context, conn *Connection, id string, op operation) (SignInStatus, error) {
+	var etag string
+	op.Capability, op.Validator, op.Timeout = "provider_auth", &etag, signInTimeout
+	return requestAs(ctx, conn, op, func(wire protocol.Login) (SignInStatus, error) {
+		if wire.ID != id {
+			return SignInStatus{}, fieldError("login identity")
 		}
-		if w.Providers == nil || w.Accounts == nil {
-			return fieldError("auth")
-		}
-		result = SignIns{Logins: []SignIn{}, Accounts: []Account{}}
-		for _, p := range w.Providers {
-			login := SignIn{Provider: p.ID, Label: p.Label, Detail: p.Detail, Kind: p.Kind, Flows: p.Flows, Fields: p.Fields}
-			if t := p.Terms; t != nil {
-				login.Terms = &Terms{ID: t.ID, About: t.About, Headline: t.Headline, Paragraphs: t.Paragraphs}
-			}
-			result.Logins = append(result.Logins, login)
-		}
-		for _, a := range w.Accounts {
-			result.Accounts = append(result.Accounts, accountValue(a))
-		}
-		return nil
+		return loginValue(wire, etag)
 	})
-	return result, err
 }
 
 func loginValue(w protocol.Login, etag string) (SignInStatus, error) {
-	if w.ID == "" || etag == "" || w.Accounts == nil {
+	if etag == "" {
 		return SignInStatus{}, fieldError("login")
 	}
 	switch w.State {
@@ -918,12 +728,9 @@ func loginValue(w protocol.Login, etag string) (SignInStatus, error) {
 			return SignInStatus{}, fieldError("login URL")
 		}
 	}
-	r := SignInStatus{State: w.State, Message: w.Progress, ETag: etag, Instructions: value(w.Instructions), URL: value(w.URL), Accounts: []Account{}}
+	r := SignInStatus{State: w.State, Message: w.Progress, ETag: etag, Instructions: value(w.Instructions), URL: value(w.URL), Accounts: w.Accounts}
 	if w.Failure != nil {
 		r.Message = w.Failure.Detail
-	}
-	for _, a := range w.Accounts {
-		r.Accounts = append(r.Accounts, accountValue(a))
 	}
 	return r, nil
 }
@@ -935,9 +742,7 @@ const signInTimeout = 70 * time.Second
 // StartSignInWithID retains the same admitted intent when a transport failure is retried.
 func StartSignInWithID(ctx context.Context, conn *Connection, id, provider, flow string, values map[string]json.RawMessage) (StartedSignIn, error) {
 	body := protocol.LoginRequest{Provider: provider, Flow: optionalText(flow), Values: nonNilMap(values)}
-	return startSignIn(ctx, conn, id, "start provider login", body, func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewCreateLoginRequestWithBody(base, id, "application/json", body)
-	})
+	return startSignIn(ctx, conn, id, "start provider login", body, protocol.NewCreateLoginRequest(id))
 }
 
 // StartEditorServerSignIn starts the browser sign-in of the MCP server an ACP
@@ -945,73 +750,53 @@ func StartSignInWithID(ctx context.Context, conn *Connection, id, provider, flow
 // client never sees. It is followed and cancelled at /auth/logins like any
 // other sign-in.
 func StartEditorServerSignIn(ctx context.Context, conn *Connection, sessionID, server string) (StartedSignIn, error) {
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return StartedSignIn{}, err
 	}
 	body := protocol.ACPMCPSignInRequest{Server: server, Flow: new("browser")}
-	return startSignIn(ctx, conn, id, "start editor MCP server sign-in", body, func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewStartACPMCPSignInRequestWithBody(base, sessionID, id, "application/json", body)
-	})
+	return startSignIn(ctx, conn, id, "start editor MCP server sign-in", body, protocol.NewStartACPMCPSignInRequest(sessionID, id))
 }
 
 // SignOutEditorServer drops the sign-in the MCP server an ACP session's
 // editor supplied as server uses: the one for the session's workspace and the
 // server's URL, which the client never sees.
 func SignOutEditorServer(ctx context.Context, conn *Connection, sessionID, server string) error {
-	return executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "sign out of editor MCP server", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewSignOutACPMCPServerRequest(base, sessionID, server)
-	}, Policy: authRecovery}, []int{204}, func([]byte, int) error { return nil })
+	return requestDone(ctx, conn, operation{Capability: "provider_auth", Name: "sign out of editor MCP server", BuildRequest: protocol.NewSignOutACPMCPServerRequest(sessionID, server), Policy: authRecovery})
 }
 
 // startSignIn admits login id with the request build makes for body, and
 // resolves an uncertain answer by reading the login back rather than
 // starting another.
-func startSignIn(ctx context.Context, conn *Connection, id, name string, body any, build func(string, io.Reader) (*http.Request, error)) (StartedSignIn, error) {
-	result := StartedSignIn{ID: id}
+func startSignIn(ctx context.Context, conn *Connection, id, name string, body any, build protocol.RequestBuilder) (StartedSignIn, error) {
+	started := StartedSignIn{ID: id}
 	frozen, err := json.Marshal(body)
 	if err != nil {
-		return result, err
+		return started, err
 	}
-	op := operation{Capability: "provider_auth", Name: name, BuildRequest: build, Body: json.RawMessage(frozen), Validator: &result.ETag, Policy: noRecovery, Timeout: signInTimeout}
+	op := operation{Name: name, BuildRequest: build, Body: json.RawMessage(frozen), Policy: noRecovery, Statuses: []int{http.StatusCreated, http.StatusOK}}
 	for attempt := range 2 {
-		err = submitSignInAttempt(ctx, conn, op, id, &result)
-		if err == nil {
-			return result, nil
+		status, err := requestLogin(ctx, conn, id, op)
+		if err != nil {
+			if !canRetryUncertainSignIn(ctx, err) {
+				return started, err
+			}
+			var lookupErr error
+			status, lookupErr = PollSignIn(ctx, conn, id)
+			if api, ok := errors.AsType[*APIError](lookupErr); ok && api.StatusCode == http.StatusGone {
+				return started, lookupErr
+			}
+			if lookupErr != nil {
+				if attempt == 1 {
+					return started, err
+				}
+				continue
+			}
 		}
-		if !canRetryUncertainSignIn(ctx, err) {
-			return result, err
-		}
-		resolved, resolveErr := resolveUncertainSignIn(ctx, conn, id, &result)
-		if resolved {
-			return result, resolveErr
-		}
-		if attempt == 1 {
-			return result, err
-		}
+		started.URL, started.ETag, started.Failure = status.URL, status.ETag, failureOf(status)
+		return started, nil
 	}
 	panic("unreachable login retry budget")
-}
-
-// submitSignInAttempt starts the login and matches the answer on its id: a
-// resolver may show a provider other than the one asked for, such as an
-// editor server's origin for its full URL.
-func submitSignInAttempt(ctx context.Context, conn *Connection, op operation, id string, result *StartedSignIn) error {
-	return executeMutation(ctx, conn, op, []int{201, 200}, func(data []byte, _ int) error {
-		var wire protocol.Login
-		if decodeErr := json.Unmarshal(data, &wire); decodeErr != nil {
-			return decodeErr
-		}
-		if wire.ID != id {
-			return fieldError("login identity")
-		}
-		status, loginErr := loginValue(wire, result.ETag)
-		if loginErr != nil {
-			return loginErr
-		}
-		result.URL, result.Failure = status.URL, failureOf(status)
-		return nil
-	})
 }
 
 // failureOf is why a sign-in that ended did not complete, or "" for one
@@ -1031,81 +816,35 @@ func canRetryUncertainSignIn(ctx context.Context, err error) bool {
 	return ctx == nil || ctx.Err() == nil
 }
 
-func resolveUncertainSignIn(ctx context.Context, conn *Connection, id string, result *StartedSignIn) (bool, error) {
-	status, lookupErr := PollSignIn(ctx, conn, id)
-	if lookupErr == nil {
-		result.URL, result.ETag, result.Failure = status.URL, status.ETag, failureOf(status)
-		return true, nil
-	}
-	if api, ok := errors.AsType[*APIError](lookupErr); ok && api.StatusCode == http.StatusGone {
-		return true, lookupErr
-	}
-	return false, nil
-}
-
 func PollSignIn(ctx context.Context, conn *Connection, id string) (SignInStatus, error) {
-	var result SignInStatus
-	var etag string
-	err := executeRead(ctx, conn, operation{Capability: "provider_auth", Name: "read provider login", BuildRequest: func(base string, body io.Reader) (*http.Request, error) { return protocol.NewGetLoginRequest(base, id) }, Validator: &etag, Policy: readRecovery, Timeout: signInTimeout}, func(data []byte) error {
-		var w protocol.Login
-		if err := json.Unmarshal(data, &w); err != nil {
-			return err
-		}
-		if w.ID != id {
-			return fieldError("login identity")
-		}
-		var err error
-		result, err = loginValue(w, etag)
-		return err
-	})
-	return result, err
+	return requestLogin(ctx, conn, id, operation{Name: "read provider login", BuildRequest: protocol.NewGetLoginRequest(id), Policy: readRecovery})
 }
 
 func SignInInput(ctx context.Context, conn *Connection, id, input, etag string) error {
-	headers, err := observedHeaders(etag)
-	if err != nil {
-		return err
-	}
-	var next string
-	return executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "answer provider login", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewAnswerLoginRequestWithBody(base, id, &protocol.AnswerLoginParams{IfMatch: etag}, "application/merge-patch+json", body)
-	}, Body: protocol.LoginPatch{Response: protocol.SetPatch(input)}, Headers: headers, Validator: &next, Policy: noRecovery, Timeout: signInTimeout}, []int{200}, func(data []byte, _ int) error {
-		var w protocol.Login
-		if err := json.Unmarshal(data, &w); err != nil {
-			return err
-		}
-		_, err := loginValue(w, next)
-		return err
-	})
+	_, err := requestLogin(ctx, conn, id, operation{Name: "answer provider login", BuildRequest: protocol.NewAnswerLoginRequest(id, &protocol.AnswerLoginParams{IfMatch: etag}), Body: protocol.LoginPatch{Response: protocol.SetPatch(input)}, Policy: noRecovery})
+	return err
 }
 
 func CancelSignIn(ctx context.Context, conn *Connection, id string) error {
-	return executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "cancel provider login", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewCancelLoginRequest(base, id)
-	}, Policy: noRecovery, Timeout: signInTimeout}, []int{204}, func([]byte, int) error { return nil })
+	return requestDone(ctx, conn, operation{Capability: "provider_auth", Name: "cancel provider login", BuildRequest: protocol.NewCancelLoginRequest(id), Policy: noRecovery, Timeout: signInTimeout})
 }
 
-func SelectProfileAccount(ctx context.Context, conn *Connection, profile string, account Account, profiles config.Profiles, clearKey bool) error {
+func SelectProfileAccount(ctx context.Context, conn *Connection, profile string, account Account, profiles config.Profiles) error {
 	saved, ok := profiles.Providers[profile]
 	if !ok || saved.Extension != account.Provider {
 		return errors.New("select a profile for this account provider")
 	}
 	saved.AccountID = &account.ID
 	saved.AccountIDs = nil
-	if clearKey {
-		return SaveSignedInProvider(ctx, conn, profile, saved, profiles.ETag, false)
-	}
-	return SaveProvider(ctx, conn, profile, saved, profiles.ETag)
+	return SaveProvider(ctx, conn, profile, saved, profiles.ETag, false)
 }
 
 func RemoveAccount(ctx context.Context, conn *Connection, id string) error {
-	return executeMutation(ctx, conn, operation{Capability: "provider_auth", Name: "remove provider account", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewDeleteAccountRequest(base, id)
-	}, Policy: noRecovery}, []int{204}, func([]byte, int) error { return nil })
+	return requestDone(ctx, conn, operation{Capability: "provider_auth", Name: "remove provider account", BuildRequest: protocol.NewDeleteAccountRequest(id), Policy: noRecovery})
 }
 
 func StartProviderLogin(ctx context.Context, conn *Connection, provider, flow string, values map[string]json.RawMessage) (StartedSignIn, error) {
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return StartedSignIn{}, err
 	}
@@ -1136,16 +875,7 @@ type MCPSecretNames struct {
 // is "none" until the server asks for a sign-in, then "needs_sign_in",
 // "signed_in" or "signed_out"; StepUp names a wider scope a signed-in
 // server asked for. Tokens never reach the client.
-type MCPAuth struct {
-	State, Account, Scope, StepUp, Reason, Client, ClientIssuer string
-	ExpiresAt                                                   time.Time
-}
-
-// SignInNeeded reports whether the server asks the user to sign in, or to
-// sign in again for more access.
-func (a MCPAuth) SignInNeeded() bool {
-	return a.State == "needs_sign_in" || a.State == "signed_out" || a.StepUp != ""
-}
+type MCPAuth = protocol.MCPAuth
 
 // Any reports whether the server has any secret saved.
 func (n MCPSecretNames) Any() bool {
@@ -1163,15 +893,23 @@ type MCPSecretsPatch struct {
 	ClearEnv          bool
 }
 
-func (patch MCPSecretsPatch) wire() (protocol.MCPSecretsPatch, error) {
+// wire is the patch the daemon takes. It names every stored secret a Clear flag
+// removes.
+func (patch MCPSecretsPatch) wire(stored MCPSecretNames) (protocol.MCPSecretsPatch, error) {
 	var fields protocol.MCPSecretsPatch
-	if patch.BearerToken != nil && patch.RemoveBearerToken || patch.Headers != nil && patch.ClearHeaders || patch.Env != nil && patch.ClearEnv {
+	switch {
+	case patch.BearerToken != nil && patch.RemoveBearerToken:
 		return fields, errors.New("secret patch cannot replace and clear the same field")
-	}
-	if patch.BearerToken != nil {
+	case patch.BearerToken != nil:
 		fields.BearerToken = protocol.SetNullablePatch(*patch.BearerToken)
-	} else if patch.RemoveBearerToken {
+	case patch.RemoveBearerToken:
 		fields.BearerToken = protocol.ClearPatch[string]()
+	}
+	if patch.ClearHeaders {
+		patch.Headers = removals(stored.Headers)
+	}
+	if patch.ClearEnv {
+		patch.Env = removals(stored.Env)
 	}
 	if patch.Headers != nil {
 		fields.Headers = protocol.SetPatch(patch.Headers)
@@ -1182,6 +920,14 @@ func (patch MCPSecretsPatch) wire() (protocol.MCPSecretsPatch, error) {
 	return fields, nil
 }
 
+func removals(names []string) map[string]*string {
+	removed := make(map[string]*string, len(names))
+	for _, name := range names {
+		removed[name] = nil
+	}
+	return removed
+}
+
 type CapabilityCatalog struct {
 	Workspace, Revision string
 	Extensions          map[string]bool
@@ -1190,18 +936,10 @@ type CapabilityCatalog struct {
 	Commands            []SessionCommand
 	Pages               []*PageDocument
 }
-type CatalogCandidate struct {
-	Description, ResolvedSource, PreferenceKey, Diagnostic, ShadowedBy *string
-	GlobalPreference, SessionOverride                                  *bool
-	ID, Kind, Title, Source                                            string
-	Valid, EffectiveEnabled, Eligible, Quarantined                     bool
-	Dependencies                                                       []string
-	Extension                                                          *protocol.ExtensionMetadata
-}
-type CatalogCapabilityRequest struct {
-	Revision, ID, Kind, Scope, ETag string
-	Enabled                         *bool
-}
+
+// CatalogCandidate is an installed capability. Its Kind is the plural name a
+// session's selection files it under.
+type CatalogCandidate = protocol.CatalogCandidate
 
 type CatalogDiscoveryError struct{ Code, Detail string }
 
@@ -1212,148 +950,114 @@ func GetCapabilityCatalog(ctx context.Context, conn *Connection, session string)
 }
 
 func readCapabilityCatalog(ctx context.Context, conn *Connection, session string, withDiscovery bool) (CapabilityCatalog, error) {
-	var result CapabilityCatalog
-	result.Extensions = map[string]bool{}
-	result.Candidates = []CatalogCandidate{}
-	result.Commands = []SessionCommand{}
-	params := protocol.GetCatalogParams{Limit: new(int64(200))}
 	state := catalogPageState{
-		withDiscovery:  withDiscovery,
-		first:          true,
-		seenCandidates: map[string]bool{},
-		seenCommands:   map[string]bool{},
-		seenTokens:     map[string]bool{},
+		result:        CapabilityCatalog{Extensions: map[string]bool{}, Candidates: []CatalogCandidate{}, Commands: []SessionCommand{}},
+		withDiscovery: withDiscovery, seenCandidates: map[string]bool{}, seenCommands: map[string]bool{}, seenTokens: map[string]bool{},
 	}
+	params := protocol.GetCatalogParams{Limit: new(int64(200))}
 	for {
-		var catalog protocol.Catalog
-		err := executeRead(ctx, conn, operation{Capability: "catalog", Name: "read session catalog", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewGetCatalogRequest(base, session, &params)
-		}, Policy: readRecovery}, func(data []byte) error {
-			return decodeRequired(data, &catalog)
-		})
+		catalog, err := requestJSON[protocol.Catalog](ctx, conn, operation{Capability: "catalog", Name: "read session catalog", BuildRequest: protocol.NewGetCatalogRequest(session, &params), Policy: readRecovery})
 		if err != nil {
 			return CapabilityCatalog{}, err
 		}
-		if err := state.validatePage(catalog, &result); err != nil {
+		if err := state.validatePage(catalog); err != nil {
 			return CapabilityCatalog{}, err
 		}
 		if withDiscovery {
-			state.mergeDiscovery(catalog, &result)
+			state.mergeDiscovery(catalog)
 		}
-		if err := state.mergeCommandsAndPages(catalog, &result); err != nil {
+		if err := state.mergeCommandsAndPages(catalog); err != nil {
 			return CapabilityCatalog{}, err
 		}
-		next, ok := state.nextToken(catalog)
-		if !ok {
-			break
+		if params.Next = state.nextToken(catalog); params.Next == nil {
+			return state.result, nil
 		}
-		params.Next = new(next)
 	}
-	return result, nil
 }
 
+// catalogPageState accumulates a session's catalog while its pages are read.
 type catalogPageState struct {
-	withDiscovery  bool
-	first          bool
-	loadedSeen     bool
-	loadedRevision *string
+	result         CapabilityCatalog
+	first          *protocol.Catalog
 	seenCandidates map[string]bool
 	seenCommands   map[string]bool
 	seenTokens     map[string]bool
 	pending        []string
+	withDiscovery  bool
 }
 
-func (s *catalogPageState) validatePage(catalog protocol.Catalog, result *CapabilityCatalog) error {
-	if catalog.Loaded.Commands == nil || (catalog.Discovery == nil) != (catalog.DiscoveryFailure != nil) {
+func (s *catalogPageState) validatePage(catalog protocol.Catalog) error {
+	discovery, failure := catalog.Discovery, catalog.DiscoveryFailure
+	if catalog.Loaded.Commands == nil || (discovery == nil) != (failure != nil) {
 		return fieldError("catalog")
 	}
-	if err := s.validateDiscovery(catalog, result); err != nil {
-		return err
-	}
-	return s.validateLoadedRevision(catalog.Loaded.Revision)
-}
-
-func (s *catalogPageState) validateDiscovery(catalog protocol.Catalog, result *CapabilityCatalog) error {
-	if catalog.DiscoveryFailure != nil {
-		if catalog.DiscoveryFailure.Code == "" || catalog.DiscoveryFailure.Detail == "" {
-			return fieldError("catalog discovery failure")
-		}
-		if s.withDiscovery || catalog.Loaded.Revision == nil {
-			return &CatalogDiscoveryError{Code: catalog.DiscoveryFailure.Code, Detail: catalog.DiscoveryFailure.Detail}
+	if failure != nil {
+		if err := catalogFailure(*failure, s.withDiscovery || catalog.Loaded.Revision == nil); err != nil {
+			return err
 		}
 	}
-	if !s.withDiscovery {
-		return nil
-	}
-	if catalog.Discovery.Revision == "" || catalog.Discovery.Candidates == nil {
+	if s.withDiscovery && (discovery.Revision == "" || discovery.Candidates == nil) {
 		return fieldError("catalog discovery")
 	}
-	if s.first {
-		result.Workspace, result.Revision = catalog.Discovery.Workspace, catalog.Discovery.Revision
-		s.first = false
+	if s.first == nil {
+		s.first = &catalog
+		if s.withDiscovery {
+			s.result.Workspace, s.result.Revision = discovery.Workspace, discovery.Revision
+		}
 		return nil
 	}
-	if result.Revision != catalog.Discovery.Revision {
-		return &APIError{StatusCode: 409, Code: "catalog_changed", Message: "the catalog changed during paging; refresh it"}
+	if s.withDiscovery && s.result.Revision != discovery.Revision {
+		return &APIError{StatusCode: http.StatusConflict, Code: protocol.ProblemCatalogChanged, Message: "the catalog changed during paging; refresh it"}
+	}
+	return expect("loaded catalog revision", s.sameLoadedRevision)(catalog)
+}
+
+// catalogFailure is why discovery failed, when the caller needs what it finds.
+func catalogFailure(failure protocol.SafeReason, needed bool) error {
+	switch {
+	case failure.Code == "" || failure.Detail == "":
+		return fieldError("catalog discovery failure")
+	case needed:
+		return &CatalogDiscoveryError{Code: failure.Code, Detail: failure.Detail}
 	}
 	return nil
 }
 
-func (s *catalogPageState) validateLoadedRevision(revision *string) error {
-	if !s.loadedSeen {
-		s.loadedRevision, s.loadedSeen = revision, true
-		return nil
-	}
-	if (s.loadedRevision == nil) != (revision == nil) || value(s.loadedRevision) != value(revision) {
-		return fieldError("loaded catalog revision")
-	}
-	return nil
+func (s *catalogPageState) sameLoadedRevision(catalog protocol.Catalog) bool {
+	first, loaded := s.first.Loaded.Revision, catalog.Loaded.Revision
+	return (first == nil) == (loaded == nil) && value(first) == value(loaded)
 }
 
-func (s *catalogPageState) mergeDiscovery(catalog protocol.Catalog, result *CapabilityCatalog) {
+func (s *catalogPageState) mergeDiscovery(catalog protocol.Catalog) {
 	for _, candidate := range catalog.Discovery.Candidates {
 		if s.seenCandidates[candidate.ID] {
 			continue
 		}
 		s.seenCandidates[candidate.ID] = true
-		description := candidate.Description
-		item := CatalogCandidate{ID: candidate.ID, Kind: catalogKind(candidate.Kind), Title: candidate.Title, Source: candidate.Source, Description: &description, ResolvedSource: candidate.ResolvedSource, PreferenceKey: candidate.PreferenceKey, Diagnostic: nil, ShadowedBy: candidate.ShadowedBy, GlobalPreference: candidate.GlobalPreference, SessionOverride: candidate.SessionOverride, Valid: candidate.Valid, EffectiveEnabled: candidate.EffectiveEnabled, Eligible: candidate.Eligible, Quarantined: candidate.Quarantined, Dependencies: candidate.Dependencies, Extension: candidate.Extension}
-		if candidate.Diagnostic != nil {
-			detail := candidate.Diagnostic.Detail
-			item.Diagnostic = &detail
-		}
 		if candidate.Kind == "extension" {
-			result.Extensions[candidate.ID] = candidate.EffectiveEnabled
+			s.result.Extensions[candidate.ID] = candidate.EffectiveEnabled
 		}
-		result.Candidates = append(result.Candidates, item)
+		candidate.Kind = catalogKind(candidate.Kind)
+		s.result.Candidates = append(s.result.Candidates, candidate)
 	}
 	for _, reason := range catalog.Discovery.Diagnostics {
-		result.Diagnostics = append(result.Diagnostics, reason.Detail)
+		s.result.Diagnostics = append(s.result.Diagnostics, reason.Detail)
 	}
 }
 
-func (s *catalogPageState) mergeCommandsAndPages(catalog protocol.Catalog, result *CapabilityCatalog) error {
-	commands := make([]SessionCommand, 0, len(catalog.Loaded.Commands)+len(catalog.NativeCommands))
+func (s *catalogPageState) mergeCommandsAndPages(catalog protocol.Catalog) error {
+	declared := catalog.Loaded.Commands
 	if catalog.Loaded.Revision == nil {
-		for _, declared := range catalog.NativeCommands {
-			command, err := decodeSessionCommand(declared)
-			if err != nil {
-				return err
-			}
-			commands = append(commands, command)
-		}
+		declared = slices.Concat(catalog.NativeCommands, declared)
 	}
-	for _, raw := range catalog.Loaded.Commands {
+	for _, raw := range declared {
 		command, err := decodeSessionCommand(raw)
 		if err != nil {
 			return err
 		}
-		commands = append(commands, command)
-	}
-	for _, command := range commands {
 		if !s.seenCommands[command.ID] {
 			s.seenCommands[command.ID] = true
-			result.Commands = append(result.Commands, command)
+			s.result.Commands = append(s.result.Commands, command)
 		}
 	}
 	for _, page := range catalog.Pages {
@@ -1361,12 +1065,12 @@ func (s *catalogPageState) mergeCommandsAndPages(catalog protocol.Catalog, resul
 		if err != nil {
 			return err
 		}
-		result.Pages = append(result.Pages, converted)
+		s.result.Pages = append(s.result.Pages, converted)
 	}
 	return nil
 }
 
-func (s *catalogPageState) nextToken(catalog protocol.Catalog) (string, bool) {
+func (s *catalogPageState) nextToken(catalog protocol.Catalog) *string {
 	nextPages := []*string{catalog.Loaded.Next}
 	if s.withDiscovery {
 		nextPages = append(nextPages, catalog.Discovery.Next)
@@ -1378,15 +1082,11 @@ func (s *catalogPageState) nextToken(catalog protocol.Catalog) (string, bool) {
 		}
 	}
 	if len(s.pending) == 0 {
-		return "", false
+		return nil
 	}
-	token := s.pending[0]
+	token := &s.pending[0]
 	s.pending = s.pending[1:]
-	return token, true
-}
-
-func SetCatalogCapability(ctx context.Context, conn *Connection, session string, request CatalogCapabilityRequest) (ReloadResult, error) {
-	return setSelection(ctx, conn, session, request.Kind, request.ID, request.Revision, request.Scope, request.ETag, request.Enabled)
+	return token
 }
 
 func catalogKind(kind string) string {
@@ -1416,13 +1116,18 @@ type Model struct {
 type EffortResult struct {
 	Effort, Message, ETag, DefaultEffort, DefaultEffortSource string
 	Available                                                 []string
+	Pending                                                   *PendingSwitch
 }
 type CompactAtResult struct {
 	ContextWindow *int64
 	Message, ETag string
 }
 type (
-	ModelSelection        struct{ Provider, Model, Protocol, Effort, ETag, DefaultETag, CyberAccess string }
+	ModelSelection struct {
+		// Profiles are the saved profiles once the default is saved too.
+		Profiles                                                   *config.Profiles
+		Provider, Model, Protocol, Effort, Tier, ETag, CyberAccess string
+	}
 	ModelSelectionRequest struct {
 		CyberAccess                                    *string // nil leaves mode implicit; empty explicitly selects Standard.
 		Model, Provider, Effort, ETag, AttachmentToken string
@@ -1432,11 +1137,8 @@ type (
 type ModelChangeRequest struct {
 	CyberAccess                                *string
 	Model, Provider, Effort, ETag, DefaultETag string
-	MakeDefault                                bool
-}
-type ModelContextCapRequest struct {
-	Model, ETag string
-	Enabled     bool
+	// SaveEffort also saves the reasoning on the profile.
+	SaveEffort bool
 }
 
 // ModelCapsRequest changes what is saved for one model in one write: raise its
@@ -1451,33 +1153,11 @@ type ModelCapsRequest struct {
 // PatchSessionEffort changes only the saved reasoning choice for one session.
 // An ACP attachment token may authorize this model-scoped setting.
 func PatchSessionEffort(ctx context.Context, conn *Connection, id, effort, token string) (SessionConfiguration, error) {
-	configuration, err := GetSessionConfiguration(ctx, conn, id)
-	if err != nil {
-		return SessionConfiguration{}, err
-	}
-	headers, err := observedHeaders(configuration.ETag)
-	if err != nil {
-		return SessionConfiguration{}, err
-	}
-	if token != "" {
-		headers.Set("Albedo-Attachment-Token", token)
-	}
-	return patchSessionWithHeaders(ctx, conn, id, headers, protocol.SessionPatch{Effort: protocol.SetNullablePatch(effort)})
+	return patchCurrentSession(ctx, conn, id, protocol.PatchSessionParams{AlbedoAttachmentToken: optionalText(token)}, protocol.SessionPatch{Effort: protocol.SetNullablePatch(effort)})
 }
 
 func PatchSessionContextWindow(ctx context.Context, conn *Connection, id string, tokens *int, token string) (SessionConfiguration, error) {
-	configuration, err := GetSessionConfiguration(ctx, conn, id)
-	if err != nil {
-		return SessionConfiguration{}, err
-	}
-	headers, err := observedHeaders(configuration.ETag)
-	if err != nil {
-		return SessionConfiguration{}, err
-	}
-	if token != "" {
-		headers.Set("Albedo-Attachment-Token", token)
-	}
-	return patchSessionWithHeaders(ctx, conn, id, headers, protocol.SessionPatch{ContextWindow: nullablePatch(int64Pointer(tokens))})
+	return patchCurrentSession(ctx, conn, id, protocol.PatchSessionParams{AlbedoAttachmentToken: optionalText(token)}, protocol.SessionPatch{ContextWindow: nullablePatch(int64Pointer(tokens))})
 }
 
 func ListProfileModels(ctx context.Context, conn *Connection, profile config.Settings) ([]Model, error) {
@@ -1533,30 +1213,20 @@ func (c *ChatClient) ModelMetadata(ctx context.Context, profile, id string) (Ses
 }
 
 func ListModels(ctx context.Context, conn *Connection, provider, endpoint string) ([]Model, error) {
-	params := protocol.ListModelsParams{Provider: &provider}
-	if endpoint != "" {
-		params.Endpoint = &endpoint
-	}
-	return listModels(ctx, conn, params)
+	return listModels(ctx, conn, protocol.ListModelsParams{Provider: &provider, Endpoint: optionalText(endpoint)})
 }
 
 func listModels(ctx context.Context, conn *Connection, params protocol.ListModelsParams) ([]Model, error) {
 	result := []Model{}
 	params.Limit = new(int64(200))
-	err := walkPages(func(next *string) (protocol.ModelPage, *string, error) {
-		params.Next = next
-		var page protocol.ModelPage
-		pageErr := executeRead(ctx, conn, operation{Name: "list models", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewListModelsRequest(base, &params)
-		}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &page) })
-		return page, page.Next, pageErr
-	}, func(page protocol.ModelPage) error {
-		if page.Items == nil {
-			return fieldError("models")
+	op := operation{Name: "list models", BuildRequest: protocol.NewListModelsRequest(&params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.ModelPage) *string { return page.Next }) {
+		if err != nil {
+			return nil, err
 		}
 		for _, row := range page.Items {
-			if row.ID == "" || row.Efforts == nil {
-				return fieldError("model")
+			if row.ID == "" {
+				return nil, fieldError("model")
 			}
 			model := Model{DefaultEffortSource: value(row.DefaultEffortSource), DefaultEffort: value(row.DefaultEffort), ID: row.ID, Label: row.Label, Listed: true, Efforts: row.Efforts, Input: row.InputModalities, Context: int(value(row.DefaultContextTokens)), MaxContext: int(value(row.MaxContextTokens)), Output: int(value(row.MaxOutputTokens)), Raised: row.Raised, CompactAt: int(value(row.CompactAt))}
 			if row.CyberAccess != nil {
@@ -1564,10 +1234,6 @@ func listModels(ctx context.Context, conn *Connection, params protocol.ListModel
 			}
 			result = append(result, model)
 		}
-		return nil
-	}, "model page cursor")
-	if err != nil {
-		return nil, err
 	}
 	return result, nil
 }
@@ -1586,44 +1252,35 @@ func SelectModel(ctx context.Context, conn *Connection, id string, request Model
 	if request.Effort != "" {
 		body.Effort = protocol.SetNullablePatch(request.Effort)
 	}
-	headers, err := observedHeaders(request.ETag)
-	if err != nil {
-		return ModelSelection{}, err
-	}
-	if request.AttachmentToken != "" {
-		headers.Set("Albedo-Attachment-Token", request.AttachmentToken)
-	}
-	session, err := patchSessionWithHeaders(ctx, conn, id, headers, body)
-	return ModelSelection{Provider: value(session.Value.ProviderProfile), Model: value(session.Value.Model), Effort: value(session.Value.Effort), CyberAccess: value(session.Value.CyberAccess), ETag: session.ETag}, err
+	session, err := patchSession(ctx, conn, id, protocol.PatchSessionParams{IfMatch: request.ETag, AlbedoAttachmentToken: optionalText(request.AttachmentToken)}, body)
+	return ModelSelection{Provider: value(session.Value.ProviderProfile), Model: value(session.Value.Model), Effort: value(session.Value.Effort), Tier: value(session.Value.Tier), CyberAccess: value(session.Value.CyberAccess), ETag: session.ETag}, err
 }
 
+// ChangeModel switches the session, then has new sessions start on the same
+// profile and model. When only the second step fails, the returned selection
+// is the session's new one.
 func ChangeModel(ctx context.Context, conn *Connection, id string, request ModelChangeRequest) (ModelSelection, error) {
-	if request.MakeDefault && request.DefaultETag == "" {
-		return ModelSelection{}, fieldError("provider settings validator")
-	}
 	selection, err := SelectModel(ctx, conn, id, ModelSelectionRequest{Model: request.Model, Provider: request.Provider, Effort: request.Effort, ETag: request.ETag, CyberAccess: request.CyberAccess})
 	if err != nil {
 		return selection, err
 	}
-	if request.MakeDefault {
-		profileChange := protocol.ProviderProfilePatch{Model: protocol.SetPatch(selection.Model)}
-		// Inherit follows the existing profile choice. Saving the model must
-		// not turn that choice into a new reasoning override.
-		if selection.Effort != "inherit" {
-			profileChange.Effort = nullablePatch(optionalText(selection.Effort))
-		}
-		var change protocol.ProviderSettingsChange
-		saveErr := patchSettingsGroup(ctx, conn, "providers", request.DefaultETag, protocol.ProviderSettingsPatch{Profiles: protocol.SetPatch(map[string]*protocol.ProviderProfilePatch{selection.Provider: &profileChange})}, &change)
-		selection.DefaultETag = change.Resource.ETag
-		if saveErr != nil {
-			return selection, fmt.Errorf("switched session; saving the default model: %w", saveErr)
-		}
+	// A change waiting for the turn to end still reports the model before it.
+	profileChange := protocol.ProviderProfilePatch{Model: protocol.SetPatch(request.Model)}
+	// Inherit follows the existing profile choice. Saving the model must
+	// not turn that choice into a new reasoning override.
+	if request.SaveEffort && request.Effort != "inherit" {
+		profileChange.Effort = nullablePatch(optionalText(request.Effort))
 	}
+	change, err := patchSettings[protocol.ProviderSettingsChange](ctx, conn, "providers", request.DefaultETag, protocol.ProviderSettingsPatch{
+		DefaultProfile: protocol.SetNullablePatch(request.Provider),
+		Profiles:       protocol.SetPatch(map[string]*protocol.ProviderProfilePatch{request.Provider: &profileChange}),
+	})
+	if err != nil {
+		return selection, fmt.Errorf("switched session; saving the default model: %w", err)
+	}
+	profiles := profilesValue(change.Resource.Value, change.Resource.ETag)
+	selection.Profiles = &profiles
 	return selection, nil
-}
-
-func SetModelContextCap(ctx context.Context, conn *Connection, request ModelContextCapRequest) (string, error) {
-	return SetModelCaps(ctx, conn, ModelCapsRequest{Model: request.Model, ETag: request.ETag, Raise: &request.Enabled})
 }
 
 // SetModelCaps saves the changes in request and returns the settings' new ETag.
@@ -1638,8 +1295,7 @@ func SetModelCaps(ctx context.Context, conn *Connection, request ModelCapsReques
 	if request.CompactAt != nil {
 		patch["compact_at"] = map[string]*int{request.Model: optionalWindow(*request.CompactAt)}
 	}
-	var change protocol.ModelSettingsChange
-	err := patchSettingsGroup(ctx, conn, "models", request.ETag, patch, &change)
+	change, err := patchSettings[protocol.ModelSettingsChange](ctx, conn, "models", request.ETag, patch)
 	return change.Resource.ETag, err
 }
 
@@ -1652,11 +1308,7 @@ func optionalWindow(tokens int) *int {
 }
 
 func ReadEffort(ctx context.Context, conn *Connection, session Session) (EffortResult, error) {
-	params := protocol.ListModelsParams{Model: &session.Model}
-	if session.Provider != "" {
-		params.ProviderProfile = &session.Provider
-	}
-	models, err := listModels(ctx, conn, params)
+	models, err := listModels(ctx, conn, protocol.ListModelsParams{Model: &session.Model, ProviderProfile: optionalText(session.Provider)})
 	if err != nil {
 		return EffortResult{}, err
 	}
@@ -1670,8 +1322,9 @@ func ReadEffort(ctx context.Context, conn *Connection, session Session) (EffortR
 
 // SelectEffort clears the preference when effort is empty.
 func SelectEffort(ctx context.Context, conn *Connection, session Session, effort string) (EffortResult, error) {
-	result, err := patchSession(ctx, conn, session.ID, session.ETag, protocol.SessionPatch{Effort: nullablePatch(optionalText(effort))})
-	return EffortResult{Effort: value(result.Value.Effort), Message: "Effort saved.", ETag: result.ETag}, err
+	result, err := patchSession(ctx, conn, session.ID, protocol.PatchSessionParams{IfMatch: session.ETag}, protocol.SessionPatch{Effort: nullablePatch(optionalText(effort))})
+	waits := result.Pending != nil && result.Pending.Effort != nil
+	return EffortResult{Effort: value(result.Value.Effort), Message: savedMessage("Effort", waits), ETag: result.ETag, Pending: result.Pending}, err
 }
 
 // maxContextWindow is the daemon's ceiling on a session window (context_limits.is_window).
@@ -1773,7 +1426,7 @@ func ResolveSessionModel(profiles config.Profiles, requested string) (string, st
 	if strings.TrimSpace(requested) == "" {
 		return "", "", errors.New("enter a model ID")
 	}
-	for name := range profiles.Providers {
+	for _, name := range profiles.ChatNames() {
 		if model, explicit := strings.CutPrefix(requested, name+"/"); explicit {
 			if model == "" {
 				return "", "", fmt.Errorf("enter a model ID after %s/", name)
@@ -1889,8 +1542,8 @@ func SaveServiceRotation(ctx context.Context, conn *Connection, extension string
 	if body == nil {
 		return false, nil
 	}
-	var change protocol.ProviderSettingsChange
-	return true, patchSettingsGroup(ctx, conn, "providers", profiles.ETag, body, &change)
+	_, err := patchSettings[protocol.ProviderSettingsChange](ctx, conn, "providers", profiles.ETag, body)
+	return true, err
 }
 
 // ProxyCatalog is the model list advertised by the proxy extension.
@@ -1906,28 +1559,15 @@ type ProxyCatalog struct {
 }
 
 func ListProxyModels(ctx context.Context, conn *Connection) (ProxyCatalog, error) {
-	var catalog ProxyCatalog
-	err := executeRead(ctx, conn, operation{Name: "list proxy models", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodGet, base+"extensions/proxy/v1/models", http.NoBody)
-	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &catalog) })
-	return catalog, err
+	return requestJSON[ProxyCatalog](ctx, conn, operation{Name: "list proxy models", Method: http.MethodGet, Path: "/extensions/proxy/v1/models", Policy: readRecovery})
 }
 
 // AgentEnquiry is how far the daemon got asking a profile's agent what it
 // offers. State is asking, signing_in, answered, failed or cancelled.
-type AgentEnquiry struct {
-	State string
-	// Message is what to tell the person: where to finish a sign-in, or why
-	// the enquiry failed and what to run by hand.
-	Message string
-	Models  []AgentModel
-}
+type AgentEnquiry protocol.AgentEnquiry
 
 // AgentModel is a model an agent offers, under the name the agent gives it.
-type AgentModel struct {
-	ID   string
-	Name string
-}
+type AgentModel = protocol.AgentEnquiryModel
 
 // Running reports an enquiry the agent has not answered yet.
 func (e AgentEnquiry) Running() bool { return e.State == "asking" || e.State == "signing_in" }
@@ -1937,45 +1577,22 @@ func (e AgentEnquiry) Running() bool { return e.State == "asking" || e.State == 
 // joined. The agent may open a browser on the daemon's machine to sign in.
 func BeginAgentEnquiry(ctx context.Context, conn *Connection, name, extension string, agent config.Agent) (AgentEnquiry, error) {
 	patch := agentPatch(agent)
-	var result AgentEnquiry
-	err := executeMutation(ctx, conn, operation{Capability: "agent_enquiries", Name: "ask agent", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewBeginAgentEnquiryRequestWithBody(base, name, "application/json", body)
-	}, Body: protocol.AgentEnquiryRequest{Extension: &extension, Agent: &patch}, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		return decodeAgentEnquiry(data, name, &result)
-	})
-	return result, err
+	return requestAgentEnquiry(ctx, conn, name, operation{Name: "ask agent", BuildRequest: protocol.NewBeginAgentEnquiryRequest(name), Body: protocol.AgentEnquiryRequest{Extension: &extension, Agent: &patch}, Policy: noRecovery})
 }
 
 // ReadAgentEnquiry reads how far the enquiry of the profile named name is.
 func ReadAgentEnquiry(ctx context.Context, conn *Connection, name string) (AgentEnquiry, error) {
-	var result AgentEnquiry
-	err := executeRead(ctx, conn, operation{Capability: "agent_enquiries", Name: "read agent enquiry", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetAgentEnquiryRequest(base, name)
-	}, Policy: readRecovery}, func(data []byte) error {
-		return decodeAgentEnquiry(data, name, &result)
-	})
-	return result, err
+	return requestAgentEnquiry(ctx, conn, name, operation{Name: "read agent enquiry", BuildRequest: protocol.NewGetAgentEnquiryRequest(name), Policy: readRecovery})
 }
 
 // CancelAgentEnquiry gives a running enquiry up, which ends its agent and a
 // sign-in the agent waits for. One that finished stays as it is.
 func CancelAgentEnquiry(ctx context.Context, conn *Connection, name string) error {
-	return executeMutation(ctx, conn, operation{Capability: "agent_enquiries", Name: "cancel agent enquiry", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewCancelAgentEnquiryRequest(base, name)
-	}, Policy: noRecovery}, []int{204}, func([]byte, int) error { return nil })
+	return requestDone(ctx, conn, operation{Capability: "agent_enquiries", Name: "cancel agent enquiry", BuildRequest: protocol.NewCancelAgentEnquiryRequest(name), Policy: noRecovery})
 }
 
-func decodeAgentEnquiry(data []byte, name string, result *AgentEnquiry) error {
-	var wire protocol.AgentEnquiry
-	if err := decodeRequired(data, &wire); err != nil {
-		return err
-	}
-	if wire.Profile != name {
-		return fieldError("enquiry profile")
-	}
-	*result = AgentEnquiry{State: wire.State, Message: value(wire.Message), Models: make([]AgentModel, len(wire.Models))}
-	for i, model := range wire.Models {
-		result.Models[i] = AgentModel{ID: model.ID, Name: model.Name}
-	}
-	return nil
+func requestAgentEnquiry(ctx context.Context, conn *Connection, name string, op operation) (AgentEnquiry, error) {
+	op.Capability = "agent_enquiries"
+	enquiry, err := requestJSON(ctx, conn, op, expect("enquiry profile", func(wire protocol.AgentEnquiry) bool { return wire.Profile == name }))
+	return AgentEnquiry(enquiry), err
 }

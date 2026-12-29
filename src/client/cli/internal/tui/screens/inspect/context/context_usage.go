@@ -100,12 +100,12 @@ func usageOf(snap *daemon.ContextSnapshot) (contextUsage, bool) {
 			label = "other"
 		}
 		labels[slot] = label
-		bytes[slot] += sec.ByteCount
-		total += sec.ByteCount
+		bytes[slot] += int(sec.UTF8Bytes)
+		total += int(sec.UTF8Bytes)
 	}
 	switch {
 	case snap.Compaction.Size != nil:
-		u.Used = snap.Compaction.Size.Tokens
+		u.Used = int(snap.Compaction.Size.Tokens)
 	case snap.Compaction.ProviderInputTokens != nil:
 		u.Used = *snap.Compaction.ProviderInputTokens
 	default:

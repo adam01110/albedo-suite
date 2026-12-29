@@ -212,7 +212,7 @@ func replay(m *ChatModel, st *activityState, intent activityIntent, index int, r
 		entryID := fmt.Sprint("entry", call)
 		st.entry[call] = entryID
 		propEvent(m, daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{
-			CallID: fmt.Sprint("call", call), Name: "python", Phase: "running", Title: label,
+			CallID: fmt.Sprint("call", call), Name: "python", Phase: "running", Title: &label,
 		}})
 		st.start(call, label)
 	case intentUpdate:
@@ -221,7 +221,7 @@ func replay(m *ChatModel, st *activityState, intent activityIntent, index int, r
 		}
 		call := st.live[rnd.Intn(len(st.live))]
 		propEvent(m, daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{
-			CallID: fmt.Sprint("call", call), Name: "python", Phase: "running", Title: label,
+			CallID: fmt.Sprint("call", call), Name: "python", Phase: "running", Title: &label,
 		}})
 		// A new label makes the call the most recent activity.
 		st.live = append(dropCall(st.live, call), call)
@@ -454,7 +454,7 @@ var resultCases = []struct {
 
 // refTone is the marker a settled call's row carries: an explicit Python status
 // decides first, then the daemon's outcome.
-func refTone(name, result, status string) PageTone {
+func refTone(name, result, status string) string {
 	if name == "python" {
 		var body struct {
 			Status string `json:"status"`
@@ -529,7 +529,7 @@ func TestPropActivityUnfinishedRowReportsLiveCalls(t *testing.T) {
 		live := int(count%5) + 1
 		for i := range live {
 			propEvent(&m, daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{
-				CallID: fmt.Sprint("call", i), Name: "python", Phase: "running", Title: fmt.Sprint("work ", i),
+				CallID: fmt.Sprint("call", i), Name: "python", Phase: "running", Title: new(fmt.Sprint("work ", i)),
 			}})
 		}
 		state := "unknown"
@@ -553,7 +553,7 @@ func TestPropActivityUnfinishedRowReportsLiveCalls(t *testing.T) {
 			// Resumed work replaces the uncertainty count.
 			propEvent(&m, daemon.StreamEvent{Type: daemon.EventUser, EntryID: "resumed", Source: "chat", Text: "again"})
 			propEvent(&m, daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{
-				CallID: "fresh", Name: "python", Phase: "running", Title: "resumed",
+				CallID: "fresh", Name: "python", Phase: "running", Title: new("resumed"),
 			}})
 			for _, row := range m.activityRows() {
 				if strings.Contains(row.Text, "unfinished calls") {
@@ -657,7 +657,7 @@ func TestPropActivitySidebarCacheMatchesBuild(t *testing.T) {
 			_ = m.View()
 			cached, cachedOmitted := m.sidebarRows()
 			fresh, freshOmitted := m.buildSidebar()
-			if !sameStrings(cached, fresh) {
+			if !slices.Equal(cached, fresh) {
 				t.Fatalf("cached rows %q, fresh %q at %dx%d: %v", cached, fresh, width, height, stream)
 			}
 			if len(cachedOmitted) != len(freshOmitted) {
@@ -687,7 +687,7 @@ func TestPropActivityLiveRowsPrecedeHistory(t *testing.T) {
 		live := int(liveCount % 6)
 		for i := range live {
 			propEvent(&m, daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{
-				CallID: fmt.Sprint("call", i), Name: "python", Phase: "running", Title: fmt.Sprint("new ", i),
+				CallID: fmt.Sprint("call", i), Name: "python", Phase: "running", Title: new(fmt.Sprint("new ", i)),
 			}})
 		}
 		rows := m.activityRows()
@@ -800,7 +800,7 @@ func (s eventStream) Generate(rnd *rand.Rand, size int) reflect.Value {
 			evt.EntryID = fmt.Sprint("entry", rnd.Intn(4))
 		}
 		if rnd.Intn(3) == 0 {
-			evt.Progress = &daemon.ToolProgress{CallID: fmt.Sprint("call", rnd.Intn(4)), Name: "python", Title: gnarlyLabels[rnd.Intn(len(gnarlyLabels))]}
+			evt.Progress = &daemon.ToolProgress{CallID: fmt.Sprint("call", rnd.Intn(4)), Name: "python", Title: new(gnarlyLabels[rnd.Intn(len(gnarlyLabels))])}
 		}
 		if rnd.Intn(3) == 0 {
 			evt.ProgressCallID = fmt.Sprint("call", rnd.Intn(4))
@@ -892,7 +892,7 @@ func TestPropActivitySectionOrder(t *testing.T) {
 		for _, g := range m.activeGlances() {
 			got = append(got, g.Title)
 		}
-		if !sameStrings(got, want) {
+		if !slices.Equal(got, want) {
 			t.Fatalf("sections %q, want %q", got, want)
 		}
 		if len(got) > 0 && got[len(got)-1] != "activity" && activity%4 > 0 {

@@ -1,4 +1,4 @@
-import albedo/accounts/oauth_test
+import albedo/platform/accounts/oauth_test
 import albedo_clock
 import albedo_ext_zed/extension as zed
 import albedo_ext_zed/quota as zed_quota

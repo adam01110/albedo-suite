@@ -37,13 +37,15 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
 
   let target_endpoint = option.unwrap(at, default_base_url)
   let listed = model_lists.saved("opencode-go", list_key(at))
-  let base =
-    extension.ModelInfo(
-      ..extension.blank_model(id, "opencode-go"),
-      endpoint: Some(target_endpoint),
+  let serve = fn(info: extension.ModelInfo) {
+    extension.served_model(
+      info,
+      model: info.model,
+      provider: "opencode-go",
+      endpoint: target_endpoint,
       environment: ["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"],
-      source: "OpenCode Go catalog",
     )
+  }
   case models.lookup_provider("opencode-go", id) {
     Some(found) -> {
       use <- bool.guard(
@@ -52,18 +54,16 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
           && result.is_error(listed),
         None,
       )
-      Some(
-        extension.ModelInfo(
-          ..found,
-          provider: "opencode-go",
-          endpoint: Some(target_endpoint),
-          environment: ["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"],
-        ),
-      )
+      Some(serve(found))
     }
     None -> {
       use <- bool.guard(!list.contains(result.unwrap(listed, []), id), None)
-      Some(models.complete_model(base, Some(target_endpoint)))
+      let base =
+        extension.ModelInfo(
+          ..extension.blank_model(id, "opencode-go"),
+          source: "OpenCode Go catalog",
+        )
+      Some(models.complete_model(serve(base), Some(target_endpoint)))
     }
   }
 }

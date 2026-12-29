@@ -1,8 +1,9 @@
-import albedo/accounts/quota
-import albedo/accounts/quota_schedule
+import albedo/platform/accounts/quota
+import albedo/platform/accounts/quota_schedule
 import albedo_clock as clock
 import albedo_sdk/key_environment
 import albedo_sdk/store
+import albedo_wire/common
 import gleam/erlang/process
 import gleam/io
 import gleam/option.{Some}
@@ -44,7 +45,8 @@ fn startup_and_crash() -> Nil {
   let assert Ok(Nil) = process.receive(calls, 1500)
   fixtures.await_error(db, "crashed", clock.monotonic_ms() + 1500)
   let assert Ok([crashed]) = quota.latest(db)
-  assert crashed.error == Some("quota feed worker crashed")
+  assert crashed.error
+    == Some(common.SafeReason("quota_failed", "quota feed worker crashed"))
   // Failed polls must free their slot and retry after the existing backoff.
   let assert Ok(Nil) = process.receive(calls, 3000)
   fixtures.stop(started.pid)

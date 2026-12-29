@@ -264,8 +264,8 @@ func (r Renderer) cardActivityRows(act daemon.ToolActivity, width int, panel fun
 	}
 	head := callGlyph(act) + " " + chrome.DefaultStyles.Busy.Render(act.Kind) + " "
 	took := ""
-	if act.MS != nil {
-		took = " " + chrome.DefaultStyles.Decor.Render(formatMillis(*act.MS))
+	if act.Ms != nil {
+		took = " " + chrome.DefaultStyles.Decor.Render(formatMillis(*act.Ms))
 	}
 	availWidth := width - ansi.StringWidth(head) - ansi.StringWidth(took)
 	target := chrome.DefaultStyles.Faint.Render(r.shortTarget(act.Target, isPath(act), availWidth))
@@ -274,8 +274,8 @@ func (r Renderer) cardActivityRows(act daemon.ToolActivity, width int, panel fun
 		target = ansi.Truncate(strings.Join(command, " "), max(1, availWidth), "…")
 	}
 	rows := []string{MarkChrome + panel(head+target+took)}
-	if act.Kind == "display" && act.Detail != "" {
-		for _, row := range r.renderDisplayRows(act.Target, act.Title, act.Description, act.Detail, width) {
+	if act.Kind == "display" && chrome.Text(act.Detail) != "" {
+		for _, row := range r.renderDisplayRows(act.Target, chrome.Text(act.Title), chrome.Text(act.Description), *act.Detail, width) {
 			rows = append(rows, panel(row))
 		}
 	}
@@ -390,9 +390,9 @@ func formatMillis(ms int64) string {
 // still running when its cell finished, or one that records no Outcome.
 func callGlyph(act daemon.ToolActivity) string {
 	switch {
-	case act.OK == nil:
+	case act.Ok == nil:
 		return chrome.DefaultStyles.Faint.Render(chrome.Icon.CallPending)
-	case *act.OK:
+	case *act.Ok:
 		return chrome.DefaultStyles.Success.Render(chrome.Icon.CallSucceeded)
 	default:
 		return chrome.DefaultStyles.Error.Render(chrome.Icon.CallFailed)

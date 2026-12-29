@@ -4,7 +4,6 @@ package contextscreen
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -90,10 +89,6 @@ func compactionStatusLabel(status daemon.CompactionStatus) string {
 func (m *Model) loadSnapshotCmd(gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return contextSnapshotLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
-
 		snapshot, err := daemon.GetContextSnapshot(context.Background(), conn, sessionID)
 		if err != nil {
 			return contextSnapshotLoadedMsg{Err: err, Gen: gen}
@@ -111,12 +106,9 @@ func (m *Model) loadPageCmd(sec daemon.ContextSection, page, gen int) tea.Cmd {
 		snapshotID = m.Snapshot.SnapshotID
 	}
 	return func() tea.Msg {
-		if conn == nil {
-			return contextPageLoadedMsg{SectionID: sec.ID, Page: page, Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
-		data, err := daemon.GetContextPage(context.Background(), conn, sessionID, snapshotID, sec.ID, page)
+		data, err := daemon.GetContextPage(context.Background(), conn, sessionID, snapshotID, sec.ID, int64(page))
 		if err != nil {
-			err = fmt.Errorf("page %d of %d: %w", page+1, max(1, sec.Pages), err)
+			err = fmt.Errorf("page %d of %d: %w", page+1, max(1, sec.PageCount), err)
 			return contextPageLoadedMsg{SectionID: sec.ID, Page: page, Err: err, Gen: gen}
 		}
 		return contextPageLoadedMsg{SectionID: sec.ID, Page: page, Data: &data, Gen: gen}
@@ -149,16 +141,16 @@ func (m *Model) setSections() {
 
 func sectionEntry(i int, sec daemon.ContextSection) widgets.ListRow {
 	tag := chrome.DefaultStyles.Faint.Render("no content")
-	if sec.Pages > 0 {
-		tag = chrome.DefaultStyles.Muted.Render(contextCount(sec.Pages, "page"))
+	if sec.PageCount > 0 {
+		tag = chrome.DefaultStyles.Muted.Render(contextCount(sec.PageCount, "page"))
 	}
 	return widgets.ListRow{
 		Key:    sec.ID,
 		Lead:   chrome.DefaultStyles.Faint.Render(fmt.Sprintf("%d.", i+1)),
 		Name:   sec.Label,
-		Desc:   sec.Source,
+		Desc:   chrome.Text(sec.Source),
 		Tag:    tag,
-		Search: []string{sec.Kind, sec.Preview},
+		Search: []string{sec.Kind, sec.Preview.Text},
 		Detail: func(width int) []string { return sectionDetails(sec, width) },
 	}
 }
@@ -167,17 +159,17 @@ func sectionEntry(i int, sec daemon.ContextSection) widgets.ListRow {
 // there is, and its preview.
 func sectionDetails(sec daemon.ContextSection, width int) []string {
 	pages := "content unavailable"
-	if sec.Pages > 0 {
-		pages = contextCount(sec.Pages, "page")
+	if sec.PageCount > 0 {
+		pages = contextCount(sec.PageCount, "page")
 	}
 	lines := widgets.PaneTitle(sec.Label, "", width)
-	lines = append(lines, widgets.FactRows("source", sec.Source, width)...)
+	lines = append(lines, widgets.FactRows("source", chrome.Text(sec.Source), width)...)
 	lines = append(lines, widgets.FactRows("items", contextCount(sec.ItemCount, "item"), width)...)
-	lines = append(lines, widgets.FactRows("bytes", contextCount(sec.ByteCount, "measured byte"), width)...)
+	lines = append(lines, widgets.FactRows("bytes", contextCount(sec.UTF8Bytes, "measured byte"), width)...)
 	lines = append(lines, widgets.FactRows("pages", pages, width)...)
-	if sec.Preview != "" {
+	if sec.Preview.Text != "" {
 		lines = append(lines, "")
-		lines = append(lines, widgets.FactRows("preview", sec.Preview, width)...)
+		lines = append(lines, widgets.FactRows("preview", sec.Preview.Text, width)...)
 	}
 	lines = append(lines, "")
 	return append(lines, widgets.PaneNote("enter reads this section", width)...)
@@ -241,7 +233,7 @@ func sizeFacts(size daemon.Size, width int) []string {
 	measured, estimated := "", ""
 	if m := size.Measured; m != nil {
 		measured = contextCount(m.Tokens, "token") + " from the provider's reported usage"
-		if m.Counted {
+		if m.Source == daemon.SizeCounted {
 			measured = contextCount(m.Tokens, "token") + " counted by the provider"
 		}
 	}
@@ -268,10 +260,14 @@ func sizeFacts(size daemon.Size, width int) []string {
 // reported for the route.
 func correctionText(c daemon.SizeCorrection) string {
 	factor := fmt.Sprintf("×%d.%02d", c.PerMille/1000, c.PerMille%1000/10)
-	if c.Calibrated {
+	if c.State == daemon.SizeCalibrated {
 		return "corrected " + factor + " from reported usage"
 	}
-	return "provisional correction " + factor + " after " + contextCount(c.Reports, "report")
+	reports := int64(0)
+	if c.Reports != nil {
+		reports = *c.Reports
+	}
+	return "provisional correction " + factor + " after " + contextCount(reports, "report")
 }
 
 // emptyText says why there are no section rows.
@@ -376,7 +372,7 @@ func (m *Model) sectionsKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	case "esc", "ctrl+c", "ctrl+d":
 		return *m, func() tea.Msg { return DoneMsg{} }
 	case "enter":
-		if sec, ok := m.current(); ok && sec.Pages > 0 {
+		if sec, ok := m.current(); ok && sec.PageCount > 0 {
 			m.Detail = &ContextDetail{Section: sec}
 			m.Generation = screenstate.NextGeneration()
 			return *m, m.loadPageCmd(sec, 0, m.Generation)
@@ -394,7 +390,7 @@ func (m *Model) sectionsKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 
 var englishPrinter = message.NewPrinter(language.English)
 
-func contextCount(n int, unit string) string {
+func contextCount[N int | int64](n N, unit string) string {
 	if n != 1 {
 		unit += "s"
 	}

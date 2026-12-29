@@ -3,7 +3,9 @@ import albedo_model.{
   ChatCompletions, InvalidRequest, Replay, Responses, ToolOutput, User,
   UserImage,
 } as types
+import albedo_openai/generated/protocol as api
 import albedo_openai/replay
+import albedo_openai/responses_input
 import albedo_openai/strict_schema
 import gleam/bool
 import gleam/json.{type Json}
@@ -28,97 +30,75 @@ pub fn fields(
   protocol: Protocol,
   request: Request,
 ) -> Result(List(#(String, Json)), Error) {
+  fields_with(protocol, request, replay.call_id)
+}
+
+/// `fields` with `call_id` spelling each Responses `call_id`, for a server
+/// that takes them longer than OpenAI does and pairs them with its own copy.
+pub fn fields_with(
+  protocol: Protocol,
+  request: Request,
+  call_id: fn(String) -> String,
+) -> Result(List(#(String, Json)), Error) {
   use _ <- result.try(validate(request))
-  let include_reasoning = includes_reasoning(protocol, request)
-  use input <- result.try(inputs(protocol, request.input))
-  let fields = [
-    #("model", json.string(request.model)),
-    #("stream", json.bool(True)),
-  ]
-  let fields = case protocol {
-    // The system prompt opens the input as a developer message rather than
-    // riding in `instructions`, which GPT-6.2 and later place after the input:
-    // there every new turn moves it, so it is never part of a cached prefix
-    // and is billed in full on each request.
-    Responses ->
-      [
-        #(
-          "input",
-          json.preprocessed_array(case request.instructions {
-            None | Some("") -> input
-            Some(text) -> [message(Responses, "developer", text), ..input]
-          }),
-        ),
-        #("store", json.bool(False)),
-        ..fields
-      ]
-      // Encrypted reasoning is requested only when it will be replayed, as
-      // the provider charges for it either way.
-      |> optional(
-        "include",
-        case include_reasoning {
-          True -> Some(["reasoning.encrypted_content"])
-          False -> None
-        },
-        json.array(_, json.string),
-      )
-      |> optional("max_output_tokens", request.max_output_tokens, json.int)
-    ChatCompletions -> {
-      let messages = case request.instructions {
-        None -> input
-        Some(text) -> [message(ChatCompletions, "system", text), ..input]
-      }
-      [
-        #("messages", json.preprocessed_array(messages)),
-        #("n", json.int(1)),
-        #("stream_options", json.object([#("include_usage", json.bool(True))])),
-        ..fields
-      ]
-      |> optional("max_completion_tokens", request.max_output_tokens, json.int)
-    }
-  }
-  let fields = case request.tools {
-    [] -> fields
-    tools -> [#("tools", encode_tools(protocol, tools)), ..fields]
-  }
+  use input <- result.try(encoded_inputs(protocol, request.input, call_id))
   let options = request.options
-  let fields =
-    fields
-    |> sampling(options)
-    |> optional("tool_choice", options.tool_choice, tool_choice(protocol, _))
-    |> optional(
-      "parallel_tool_calls",
-      when_tools(request.tools != [], options.parallel_tool_calls),
-      json.bool,
-    )
-  let fields = case protocol {
+  let tools = case request.tools {
+    [] -> None
+    tools -> Some(encode_tools(protocol, tools))
+  }
+  let choice = option.map(options.tool_choice, tool_choice(protocol, _))
+  let parallel = when_tools(request.tools != [], options.parallel_tool_calls)
+  let format = option.map(options.format, response_format(protocol, _))
+  let effort = option.map(options.effort, types.effort_name)
+  Ok(case protocol {
+    // GPT-6.2 and later place instructions after the input. A developer
+    // message keeps the prompt in the cached prefix across turns.
     Responses ->
-      fields
-      |> optional("reasoning", options.effort, fn(effort) {
-        json.object([#("effort", json.string(types.effort_name(effort)))])
-      })
-      |> optional("text", options.format, fn(format) {
-        json.object([#("format", response_format(protocol, format))])
-      })
+      api.encode_responses_fields(api.ResponsesFields(
+        service_tier: options.service_tier,
+        text: option.map(format, api.TextConfig),
+        reasoning: option.map(effort, api.Reasoning),
+        parallel_tool_calls: parallel,
+        tool_choice: choice,
+        top_p: options.top_p,
+        temperature: options.temperature,
+        tools:,
+        max_output_tokens: request.max_output_tokens,
+        input: case request.instructions {
+          None | Some("") -> input
+          Some(text) -> [message(Responses, "developer", text), ..input]
+        },
+        store: False,
+        include: ["reasoning.encrypted_content"],
+        model: request.model,
+        stream: True,
+      ))
+      |> responses_input.without_unused_reasoning(request)
     ChatCompletions ->
-      fields
-      |> optional(
-        "stop",
-        case options.stop {
+      api.encode_chat_fields(api.ChatFields(
+        service_tier: options.service_tier,
+        response_format: format,
+        reasoning_effort: effort,
+        stop: case options.stop {
           [] -> None
           stop -> Some(stop)
         },
-        json.array(_, json.string),
-      )
-      |> optional("reasoning_effort", options.effort, fn(effort) {
-        json.string(types.effort_name(effort))
-      })
-      |> optional("response_format", options.format, response_format(
-        protocol,
-        _,
+        parallel_tool_calls: parallel,
+        tool_choice: choice,
+        top_p: options.top_p,
+        temperature: options.temperature,
+        tools:,
+        max_completion_tokens: request.max_output_tokens,
+        messages: case request.instructions {
+          None -> input
+          Some(text) -> [message(ChatCompletions, "system", text), ..input]
+        },
+        stream_options: api.StreamOptions(True),
+        model: request.model,
+        stream: True,
       ))
-  }
-  Ok(optional(fields, "service_tier", options.service_tier, json.string))
+  })
 }
 
 /// Encoded conversation items, shared with adapters that insert native roles.
@@ -126,7 +106,16 @@ pub fn inputs(
   protocol: Protocol,
   inputs: List(Input),
 ) -> Result(List(Json), Error) {
-  encode_inputs(protocol, echoes_reasoning(protocol, inputs), inputs, [])
+  encoded_inputs(protocol, inputs, replay.call_id)
+}
+
+fn encoded_inputs(
+  protocol: Protocol,
+  inputs: List(Input),
+  call_id: fn(String) -> String,
+) -> Result(List(Json), Error) {
+  let reasoning = echoes_reasoning(protocol, inputs)
+  encode_inputs(protocol, reasoning, call_id, inputs, [])
 }
 
 /// Validate request limits and tool identities before an adapter rewrites fields.
@@ -150,27 +139,6 @@ fn validate_tools(tools: List(Tool)) -> Result(Nil, Error) {
   |> result.replace(Nil)
 }
 
-/// Whether this request pays for encrypted reasoning: it reasons, or it
-/// replays a reasoning item the provider issued.
-fn includes_reasoning(protocol: Protocol, request: Request) -> Bool {
-  case request.options.effort {
-    Some(types.NoReasoning) | None -> replays_reasoning(protocol, request.input)
-    Some(_) -> True
-  }
-}
-
-fn replays_reasoning(protocol: Protocol, inputs: List(Input)) -> Bool {
-  protocol == Responses
-  && list.any(inputs, fn(input) {
-    case input {
-      Replay(item) ->
-        types.replay_protocol(item) == Responses
-        && types.replay_has(item, "encrypted_content")
-      _ -> False
-    }
-  })
-}
-
 /// DeepSeek's thinking mode refuses a tools request whose assistant messages
 /// lack `reasoning_content`, even one that never reasoned, so once the history
 /// carries the field every assistant message does.
@@ -187,6 +155,7 @@ fn echoes_reasoning(protocol: Protocol, inputs: List(Input)) -> Bool {
 fn encode_inputs(
   protocol: Protocol,
   reasoning: Bool,
+  call_id: fn(String) -> String,
   inputs: List(Input),
   encoded: List(Json),
 ) -> Result(List(Json), Error) {
@@ -199,21 +168,16 @@ fn encode_inputs(
       let #(encoded, images, rest) = chat_tool_run(inputs, encoded, [])
       let encoded = case images {
         [] -> encoded
-        _ -> [
-          flatten(
-            json.object([
-              #("role", json.string("user")),
-              #("content", json.preprocessed_array(images)),
-            ]),
-          ),
-          ..encoded
-        ]
+        _ -> [flatten(parts_message(ChatCompletions, images)), ..encoded]
       }
-      encode_inputs(protocol, reasoning, rest, encoded)
+      encode_inputs(protocol, reasoning, call_id, rest, encoded)
     }
     _, [input, ..rest] -> {
-      use json <- result.try(encode_input(protocol, reasoning, input))
-      encode_inputs(protocol, reasoning, rest, [flatten(json), ..encoded])
+      use json <- result.try(encode_input(protocol, reasoning, call_id, input))
+      encode_inputs(protocol, reasoning, call_id, rest, [
+        flatten(json),
+        ..encoded
+      ])
     }
   }
 }
@@ -246,11 +210,7 @@ fn chat_tool_message(
   text: String,
   images: List(types.Image),
 ) -> Json {
-  json.object([
-    #("role", json.string("tool")),
-    #("tool_call_id", json.string(id)),
-    #("content", json.string(tool_text(text, images))),
-  ])
+  api.encode_tool_message(api.ToolMessage(id, tool_text(text, images)))
 }
 
 /// Some providers reject an empty tool result even when images accompany it.
@@ -264,6 +224,7 @@ fn tool_text(text: String, images: List(types.Image)) -> String {
 fn encode_input(
   protocol: Protocol,
   reasoning: Bool,
+  call_id: fn(String) -> String,
   input: Input,
 ) -> Result(Json, Error) {
   case input {
@@ -271,29 +232,23 @@ fn encode_input(
     UserImage(text, images) -> Ok(image_message(protocol, text, images))
     Assistant(text) -> Ok(encode_assistant(protocol, reasoning, text))
     ToolOutput(id, text, images) ->
-      Ok(encode_tool_output(protocol, id, text, images))
-    Replay(item) -> encode_replay(protocol, reasoning, item)
+      Ok(encode_tool_output(protocol, call_id(id), id, text, images))
+    Replay(item) -> encode_replay(protocol, reasoning, call_id, item)
   }
 }
 
 fn encode_assistant(protocol: Protocol, reasoning: Bool, text: String) -> Json {
-  case reasoning {
-    True ->
-      json.object([
-        #("role", json.string("assistant")),
-        #("content", json.string(text)),
-        #("reasoning_content", json.string("")),
-      ])
-    False -> message(protocol, "assistant", text)
-  }
+  use <- bool.guard(!reasoning, message(protocol, "assistant", text))
+  api.encode_message(api.Message("assistant", json.string(text), Some("")))
 }
 
 fn encode_replay(
   protocol: Protocol,
   reasoning: Bool,
+  call_id: fn(String) -> String,
   item: types.ReplayItem,
 ) -> Result(Json, Error) {
-  let item = replay.repair(item)
+  let item = replay.repair_with(item, call_id)
   use <- bool.guard(
     when: types.replay_protocol(item) != protocol,
     return: Error(InvalidRequest("cannot replay output across protocols")),
@@ -307,63 +262,40 @@ fn encode_replay(
 
 fn encode_tool_output(
   protocol: Protocol,
+  call_id: String,
   id: String,
   text: String,
   images: List(types.Image),
 ) -> Json {
   case protocol {
-    Responses ->
-      json.object([
-        #("type", json.string("function_call_output")),
-        #("call_id", json.string(replay.call_id(id))),
-        #("output", case images {
-          [] -> json.string(text)
-          _ -> {
-            let parts = list.map(images, image_part(Responses, _))
-            json.preprocessed_array(case text {
-              "" -> parts
-              _ -> [text_part(Responses, text), ..parts]
-            })
-          }
-        }),
-      ])
+    Responses -> {
+      let output = case images {
+        [] -> json.string(text)
+        _ -> json.preprocessed_array(media_parts(Responses, text, images))
+      }
+      api.encode_function_output(api.FunctionOutput(call_id, output))
+    }
     ChatCompletions -> chat_tool_message(id, text, images)
   }
 }
 
-/// Responses input is a list of typed items: every one carries `type`, and a
-/// message's text is a typed content part rather than a bare string.
 fn message(protocol: Protocol, role: String, content: String) -> Json {
   case protocol {
-    Responses ->
-      json.object([
-        #("type", json.string("message")),
-        #("role", json.string(role)),
-        #("content", json.preprocessed_array([message_part(role, content)])),
-      ])
+    Responses -> responses_input.message(role, content)
     ChatCompletions ->
-      json.object([
-        #("role", json.string(role)),
-        #("content", json.string(content)),
-      ])
+      api.encode_message(api.Message(role, json.string(content), None))
   }
 }
 
-/// A replayed assistant turn is output text, as the provider written it; every
-/// other role is input text.
-fn message_part(role: String, text: String) -> Json {
-  case role {
-    "assistant" ->
-      json.object([
-        #("type", json.string("output_text")),
-        #("text", json.string(text)),
-        #("annotations", json.array([], json.string)),
-      ])
-    _ ->
-      json.object([
-        #("type", json.string("input_text")),
-        #("text", json.string(text)),
-      ])
+fn parts_message(protocol: Protocol, parts: List(Json)) -> Json {
+  case protocol {
+    Responses -> responses_input.parts_message("user", parts)
+    ChatCompletions ->
+      api.encode_message(api.Message(
+        "user",
+        json.preprocessed_array(parts),
+        None,
+      ))
   }
 }
 
@@ -372,24 +304,21 @@ fn image_message(
   text: String,
   images: List(types.Image),
 ) -> Json {
+  parts_message(protocol, media_parts(protocol, text, images))
+}
+
+fn media_parts(
+  protocol: Protocol,
+  text: String,
+  images: List(types.Image),
+) -> List(Json) {
   // An empty text part is rejected by some endpoints, and frame archives
   // attach images with no text by design.
   let images = list.map(images, image_part(protocol, _))
-  let parts = case text {
+  case text {
     "" -> images
     _ -> [text_part(protocol, text), ..images]
   }
-  json.object(case protocol {
-    Responses -> [
-      #("type", json.string("message")),
-      #("role", json.string("user")),
-      #("content", json.preprocessed_array(parts)),
-    ]
-    ChatCompletions -> [
-      #("role", json.string("user")),
-      #("content", json.preprocessed_array(parts)),
-    ]
-  })
 }
 
 fn text_part(protocol: Protocol, text: String) -> Json {
@@ -397,7 +326,7 @@ fn text_part(protocol: Protocol, text: String) -> Json {
     Responses -> "input_text"
     ChatCompletions -> "text"
   }
-  json.object([#("type", json.string(kind)), #("text", json.string(text))])
+  api.encode_text_part(api.TextPart(kind, text))
 }
 
 /// input_audio takes `types.chat_audio` on Chat Completions and
@@ -424,27 +353,16 @@ fn audio_part(
   let data = types.image_data(image)
   case protocol {
     Responses ->
-      json.object([
-        #("type", json.string("input_audio")),
-        #("audio_url", data_url(mime_type, data)),
-      ])
-    ChatCompletions ->
-      json.object([
-        #("type", json.string("input_audio")),
-        #(
-          "input_audio",
-          json.object([
-            #("data", types.base64_string(data)),
-            #(
-              "format",
-              json.string(case mime_type {
-                "audio/mpeg" -> "mp3"
-                _ -> "wav"
-              }),
-            ),
-          ]),
-        ),
-      ])
+      api.encode_response_audio(api.ResponseAudio(data_url(mime_type, data)))
+    ChatCompletions -> {
+      let format = case mime_type {
+        "audio/mpeg" -> "mp3"
+        _ -> "wav"
+      }
+      api.encode_chat_audio(
+        api.ChatAudio(api.Audio(types.base64_string(data), format)),
+      )
+    }
   }
 }
 
@@ -452,17 +370,8 @@ fn picture_part(protocol: Protocol, image: types.Image) -> Json {
   let #(mime_type, _, _, _) = types.image_meta(image)
   let url = data_url(mime_type, types.image_data(image))
   case protocol {
-    Responses ->
-      json.object([
-        #("type", json.string("input_image")),
-        #("detail", json.string("auto")),
-        #("image_url", url),
-      ])
-    ChatCompletions ->
-      json.object([
-        #("type", json.string("image_url")),
-        #("image_url", json.object([#("url", url)])),
-      ])
+    Responses -> api.encode_response_image(api.ResponseImage(url))
+    ChatCompletions -> api.encode_chat_image(api.ChatImage(api.ImageUrl(url)))
   }
 }
 
@@ -473,22 +382,22 @@ pub fn encode_tools(protocol: Protocol, tools: List(Tool)) -> Json {
 }
 
 fn encode_tool(protocol: Protocol, tool: Tool) -> Json {
-  let fields = [
-    #("name", json.string(tool.name)),
-    #("description", json.string(tool.description)),
-    #("parameters", tool.parameters),
-    #(
-      "strict",
-      json.bool(tool.strict && strict_schema.satisfied(tool.parameters)),
-    ),
-  ]
-  json.object(case protocol {
-    Responses -> [#("type", json.string("function")), ..fields]
-    ChatCompletions -> [
-      #("type", json.string("function")),
-      #("function", json.object(fields)),
-    ]
-  })
+  let types.Tool(name, description, parameters, strict) = tool
+  // albedo-suite: a schema that breaks strict mode's rules is refused outright.
+  let strict = strict && strict_schema.satisfied(parameters)
+  case protocol {
+    Responses ->
+      api.encode_response_tool(api.ResponseTool(
+        name,
+        description,
+        parameters,
+        strict,
+      ))
+    ChatCompletions ->
+      api.encode_chat_tool(
+        api.ChatTool(api.Function(name, description, parameters, strict)),
+      )
+  }
 }
 
 /// OpenAI rejects `parallel_tool_calls` on a request without tools.
@@ -497,64 +406,29 @@ fn when_tools(tools: Bool, value: Option(Bool)) -> Option(Bool) {
   value
 }
 
-fn sampling(
-  fields: List(#(String, Json)),
-  options: types.Options,
-) -> List(#(String, Json)) {
-  fields
-  |> optional("temperature", options.temperature, json.float)
-  |> optional("top_p", options.top_p, json.float)
-}
-
 pub fn tool_choice(protocol: Protocol, choice: types.ToolChoice) -> Json {
   case choice, protocol {
     types.AutoTool, _ -> json.string("auto")
     types.NoTool, _ -> json.string("none")
     types.AnyTool, _ -> json.string("required")
     types.NamedTool(name), Responses ->
-      json.object([
-        #("type", json.string("function")),
-        #("name", json.string(name)),
-      ])
+      api.encode_named_choice(api.NamedChoice(name))
     types.NamedTool(name), ChatCompletions ->
-      json.object([
-        #("type", json.string("function")),
-        #("function", json.object([#("name", json.string(name))])),
-      ])
+      api.encode_chat_choice(api.ChatChoice(api.FunctionName(name)))
   }
 }
 
 /// Chat Completions nests a schema under `json_schema`; Responses flattens it
 /// into `text.format`.
 pub fn response_format(protocol: Protocol, format: types.Format) -> Json {
-  case format {
-    types.JsonObject -> json.object([#("type", json.string("json_object"))])
-    types.JsonSchema(name, schema, strict) -> {
-      let fields = [
-        #("name", json.string(name)),
-        #("schema", schema),
-        #("strict", json.bool(strict)),
-      ]
-      json.object(case protocol {
-        Responses -> [#("type", json.string("json_schema")), ..fields]
-        ChatCompletions -> [
-          #("type", json.string("json_schema")),
-          #("json_schema", json.object(fields)),
-        ]
-      })
-    }
-  }
-}
-
-fn optional(
-  fields: List(#(String, Json)),
-  key: String,
-  value: Option(a),
-  encode: fn(a) -> Json,
-) -> List(#(String, Json)) {
-  case value {
-    None -> fields
-    Some(value) -> [#(key, encode(value)), ..fields]
+  case format, protocol {
+    types.JsonObject, _ -> api.encode_object_format(api.ObjectFormat)
+    types.JsonSchema(name, schema, strict), Responses ->
+      api.encode_response_format(api.ResponseFormat(name, schema, strict))
+    types.JsonSchema(name, schema, strict), ChatCompletions ->
+      api.encode_chat_format(
+        api.ChatFormat(api.JsonSchema(name, schema, strict)),
+      )
   }
 }
 

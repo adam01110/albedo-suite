@@ -189,6 +189,7 @@ func markdownStyle() ansi.StyleConfig {
 		heading.Color = accent(chrome.CurrentInk.Heading, "5")
 	}
 	style.Strong = ansi.StylePrimitive{Bold: &bold, Color: accent(chrome.CurrentInk.Strong, "3")}
+	style.Strikethrough = ansi.StylePrimitive{CrossedOut: &bold}
 	style.Emph = ansi.StylePrimitive{Italic: &bold}
 	style.Code = ansi.StyleBlock{Color: accent(chrome.CurrentInk.InlineCode, "2")}
 	style.LinkText = ansi.StylePrimitive{Color: accent(chrome.CurrentInk.Link, "4")}

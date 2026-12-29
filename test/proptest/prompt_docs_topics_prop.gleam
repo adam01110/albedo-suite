@@ -6,7 +6,7 @@
 //// the pointers the inline block leaves behind. The model comes from the
 //// module's documented contract, not from its summary table.
 
-import albedo/composition/prompt_docs
+import albedo/assembly/composition/prompt_docs
 import albedo_sdk/extension
 import albedo_sdk/host
 import gleam/dynamic.{type Dynamic}

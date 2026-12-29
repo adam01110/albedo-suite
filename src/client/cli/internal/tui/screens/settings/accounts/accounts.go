@@ -33,20 +33,29 @@ type accountService struct{ Extension, Label, Blurb, Plans string }
 var accountServices = []accountService{
 	{Extension: "claude", Label: "Claude", Blurb: "Opus, Sonnet, Haiku", Plans: "Pro or Max"},
 	{Extension: "codex", Label: "ChatGPT", Blurb: "Astra, Sol, Terra, Luna", Plans: "Plus or Pro"},
+	{Extension: "nexus", Label: "Fireworks Nexus", Blurb: "router models with fast and spot tiers", Plans: "nexus CLI"},
 }
+
+const nexusKeyNote = "Signing in replaces the nexus CLI's key. Browser keys last 7 days."
+
+const nexusRenewNote = "Sign in as the same user to keep your place in the rotation. A different user joins it."
 
 // keyBlurb is what the API key group can reach.
 const keyBlurb = "OpenRouter, Mistral, Bedrock…"
 
-// The agents a setup can start from the accounts list: Antigravity first,
-// with the Gemini mark, then any other program that speaks ACP.
 const (
-	antigravityRow   = "add-agy"
-	otherAgentRow    = "add-acp"
-	antigravityBlurb = "Gemini and Claude models"
-	otherAgentBlurb  = "any CLI that speaks the Agent Client Protocol"
+	// otherAgentRow sets up a program that speaks ACP and is none of
+	// knownAgents.
+	otherAgentRow = "add-acp"
 	// geminiMark stands in for Gemini's four-pointed star.
 	geminiMark = "✦"
+)
+
+// Another albedo has its row beside the sign-in services: its address and key
+// are all it takes.
+const (
+	albedoRow      = "add-albedo-proxy"
+	albedoProvider = "albedo-proxy"
 )
 
 // rotationModes are how a service's accounts take turns, in the order tab
@@ -88,6 +97,7 @@ const (
 	rowKeys     = "keys"
 	rowAgent    = "agent:"
 	rowNewAgent = "new-agent:"
+	rowNewKey   = "new-key:"
 	rowMCP      = "mcp"
 	rowAdvanced = "advanced"
 	rowPending  = "pending"
@@ -131,11 +141,11 @@ func (m *Model) offeredModelServices() []accountService {
 	}
 	start := len(services)
 	for _, login := range m.SignIns {
-		if seen[login.Provider] || login.Kind == "service" || len(login.Flows) == 0 {
+		if seen[login.ID] || login.Kind == "service" || len(login.Flows) == 0 {
 			continue
 		}
-		services = append(services, accountService{Extension: login.Provider, Label: ProviderName(login.Provider, login.Label), Blurb: login.Detail})
-		seen[login.Provider] = true
+		services = append(services, accountService{Extension: login.ID, Label: ProviderName(login.ID, login.Label), Blurb: login.Detail})
+		seen[login.ID] = true
 	}
 	slices.SortStableFunc(services[start:], func(a, b accountService) int {
 		return strings.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label))
@@ -198,11 +208,41 @@ func (m *Model) accountByID(id string) (daemon.Account, bool) {
 
 // limitedUntil is when an account's limit ends, if it is limited at now.
 func limitedUntil(a daemon.Account, now time.Time) (time.Time, bool) {
-	until, err := time.Parse(time.RFC3339, a.LimitedUntil)
+	until, err := time.Parse(time.RFC3339, chrome.Text(a.LimitedUntil))
 	if err != nil || !until.After(now) {
 		return time.Time{}, false
 	}
 	return until, true
+}
+
+func keyExpiry(a daemon.Account) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339, chrome.Text(a.ExpiresAt))
+	return at, err == nil
+}
+
+func keyExpired(a daemon.Account, now time.Time) bool {
+	at, ok := keyExpiry(a)
+	return ok && !at.After(now)
+}
+
+func needsSignIn(a daemon.Account, now time.Time) bool {
+	return a.NeedsSignIn || keyExpired(a, now)
+}
+
+func timeLeft(d time.Duration) string {
+	count, unit := int(d/time.Minute), "minute"
+	switch {
+	case d < time.Minute:
+		return "under a minute"
+	case d >= 24*time.Hour:
+		count, unit = int(d/(24*time.Hour)), "day"
+	case d >= time.Hour:
+		count, unit = int(d/time.Hour), "hour"
+	}
+	if count != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf("%d %s", count, unit)
 }
 
 func clock(t time.Time) string { return t.Local().Format("15:04") }
@@ -212,12 +252,12 @@ func clock(t time.Time) string { return t.Local().Format("15:04") }
 func (g serviceGroup) allLimited(now time.Time) (time.Time, bool) {
 	var first time.Time
 	for _, a := range g.Accounts {
-		if a.Disabled {
+		if disabled(a) {
 			continue
 		}
 		until, limited := limitedUntil(a, now)
 		switch {
-		case a.NeedsSignIn, !limited:
+		case needsSignIn(a, now), !limited:
 			return time.Time{}, false
 		case first.IsZero() || until.Before(first):
 			first = until
@@ -244,7 +284,7 @@ func keyName(a daemon.Account) string {
 
 // sameKeyTarget reports two key accounts that reach the same models.
 func sameKeyTarget(a, b daemon.Account) bool {
-	return a.Provider == b.Provider && deref(a.Endpoint) == deref(b.Endpoint)
+	return a.Provider == b.Provider && chrome.Text(a.Endpoint) == chrome.Text(b.Endpoint)
 }
 
 // signOutConsequence says what keeps working, or stops, once the account
@@ -255,7 +295,7 @@ func (m *Model) signOutConsequence(a daemon.Account) string {
 		name := keyName(a)
 		var rest []string
 		for _, other := range m.Accounts {
-			if other.ID != a.ID && other.Kind == "key" && !other.Disabled && sameKeyTarget(a, other) {
+			if other.ID != a.ID && other.Kind == "key" && !disabled(other) && sameKeyTarget(a, other) {
 				rest = append(rest, other.Label)
 			}
 		}
@@ -270,7 +310,7 @@ func (m *Model) signOutConsequence(a daemon.Account) string {
 	var rest []string
 	if g, ok := m.groupOf(a); ok {
 		for _, other := range g.Accounts {
-			if other.ID != a.ID && !other.Disabled {
+			if other.ID != a.ID && !disabled(other) {
 				rest = append(rest, other.Label)
 			}
 		}
@@ -278,7 +318,11 @@ func (m *Model) signOutConsequence(a daemon.Account) string {
 	if len(rest) > 0 {
 		return fmt.Sprintf("%s keeps running on %s.", label, strings.Join(rest, ", "))
 	}
-	return label + " models stop working and its setup is removed. Sessions keep their history."
+	consequence := label + " models stop working and its setup is removed. Sessions keep their history."
+	if a.Provider == "nexus" {
+		consequence += " The nexus CLI keeps its own key."
+	}
+	return consequence
 }
 
 // lastOfService reports that signing out leaves its service nothing to run.
@@ -433,7 +477,7 @@ func (m *Model) toolRows() []widgets.ListRow {
 		}
 		row := widgets.ListRow{
 			Key: rowAccount + a.ID, Section: section, Name: service, Desc: a.Label,
-			Tag: chrome.DefaultStyles.Muted.Render(status), Search: []string{a.Provider, a.Email, detail},
+			Tag: chrome.DefaultStyles.Muted.Render(status), Search: []string{a.Provider, chrome.Text(a.Email), detail},
 			Detail: func(width int) []string {
 				lines := widgets.PaneTitle(service, detail, width)
 				lines = append(lines, widgets.FactRows("account", a.Label, width)...)
@@ -443,17 +487,17 @@ func (m *Model) toolRows() []widgets.ListRow {
 		rows = append(rows, row)
 	}
 	for _, login := range m.SignIns {
-		if login.Kind != "service" || (m.toolOwner != "" && login.Provider != m.toolOwner) {
+		if login.Kind != "service" || (m.toolOwner != "" && login.ID != m.toolOwner) {
 			continue
 		}
-		if _, pending := m.pendingIn(login.Provider); pending {
+		if _, pending := m.pendingIn(login.ID); pending {
 			rows = append(rows, m.pendingRow(section))
-		} else if !connected[login.Provider] {
+		} else if !connected[login.ID] {
 			rows = append(rows, widgets.ListRow{
-				Key: rowTool + login.Provider, Section: section, Name: ProviderName(login.Provider, login.Label),
-				Tag: chrome.DefaultStyles.Muted.Render("signed out"), Search: []string{login.Provider, login.Detail},
+				Key: rowTool + login.ID, Section: section, Name: ProviderName(login.ID, login.Label),
+				Tag: chrome.DefaultStyles.Muted.Render("signed out"), Search: []string{login.ID, login.Detail},
 				Detail: func(width int) []string {
-					return widgets.PaneTitle(ProviderName(login.Provider, login.Label), login.Detail, width)
+					return widgets.PaneTitle(ProviderName(login.ID, login.Label), login.Detail, width)
 				},
 			})
 		}
@@ -514,8 +558,13 @@ func (m *Model) keyAccountRows(titles map[string]func(int) string) ([]widgets.Li
 			keys = append(keys, account)
 		}
 	}
+	var more []widgets.ListRow
+	if !slices.ContainsFunc(keys, func(a daemon.Account) bool { return a.Provider == albedoProvider }) {
+		p, _ := customProviderByID(albedoRow)
+		more = append(more, m.moreRow(rowNewKey+albedoRow, p.Label, p.Detail, newKeyPane(p)))
+	}
 	if len(keys) == 0 {
-		return nil, []widgets.ListRow{m.moreRow(rowKeys, "API key or endpoint", keyBlurb, m.keysPane())}
+		return nil, append(more, m.moreRow(rowKeys, "API key or endpoint", keyBlurb, m.keysPane()))
 	}
 	titles[sectionKeys] = func(width int) string { return accountsRule(sectionKeys, len(keys), "", width) }
 	rows := make([]widgets.ListRow, 0, len(keys)+1)
@@ -523,7 +572,18 @@ func (m *Model) keyAccountRows(titles map[string]func(int) string) ([]widgets.Li
 		rows = append(rows, m.accountRow(account, sectionKeys, serviceGroup{}, 0))
 	}
 	rows = append(rows, m.addRow(rowKeys, sectionKeys, "add a key", m.keysPane()))
-	return rows, nil
+	return rows, more
+}
+
+// newKeyPane names a key provider and what its setup starts from.
+func newKeyPane(p customProvider) func(int) []string {
+	return func(width int) []string {
+		lines := widgets.PaneTitle(p.Label, p.Detail, width)
+		for _, fact := range p.facts() {
+			lines = append(lines, widgets.FactRows(fact.label, fact.value, width)...)
+		}
+		return lines
+	}
 }
 
 // agentNames are the saved setups an external agent runs, by name.
@@ -538,11 +598,13 @@ func (m *Model) agentNames() []string {
 	return names
 }
 
-// agentTitle is what the list calls an agent setup: Antigravity for the one
-// it suggests, else the setup's name.
+// agentTitle is what the list calls an agent setup: a known agent's label
+// under the name its row suggests, else the setup's name.
 func agentTitle(name string, agent config.Agent) string {
-	if name == "agy" && agent.Flavor == config.AgentAntigravity {
-		return "Antigravity"
+	for _, p := range knownAgents() {
+		if p.DefaultName == name && p.Agent.Flavor == agent.Flavor {
+			return p.Label
+		}
 	}
 	return name
 }
@@ -551,24 +613,29 @@ func agentTitle(name string, agent config.Agent) string {
 // agents wait under "sign in to more" instead.
 func (m *Model) agentRows(titles map[string]func(int) string) ([]widgets.ListRow, []widgets.ListRow) {
 	names := m.agentNames()
+	other, _ := customProviderByID(otherAgentRow)
 	if len(names) == 0 {
-		return nil, []widgets.ListRow{
-			m.moreRow(rowNewAgent+antigravityRow, "Antigravity", antigravityBlurb, m.newAgentPane(antigravityRow)),
-			m.moreRow(rowNewAgent+otherAgentRow, "Other ACP agent", otherAgentBlurb, m.newAgentPane(otherAgentRow)),
+		var more []widgets.ListRow
+		for _, p := range append(knownAgents(), other) {
+			more = append(more, m.moreRow(rowNewAgent+p.ID, p.Label, p.Detail, newAgentPane(p)))
 		}
+		return nil, more
 	}
 	titles[sectionACP] = func(width int) string { return accountsRule(sectionACP, len(names), "", width) }
-	rows := make([]widgets.ListRow, 0, len(names)+2)
-	antigravity := false
+	known := knownAgents()
+	rows := make([]widgets.ListRow, 0, len(names)+len(known)+1)
+	saved := map[string]bool{}
 	for _, name := range names {
 		settings := m.Profiles.Providers[name]
-		antigravity = antigravity || settings.Agent.Flavor == config.AgentAntigravity
+		saved[settings.Agent.Flavor] = true
 		rows = append(rows, m.agentRow(name, settings))
 	}
-	if !antigravity {
-		rows = append(rows, m.addRow(rowNewAgent+antigravityRow, sectionACP, "add Antigravity", m.newAgentPane(antigravityRow)))
+	for _, p := range known {
+		if !saved[p.Agent.Flavor] {
+			rows = append(rows, m.addRow(rowNewAgent+p.ID, sectionACP, "add "+p.Label, newAgentPane(p)))
+		}
 	}
-	return append(rows, m.addRow(rowNewAgent+otherAgentRow, sectionACP, "add another ACP agent", m.newAgentPane(otherAgentRow))), nil
+	return append(rows, m.addRow(rowNewAgent+other.ID, sectionACP, "add another ACP agent", newAgentPane(other))), nil
 }
 
 // agentRow is one agent setup: its mark, name, model and command.
@@ -606,14 +673,14 @@ func (m *Model) agentRow(name string, settings config.Settings) widgets.ListRow 
 	}
 }
 
-// newAgentPane says what choosing an agent row sets up.
-func (m *Model) newAgentPane(id string) func(int) []string {
+// newAgentPane says what choosing the agent row p sets up.
+func newAgentPane(p customProvider) func(int) []string {
 	return func(width int) []string {
-		p, _ := customProviderByID(id)
 		lines := widgets.PaneTitle(p.Label, p.Detail, width)
 		note := "enter names the setup, then asks for the command that starts the agent."
-		if id == antigravityRow {
-			note = "enter names the setup and starts it from `agy acp`. Antigravity signs in by itself: run `agy login` once if it asks."
+		if command := p.Agent.Command; len(command) > 0 {
+			note = "enter names the setup and starts it from `" + strings.Join(command, " ") + "`. " +
+				p.Label + " keeps its own sign-in: " + p.AgentSignIn + " once if it asks."
 		}
 		return append(lines, widgets.PaneNote(note, width)...)
 	}
@@ -716,11 +783,14 @@ func (m *Model) groupTitle(g serviceGroup) func(width int) string {
 // accountState is an account's dot, its short status for the row, and its
 // longer one for the pane, each in its colour.
 func accountState(a daemon.Account, now time.Time) (dot, short, long string) {
-	if a.Disabled {
+	if disabled(a) {
 		return chrome.DefaultStyles.Faint.Render(chrome.Icon.StatusOff), chrome.DefaultStyles.Faint.Render("disabled"), chrome.DefaultStyles.Faint.Render("disabled")
 	}
 	if a.NeedsSignIn {
 		return chrome.DefaultStyles.Error.Render(chrome.Icon.StatusFailed), chrome.DefaultStyles.Error.Render("sign in again"), chrome.DefaultStyles.Error.Render("needs sign-in")
+	}
+	if keyExpired(a, now) {
+		return chrome.DefaultStyles.Error.Render(chrome.Icon.StatusFailed), chrome.DefaultStyles.Error.Render("key expired"), chrome.DefaultStyles.Error.Render("key expired · sign in again")
 	}
 	if until, limited := limitedUntil(a, now); limited {
 		return chrome.DefaultStyles.Warning.Render(chrome.Icon.StatusLimited), chrome.DefaultStyles.Warning.Render("back " + clock(until)), chrome.DefaultStyles.Warning.Render("limited until " + clock(until))
@@ -737,7 +807,7 @@ func accountPlan(a daemon.Account) string {
 	if a.Kind == "key" {
 		return keyName(a)
 	}
-	return a.Plan
+	return chrome.Text(a.Plan)
 }
 
 // accountRow is one account: its state, label, plan, status, and its place
@@ -749,7 +819,7 @@ func (m *Model) accountRow(a daemon.Account, section string, g serviceGroup, ind
 	}
 	plan := accountPlan(a)
 	return widgets.ListRow{
-		Key: rowAccount + a.ID, Section: section, Name: a.Label, Desc: plan, Search: []string{a.Email},
+		Key: rowAccount + a.ID, Section: section, Name: a.Label, Desc: plan, Search: []string{chrome.Text(a.Email)},
 		Draw: func(width int, hits []int) string {
 			lw, pw, sw := accountColumns(width)
 			dot, short, _ := accountState(a, m.now())
@@ -800,14 +870,15 @@ func (m *Model) accountPane(a daemon.Account, width int) []string {
 	if blurb != "" {
 		lines = append(lines, widgets.FactRows("models", blurb, width)...)
 	}
+	lines = append(lines, keyExpiryRows(a, m.now(), width)...)
 	g, grouped := m.groupOf(a)
 	if grouped && g.rotates() {
 		place := slices.IndexFunc(g.Accounts, func(o daemon.Account) bool { return o.ID == a.ID }) + 1
 		mode, _ := rotationMode(g.Mode)
 		lines = append(lines, widgets.FactRows("rotation", fmt.Sprintf("#%d of %d · %s", place, len(g.Accounts), mode), width)...)
 	}
-	if a.Email != "" && a.Email != a.Label {
-		lines = append(lines, widgets.FactRows("email", a.Email, width)...)
+	if email := chrome.Text(a.Email); email != "" && email != a.Label {
+		lines = append(lines, widgets.FactRows("email", email, width)...)
 	}
 	if a.Source == "env" {
 		lines = append(lines, widgets.FactRows("source", "the daemon's environment", width)...)
@@ -827,10 +898,10 @@ func (m *Model) accountNote(a daemon.Account, service string, width int) []strin
 	switch {
 	case a.Source == "env":
 		lines = append(lines, widgets.PaneNote("This account comes from the daemon's environment. Change or remove it there.", width)...)
-	case a.Disabled:
+	case disabled(a):
 		lines = append(lines, widgets.PaneNote("Disabled: it stays signed in, but rotation and pinned setups skip it. ctrl+t enables it again.", width)...)
-	case a.NeedsSignIn:
-		lines = append(lines, widgets.PaneNote(service+" ended this sign-in. Press enter to sign in again and keep this account's place in the rotation. Rotation skips the account until then.", width)...)
+	case needsSignIn(a, m.now()):
+		lines = append(lines, signInAgainNote(a, service, width)...)
 	case grouped && all:
 		lines = append(lines, widgets.PaneNote(fmt.Sprintf("Every %s account is limited. Sessions on %s wait until %s.", service, service, clock(back)), width)...)
 		if other := m.readyServiceBesides(a.Provider); other != "" {
@@ -846,10 +917,25 @@ func (m *Model) accountNote(a daemon.Account, service string, width int) []strin
 	return lines
 }
 
+func keyExpiryRows(a daemon.Account, now time.Time, width int) []string {
+	at, ok := keyExpiry(a)
+	if !ok || !at.After(now) {
+		return nil
+	}
+	return widgets.FactRows("key", "expires in "+timeLeft(at.Sub(now))+" · "+at.Local().Format("Jan 2 15:04"), width)
+}
+
+func signInAgainNote(a daemon.Account, service string, width int) []string {
+	if a.NeedsSignIn {
+		return widgets.PaneNote(service+" ended this sign-in. Press enter to sign in again and keep this account's place in the rotation. Rotation skips the account until then.", width)
+	}
+	return widgets.PaneNote("This key expired. Press enter to sign in again and keep this account's place in the rotation.", width)
+}
+
 // limitNote offers to clear a limited account's limit, which the provider
 // may have lifted before the time it named.
 func limitNote(a daemon.Account, now time.Time, service string, width int) []string {
-	if _, limited := limitedUntil(a, now); !limited || a.NeedsSignIn {
+	if _, limited := limitedUntil(a, now); !limited || needsSignIn(a, now) {
 		return nil
 	}
 	return widgets.PaneNote("ctrl+l clears the limit if "+service+" lifted it early.", width)
@@ -863,7 +949,7 @@ func (m *Model) readyServiceBesides(extension string) string {
 			continue
 		}
 		for _, a := range g.Accounts {
-			if _, limited := limitedUntil(a, m.now()); !limited && !a.NeedsSignIn && !a.Disabled {
+			if _, limited := limitedUntil(a, m.now()); !limited && !needsSignIn(a, m.now()) && !disabled(a) {
 				return g.Label
 			}
 		}
@@ -871,15 +957,27 @@ func (m *Model) readyServiceBesides(extension string) string {
 	return ""
 }
 
+func (g serviceGroup) joinNote(subject string) string {
+	if g.Extension == "nexus" {
+		return nexusRenewNote
+	}
+	return fmt.Sprintf("%s joins the rotation as #%d.", subject, len(g.Accounts)+1)
+}
+
 // servicePane is what adding an account to a service says.
 func (m *Model) servicePane(g serviceGroup) func(int) []string {
 	return func(width int) []string {
 		lines := widgets.PaneTitle(g.Label, g.Blurb, width)
-		note := "enter opens " + g.Label + "'s sign-in page in your browser. Nothing else to answer."
+		note := "enter opens the " + g.Label + " sign-in page in your browser. Nothing else to answer."
 		if len(g.Accounts) > 0 {
-			note = fmt.Sprintf("enter opens %s's sign-in page in your browser. The new account joins the rotation as #%d.", g.Label, len(g.Accounts)+1)
+			note = fmt.Sprintf("enter opens the %s sign-in page in your browser. %s", g.Label, g.joinNote("The new account"))
 		}
-		return append(lines, widgets.PaneNote(note, width)...)
+		lines = append(lines, widgets.PaneNote(note, width)...)
+		if g.Extension == "nexus" {
+			lines = append(lines, "")
+			lines = append(lines, widgets.PaneNote(nexusKeyNote, width)...)
+		}
+		return lines
 	}
 }
 
@@ -934,7 +1032,7 @@ func (m *Model) pendingPane(width int) []string {
 	case m.reSignIn != "":
 		note += " It keeps its place in the rotation."
 	case len(g.Accounts) > 0:
-		note += fmt.Sprintf(" It joins the rotation as #%d.", len(g.Accounts)+1)
+		note += " " + g.joinNote("It")
 	}
 	return append(lines, widgets.PaneNote(note, width)...)
 }
@@ -958,7 +1056,7 @@ func (m *Model) accountsHints() []chrome.Hint {
 			verb = "open"
 		case strings.HasPrefix(row.Key, rowAgent):
 			return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "edit"}, {Key: "ctrl+x", Does: "remove"}, {Key: "esc", Does: "back"}}
-		case strings.HasPrefix(row.Key, rowNewAgent):
+		case strings.HasPrefix(row.Key, rowNewAgent), strings.HasPrefix(row.Key, rowNewKey):
 			verb = "set up"
 		}
 		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: verb}, {Key: "esc", Does: "back"}}
@@ -989,7 +1087,7 @@ func (m *Model) accountRowHints(account daemon.Account) []chrome.Hint {
 	if account.Source == "env" {
 		return slices.Concat([]chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}, lift, []chrome.Hint{{Key: "esc", Does: "back"}})
 	}
-	if account.NeedsSignIn && !account.Disabled {
+	if needsSignIn(account, m.now()) && !disabled(account) {
 		return []chrome.Hint{{Key: "enter", Does: "sign in again"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+t", Does: "disable"}, {Key: "ctrl+d", Does: "sign out"}, {Key: "esc", Does: "back"}}
 	}
 	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}
@@ -1180,7 +1278,7 @@ func (m *Model) saveRotation(g serviceGroup, order []string, mode string) tea.Cm
 	m.Error, m.Status = "", ""
 	label, detail := rotationMode(mode)
 	m.rotationNote = g.Label + ": " + label + ". " + detail
-	m.listBusy = "saving " + g.Label + "'s rotation…"
+	m.listBusy = "saving the " + g.Label + " rotation…"
 	m.buildChoosePicker()
 	m.Step = StepSaving
 	conn, extension := m.Conn, g.Extension
@@ -1204,8 +1302,8 @@ func (m *Model) chooseAccountsRow(id string) tea.Cmd {
 		return func() tea.Msg { return OpenMCPMsg{} }
 	case strings.HasPrefix(id, rowAgent):
 		return m.editCredential(strings.TrimPrefix(id, rowAgent))
-	case strings.HasPrefix(id, rowNewAgent):
-		if p, ok := customProviderByID(strings.TrimPrefix(id, rowNewAgent)); ok {
+	case strings.HasPrefix(id, rowNewAgent), strings.HasPrefix(id, rowNewKey):
+		if p, ok := customProviderByID(id[strings.IndexByte(id, ':')+1:]); ok {
 			return m.startCustomProvider(p)
 		}
 	case strings.HasPrefix(id, rowAdd), strings.HasPrefix(id, rowMore), strings.HasPrefix(id, rowTool):
@@ -1213,7 +1311,7 @@ func (m *Model) chooseAccountsRow(id string) tea.Cmd {
 		return m.signInInline(provider, "")
 	case strings.HasPrefix(id, rowAccount):
 		if a, ok := m.accountByID(strings.TrimPrefix(id, rowAccount)); ok {
-			if a.NeedsSignIn {
+			if needsSignIn(a, m.now()) {
 				return m.signInInline(a.Provider, a.ID)
 			}
 			if m.destination == ToolSignIns && a.Source != "env" {
@@ -1297,12 +1395,16 @@ func (m *Model) firstRunRows() []loginItem {
 	for _, service := range m.offeredModelServices() {
 		rows = append(rows, loginItem{ID: rowMore + service.Extension, Label: service.Label, Detail: joinDetail(service.Plans, service.Blurb)})
 	}
+	albedo, _ := customProviderByID(albedoRow)
 	rows = append(rows,
-		loginItem{ID: rowNewAgent + antigravityRow, Label: "Antigravity", Detail: antigravityBlurb},
+		loginItem{ID: rowNewKey + albedoRow, Label: albedo.Label, Detail: albedo.Detail},
 		loginItem{ID: rowKeys, Label: "API key or endpoint", Detail: keyBlurb},
-		loginItem{ID: rowNewAgent + otherAgentRow, Label: "Other ACP agent", Detail: otherAgentBlurb},
-		loginItem{ID: rowMCP, Label: "MCP servers", Detail: "tool servers every session can reach"},
 	)
+	other, _ := customProviderByID(otherAgentRow)
+	for _, p := range append(knownAgents(), other) {
+		rows = append(rows, loginItem{ID: rowNewAgent + p.ID, Label: p.Label, Detail: p.Detail})
+	}
+	rows = append(rows, loginItem{ID: rowMCP, Label: "MCP servers", Detail: "tool servers every session can reach"})
 	if m.destination == "" && (slices.ContainsFunc(m.SignIns, func(s daemon.SignIn) bool { return s.Kind == "service" }) || slices.ContainsFunc(m.Accounts, func(a daemon.Account) bool { return a.Kind == "service" })) {
 		rows = append(rows, loginItem{ID: sectionTools, Label: sectionTools, Detail: "accounts used by extensions"})
 	}

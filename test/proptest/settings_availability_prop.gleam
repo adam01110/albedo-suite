@@ -3,10 +3,11 @@
 //// documented availability toggle disables and re-enables a saved profile
 //// without disturbing anything else (docs/provider-availability.md).
 
-import albedo/settings/settings
+import albedo/platform/settings/settings
 import albedo_json
 import albedo_sdk/key_environment
 import albedo_sdk/profiles as configuration
+import albedo_wire/settings as wire
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -339,25 +340,39 @@ fn patch(
   etag: String,
   body: json.Json,
 ) -> Result(#(Dynamic, String), settings.Refusal) {
-  use response <- result.try(settings.patch_group(
-    home,
-    "providers",
-    etag,
-    json.to_string(body),
-    extensions,
-    [],
-    unused_resolve,
-    unused_defaults,
-    fn(_, commit) { commit() },
-    [],
-    None,
-    key_environment.empty(),
-  ))
+  let assert Ok(body) = json.parse(json.to_string(body), decode.dynamic)
+  use publication <- result.map(
+    settings.patch_group(
+      home,
+      settings.Providers,
+      etag,
+      body,
+      extensions,
+      [],
+      unused_resolve,
+      unused_defaults,
+      fn(_, commit) { commit() },
+      [],
+      None,
+      key_environment.empty(),
+      fn(_) { True },
+    ),
+  )
+  let assert settings.ProviderResource(resource) = publication.resource
   let assert Ok(value) =
-    json.parse(response, decode.at(["resource", "value"], decode.dynamic))
-  let assert Ok(next) =
-    json.parse(response, decode.at(["resource", "etag"], decode.string))
-  Ok(#(value, next))
+    wire.encode_provider_settings(resource.value)
+    |> json.to_string
+    |> json.parse(decode.dynamic)
+  #(value, resource.etag)
+}
+
+/// The projected providers group and its ETag.
+fn observe(home: String) -> #(Dynamic, Option(String)) {
+  let assert Ok(snapshot) =
+    settings.observe_group(home, Some(settings.Providers), [], None, fn(_) {
+      True
+    })
+  #(snapshot.value, snapshot.etag)
 }
 
 fn toggle_body(name: String, enabled: Bool) -> json.Json {
@@ -442,10 +457,7 @@ pub fn main() -> Nil {
       )
       let creds = creds_json(profiles)
       proptest.write_file(home <> "/creds.json", <<creds:utf8>>, 1_700_000_000)
-      let assert Ok(snapshot) =
-        settings.observe_group(home, "providers", [], None)
-      let assert Some(etag) = snapshot.etag
-      let assert Ok(initial) = json.parse(snapshot.value, decode.dynamic)
+      let assert #(initial, Some(etag)) = observe(home)
 
       // A freshly saved document projects its own fields.
       list.each(profiles, fn(profile) {
@@ -475,11 +487,7 @@ pub fn main() -> Nil {
               profile.name <> " did not report itself disabled after the patch"
             }
         }
-        let assert Ok(disabled) =
-          settings.observe_group(home, "providers", [], None)
-        let assert Ok(disabled_value) =
-          json.parse(disabled.value, decode.dynamic)
-        case default_profile(disabled_value) == wanted_default {
+        case default_profile(observe(home).0) == wanted_default {
           True -> Nil
           False ->
             panic as {
@@ -625,10 +633,7 @@ fn field_patch_property() -> Nil {
       )
       let creds = creds_json(profiles)
       proptest.write_file(home <> "/creds.json", <<creds:utf8>>, 1_700_000_000)
-      let assert Ok(snapshot) =
-        settings.observe_group(home, "providers", [], None)
-      let assert Some(etag) = snapshot.etag
-      let assert Ok(initial) = json.parse(snapshot.value, decode.dynamic)
+      let assert #(initial, Some(etag)) = observe(home)
       let members =
         list.map(list.zip(profiles, edits), fn(pair) {
           let #(profile, changes) = pair

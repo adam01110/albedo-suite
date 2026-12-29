@@ -11,18 +11,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// Suite sign-in behaviour (albedo-suite): browser-only providers (Zed),
+// Suite sign-in behaviour (albedo-suite): sign-in-only providers (Zed),
 // provider availability, and the named OpenCode Go shortcut.
-
-// browserOnly reports the extensions whose only credential is a stored sign-in
-// account: their profiles never offer, keep, or describe an api key.
-func browserOnly(extension string) bool { return extension == "zed" }
 
 // signedInDraft is the profile a sign-in saves. A browser-only provider holds
 // its credential in the daemon's store, so a key the profile still carries is
 // dropped here instead of being saved again.
 func signedInDraft(settings config.Settings, extension string) config.Settings {
-	if browserOnly(extension) {
+	if daemon.SignInOnly(extension) {
 		settings.APIKey, settings.HasKey = "", false
 	}
 	return settings
@@ -92,7 +88,7 @@ func (m *Model) zedSignInFooter(render chrome.FooterRenderer, width int) string 
 // keyFact is what a profile's saved key is for: a browser-only provider's is
 // a leftover it never sends.
 func keyFact(extension string) string {
-	if browserOnly(extension) {
+	if daemon.SignInOnly(extension) {
 		return "stored but unused; enter signs in"
 	}
 	return "saved"

@@ -191,10 +191,10 @@ func (m *ChatModel) statusCmd() tea.Cmd {
 // has not been read yet. Only a usage event asks, so a failed read is tried
 // again at the next one rather than on every event.
 func (m *ChatModel) windowCmd() tea.Cmd {
-	if m.Usage == nil || m.windowModel != nil && *m.windowModel == m.Usage.Model {
+	if m.Usage == nil || m.windowModel != nil && *m.windowModel == chrome.Text(m.Usage.Model) {
 		return nil
 	}
-	client, ctx, id, generation, model := m.client, m.streamCtx, m.SessionID, m.Generation, m.Usage.Model
+	client, ctx, id, generation, model := m.client, m.streamCtx, m.SessionID, m.Generation, chrome.Text(m.Usage.Model)
 	return func() tea.Msg {
 		tokens, err := client.ContextWindow(ctx)
 		return ChatWindowMsg{SessionID: id, Generation: generation, Model: model, Tokens: tokens, Err: err}
@@ -206,11 +206,11 @@ func (m *ChatModel) cacheFadeCmd() tea.Cmd {
 	if m.Usage == nil {
 		return nil
 	}
-	now := time.Now().UnixMilli()
+	now := time.Now()
 	for _, step := range m.Usage.CacheFade {
-		if step.At > now {
+		if at, err := time.Parse(time.RFC3339, step.At); err == nil && at.After(now) {
 			id, generation, usage := m.SessionID, m.Generation, m.Usage
-			return tea.Tick(time.Duration(step.At-now)*time.Millisecond, func(time.Time) tea.Msg {
+			return tea.Tick(at.Sub(now), func(time.Time) tea.Msg {
 				return ChatCacheFadeMsg{SessionID: id, Generation: generation, Usage: usage}
 			})
 		}
@@ -234,7 +234,7 @@ func (m *ChatModel) hostHomeCmd() tea.Cmd {
 }
 
 func (m *ChatModel) Init() tea.Cmd {
-	commands := []tea.Cmd{m.startStreamSubscription(), m.statusCmd(), m.modelNameCmd(), m.listQuestionsCmd(0, false)}
+	commands := []tea.Cmd{m.startStreamSubscription(), m.statusCmd(), m.startedCmd(), m.modelNameCmd(), m.listQuestionsCmd(0, false)}
 	for _, pending := range m.pendingUsers {
 		if pending.Handle != nil && !pending.Expired {
 			commands = append(commands, m.queryOperationCmd(pending.Handle))
@@ -260,10 +260,11 @@ func (m *ChatModel) modelNameCmd() tea.Cmd {
 }
 
 func (m *ChatModel) displayModelName() string {
+	model := daemon.Model{ID: m.Model}
 	if m.modelNameID == m.Model && m.modelNameProfile == m.Provider {
-		return currentModelNameStyle().ModelLabel(daemon.Model{ID: m.Model, Label: m.modelName})
+		model.Label = m.modelName
 	}
-	return m.Model
+	return currentModelNameStyle().ModelLabel(model)
 }
 
 // clearAction drops the live action row; the next action starts a new one.
@@ -638,6 +639,10 @@ func (m *ChatModel) applyStreamCompletion(evt daemon.StreamEvent) {
 		if evt.Outcome == daemon.OutcomeFailed {
 			m.TurnFailed = true
 		}
+		m.unseen = false
+		if evt.Outcome == daemon.OutcomeCompleted && !evt.Replayed {
+			m.unseen = m.blurred
+		}
 	}
 }
 
@@ -824,6 +829,7 @@ func (m *ChatModel) rebuildSettledLinesWith(anchor readingAnchor) {
 	}
 	m.settled = kept
 	m.rebuilding = false
+	m.redrawStartedRows() // kept blocks hold their sessions as they stood
 	m.settledOffset = 0
 	m.scrollOffset = max(0, newTarget)
 	m.trimSettledLines()
@@ -837,7 +843,7 @@ func (m *ChatModel) settleEntryBlock(before []transcript.Entry, entry transcript
 	key, named := m.Renderer.SettledKey(before, entry, m.Flags, m.burstEpoch)
 	block, ok := m.settled[key]
 	if !named || !ok {
-		block.rows, block.head = m.Renderer.Settle(before, entry, m.Flags)
+		block.rows, block.head = m.settle(before, entry)
 	}
 	if named && kept != nil {
 		kept[key] = block
@@ -909,7 +915,7 @@ type settledBlock struct {
 // appendBlock settles entry after the entries before it.
 func (m *ChatModel) appendBlock(before []transcript.Entry, entry transcript.Entry) {
 	var block settledBlock
-	block.rows, block.head = m.Renderer.Settle(before, entry, m.Flags)
+	block.rows, block.head = m.settle(before, entry)
 	m.appendRows(entry, block)
 }
 
@@ -1104,9 +1110,14 @@ func (m *ChatModel) appendLiveTranscriptRows(allLines []string) []string {
 			allLines = append(allLines, m.burstRows...)
 		}
 	}
+	before, startedRows := m.Renderer.TrailingStarted(m.History.Entries(), m.missesOlder(), m.Flags)
+	if len(startedRows) > 0 {
+		allLines = append(allLines, startedRows...)
+		last, stacks = transcript.LaneOf(before[len(before)-1]), false
+	}
 	if activeEntry, ok := m.transcript.ActiveEntry(m.AgentName); ok &&
 		(activeEntry.Kind != transcript.EntryThinking || m.Flags.Thinking) {
-		allLines = append(allLines, m.liveBlock(activeEntry)...)
+		allLines = append(allLines, m.liveBlock(before, activeEntry)...)
 		last, stacks = transcript.LaneOf(activeEntry), false
 	}
 	if action := m.liveTailAction(); action != "" {
@@ -1162,11 +1173,11 @@ func (m *ChatModel) rowsKey() burstRowsKey {
 // liveBlock is the reply streaming in as rows. The blocks of it that are
 // finished are framed and wrapped once, so a draw renders only the block still
 // growing: the cost of the live reply follows what arrived, not its length.
-func (m *ChatModel) liveBlock(entry transcript.Entry) []string {
+func (m *ChatModel) liveBlock(before []transcript.Entry, entry transcript.Entry) []string {
 	key := m.rowsKey()
 	drawn, start := m.liveTime(), time.Now()
 	var rows []string
-	m.Renderer, rows = m.Renderer.RenderLive(m.History.Entries(), entry, m.Flags, m.liveRowsContext == key)
+	m.Renderer, rows = m.Renderer.RenderLive(before, entry, m.Flags, m.liveRowsContext == key)
 
 	m.liveRowsContext, m.liveDrawn = key, drawn
 	m.liveInterval = max(liveFrame, 4*time.Since(start))
@@ -1430,7 +1441,7 @@ func (m *ChatModel) sendCmd(handle *daemon.OperationHandle, prompt string, image
 		msg := ChatTurnSentMsg{SessionID: id, Generation: gen, Prompt: prompt, Images: images, Pastes: pastes, Continue: isCont, Handle: handle, OperationID: handle.ID()}
 		result, err := client.SubmitOperation(context.Background(), handle)
 		msg.Err = err
-		if err == nil && result != nil {
+		if err == nil {
 			msg.OK, msg.Queued, msg.AcceptanceOrder = result.OK, result.Queued, result.AcceptanceOrder
 		}
 		return msg
@@ -1673,4 +1684,224 @@ func (m *ChatModel) handleInterruptMsg(msg ChatInterruptMsg) {
 		}
 	}
 	m.reconcileStopped()
+}
+
+// The sessions this one started are read again closely while one works or this
+// session has a turn in hand, which is when an agent starts them, and rarely
+// at rest. The web client keeps the same pace (web/src/lib/transcript/agentTree.ts).
+const (
+	startedWorkingPoll = 2 * time.Second
+	startedTurnPoll    = 3 * time.Second
+	startedIdlePoll    = 6 * time.Second
+	startedNonePoll    = 30 * time.Second
+)
+
+// ChatStartedMsg carries the sessions a session started, as last read.
+type ChatStartedMsg struct {
+	Err        error
+	SessionID  string
+	Sessions   []daemon.StartedSession
+	Generation int64
+	Poll       uint64
+}
+
+type ChatStartedPollMsg struct {
+	SessionID  string
+	Generation int64
+	Poll       uint64
+}
+
+// ChatStartedTickMsg moves the rows of working sessions on by one frame.
+type ChatStartedTickMsg struct {
+	SessionID  string
+	Generation int64
+}
+
+// ChatOpenStartedMsg asks the workspace to open a session this chat started.
+type ChatOpenStartedMsg struct{ Session daemon.Session }
+
+func (m *ChatModel) handleStartedMsgs(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case ChatStartedMsg:
+		return m.handleStartedMsg(msg), true
+	case ChatStartedPollMsg:
+		if !m.isCurrentSession(msg.SessionID, msg.Generation) || msg.Poll != m.startedPoll {
+			return nil, true
+		}
+		return m.startedCmd(), true
+	case ChatStartedTickMsg:
+		return m.handleStartedTickMsg(msg), true
+	}
+	return nil, false
+}
+
+// startedCmd reads the sessions this one started. Only the newest read counts,
+// so one asked for early never adds a second polling loop.
+func (m *ChatModel) startedCmd() tea.Cmd {
+	if m.artifactConn == nil {
+		return nil
+	}
+	m.startedPoll++
+	conn, ctx, id, generation, poll := m.artifactConn, m.streamCtx, m.SessionID, m.Generation, m.startedPoll
+	return func() tea.Msg {
+		sessions, err := daemon.ListStartedSessions(ctx, conn, id)
+		return ChatStartedMsg{Err: err, SessionID: id, Sessions: sessions, Generation: generation, Poll: poll}
+	}
+}
+
+// handleStartedMsg shows what was read, and keeps the last rows after a failed read.
+func (m *ChatModel) handleStartedMsg(msg ChatStartedMsg) tea.Cmd {
+	if !m.isCurrentSession(msg.SessionID, msg.Generation) || msg.Poll != m.startedPoll {
+		return nil
+	}
+	if msg.Err == nil {
+		m.showStarted(msg.Sessions)
+	}
+	id, generation, poll := m.SessionID, m.Generation, m.startedPoll
+	wait := tea.Tick(m.startedDelay(), func(time.Time) tea.Msg {
+		return ChatStartedPollMsg{SessionID: id, Generation: generation, Poll: poll}
+	})
+	return tea.Batch(wait, m.animateStarted())
+}
+
+func (m *ChatModel) startedDelay() time.Duration {
+	switch {
+	case m.Renderer.Started().Working():
+		return startedWorkingPoll
+	case m.Status.Running:
+		return startedTurnPoll
+	case !m.Renderer.Started().Empty():
+		return startedIdlePoll
+	}
+	return startedNonePoll
+}
+
+// showStarted draws sessions among the messages. The transcript is laid out
+// again only when a row comes, goes or moves.
+func (m *ChatModel) showStarted(sessions []daemon.StartedSession) {
+	var moved bool
+	m.Renderer, moved = m.Renderer.ShowStarted(sessions)
+	if moved {
+		m.burstEpoch++
+		m.rebuildSettledLines()
+		m.refreshViewportContent()
+	} else if len(sessions) > 0 {
+		m.redrawStarted()
+	}
+}
+
+// redrawStarted draws the rows again where they stand.
+func (m *ChatModel) redrawStarted() {
+	m.redrawStartedRows()
+	m.refreshViewportContent()
+}
+
+func (m *ChatModel) redrawStartedRows() {
+	if m.Renderer.Started().Empty() {
+		return
+	}
+	for i, row := range m.settledLines {
+		if fresh, ok := m.Renderer.RedrawStarted(row); ok {
+			m.settledLinesBytes += int64(len(fresh) - len(row))
+			m.settledLines[i] = fresh
+		}
+	}
+}
+
+// missesOlder is whether entries from before the first one held exist.
+func (m *ChatModel) missesOlder() bool {
+	_, more := m.olderCursor()
+	return more
+}
+
+// settle is the rows entry settles after before, with the sessions started
+// between them.
+func (m *ChatModel) settle(before []transcript.Entry, entry transcript.Entry) ([]string, int) {
+	return m.Renderer.Settle(before, m.missesOlder(), entry, m.Flags)
+}
+
+// animateStarted keeps the rows of working sessions moving while someone can see them.
+func (m *ChatModel) animateStarted() tea.Cmd {
+	if m.startedAnimating || m.blurred || !m.Renderer.Started().Working() {
+		return nil
+	}
+	m.startedAnimating = true
+	id, generation := m.SessionID, m.Generation
+	return tea.Tick(chrome.FaceInterval, func(time.Time) tea.Msg {
+		return ChatStartedTickMsg{SessionID: id, Generation: generation}
+	})
+}
+
+func (m *ChatModel) handleStartedTickMsg(msg ChatStartedTickMsg) tea.Cmd {
+	if !m.isCurrentSession(msg.SessionID, msg.Generation) {
+		return nil
+	}
+	m.startedAnimating = false
+	next := m.animateStarted()
+	if next != nil {
+		m.Renderer = m.Renderer.TickStarted()
+		m.redrawStarted()
+	}
+	return next
+}
+
+func (m *ChatModel) openStarted(id string) tea.Cmd {
+	session, ok := m.Renderer.Started().Find(id)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg { return ChatOpenStartedMsg{Session: session.Session} }
+}
+
+// handleStartedKey moves through the started sessions' rows with alt+up and
+// alt+down and opens the selected one with enter. Any other key goes back to
+// the composer.
+func (m *ChatModel) handleStartedKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	selected := m.Renderer.Started().Selected()
+	switch key := msg.String(); {
+	case m.Renderer.Started().Empty():
+		return nil, false
+	case key == "alt+up" || key == "alt+down":
+		m.selectStarted(key == "alt+up")
+		return nil, true
+	case selected == "":
+		return nil, false
+	case key == "enter":
+		return m.openStarted(selected), true
+	default:
+		m.Renderer = m.Renderer.SelectStarted("")
+		m.redrawStarted()
+		return nil, key == "esc"
+	}
+}
+
+// selectStarted moves to the next row up or down and scrolls it into view. The
+// first press lands on the newest.
+func (m *ChatModel) selectStarted(up bool) {
+	// Rows the transcript trimmed or has not loaded cannot be shown.
+	var shown []string
+	var rows []int
+	for i, row := range m.frameLines {
+		if act, ok := transcript.ActionOf(row); ok && act.Verb == transcript.VerbSession {
+			shown, rows = append(shown, act.Key), append(rows, i)
+		}
+	}
+	if len(shown) == 0 {
+		return
+	}
+	at := slices.Index(shown, m.Renderer.Started().Selected())
+	switch {
+	case at < 0:
+		at = len(shown) - 1
+	case up:
+		at = max(0, at-1)
+	default:
+		at = min(len(shown)-1, at+1)
+	}
+	m.Renderer = m.Renderer.SelectStarted(shown[at])
+	if row, height := rows[at], m.Viewport.Height(); row < m.scrollOffset || row >= m.scrollOffset+height {
+		m.Follow = false
+		m.scrollOffset = max(0, row-height/2)
+	}
+	m.redrawStarted()
 }

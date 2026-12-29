@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/testutil"
 )
 
@@ -20,9 +21,9 @@ func usageSnapshot() *daemon.ContextSnapshot {
 		State: "ready", SnapshotID: "snap", Model: "m", ContextWindowTokens: &window,
 		Compaction: daemon.CompactionState{TriggerTokens: &trigger, Size: &daemon.Size{Tokens: 100_000}},
 		Sections: []daemon.ContextSection{
-			{ID: "instructions", Kind: "instructions", ByteCount: 10_000, Pages: 2},
-			{ID: "history", Kind: "history", ByteCount: 89_000, Pages: 3},
-			{ID: "tools", Kind: "tools", ByteCount: 1_000, Pages: 1},
+			{ID: "instructions", Kind: "instructions", UTF8Bytes: 10_000, PageCount: 2},
+			{ID: "history", Kind: "history", UTF8Bytes: 89_000, PageCount: 3},
+			{ID: "tools", Kind: "tools", UTF8Bytes: 1_000, PageCount: 1},
 		},
 	}
 }
@@ -138,11 +139,11 @@ func TestContextReaderReadsTheWholeSection(t *testing.T) {
 	if m.Detail.Value == nil {
 		t.Fatalf("section not loaded: %+v", m.Detail)
 	}
-	if got := m.Detail.Value.Content; got != "[user]\nfirst half of a line\n\n[assistant]\nsecond\n\n[user]\nthird" {
+	if got := m.Detail.Value.Text; got != "[user]\nfirst half of a line\n\n[assistant]\nsecond\n\n[user]\nthird" {
 		t.Fatalf("pages were not joined in order: %q", got)
 	}
-	if m.Detail.Value.Omitted != "image base64 payload" {
-		t.Fatalf("omitted = %q", m.Detail.Value.Omitted)
+	if chrome.Text(m.Detail.Value.Omitted) != "image base64 payload" {
+		t.Fatalf("omitted = %q", chrome.Text(m.Detail.Value.Omitted))
 	}
 	view := ansi.Strip(m.View())
 	if !strings.Contains(view, "third") || strings.Contains(view, "page 1/") {
@@ -180,7 +181,7 @@ func TestContextReaderShowsTheFirstPageAndFormatsOnlyWhatItShows(t *testing.T) {
 	m := contextModel(100, 30)
 	m.Cursor = 2
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	first := daemon.ContextPage{Content: strings.Repeat(block, 20), Pages: 3}
+	first := daemon.ContextPage{Text: strings.Repeat(block, 20), PageCount: 3}
 	m, cmd := m.Update(contextPageLoadedMsg{Gen: m.Generation, SectionID: "history", Data: &first})
 	if cmd == nil {
 		t.Fatal("the next page was not asked for")
@@ -190,14 +191,14 @@ func TestContextReaderShowsTheFirstPageAndFormatsOnlyWhatItShows(t *testing.T) {
 		t.Fatalf("first page not shown while the rest load:\n%s", view)
 	}
 	d := m.Detail
-	if d.wrappedTo >= len(d.Value.Content) {
+	if d.wrappedTo >= len(d.Value.Text) {
 		t.Fatal("formatted the whole page for one screen")
 	}
 	for page := 1; page < 3; page++ {
-		next := daemon.ContextPage{Content: strings.Repeat(block, 20), Page: page, Pages: 3}
+		next := daemon.ContextPage{Text: strings.Repeat(block, 20), Page: int64(page), PageCount: 3}
 		m, _ = m.Update(contextPageLoadedMsg{Gen: m.Generation, SectionID: "history", Page: page, Data: &next})
 	}
-	if !d.complete() || len(d.Value.Content) != 3*len(first.Content) {
+	if !d.complete() || len(d.Value.Text) != 3*len(first.Text) {
 		t.Fatal("pages were not appended in order")
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})

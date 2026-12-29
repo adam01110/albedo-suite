@@ -1,6 +1,5 @@
 """The E2E runner's fixture patches, case selection and retry."""
 
-import hashlib
 import importlib.util
 import json
 import os
@@ -28,13 +27,12 @@ class RunnerTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name, spec in specifications.items():
-                source = "\n".join(old for old, _ in spec["replacements"])
+            for name, replacements in specifications.items():
+                source = "\n".join(old for old, _ in replacements)
                 source += "\nassert original_checks\n"
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(source)
-                spec["sha256"] = hashlib.sha256(source.encode()).hexdigest()
-            runner.synchronize_typed_response_fixtures(root, specifications)
+            runner.patch_fixtures(root, specifications)
             snapshots = {name: (root / name).read_text() for name in specifications}
             self.assertTrue(
                 all("assert original_checks" in text for text in snapshots.values())
@@ -43,11 +41,27 @@ class RunnerTests(unittest.TestCase):
                 "harness.message_text(item)",
                 snapshots["e2e/scenarios/runtime/kernel_detach_test.py"],
             )
+            # A reworded passage in the last file leaves every file unwritten.
+            *_, last = specifications
+            snapshots[last] = "reworded"
+            (root / last).write_text("reworded")
             with self.assertRaisesRegex(RuntimeError, "fixture changed"):
-                runner.synchronize_typed_response_fixtures(root, specifications)
+                runner.patch_fixtures(root, specifications)
             self.assertEqual(
                 snapshots, {name: (root / name).read_text() for name in specifications}
             )
+
+    def test_fixture_patches_match_the_pinned_upstream(self) -> None:
+        source = os.environ.get("ALBEDO_UPSTREAM_SOURCE")
+        if source is None:
+            self.skipTest("ALBEDO_UPSTREAM_SOURCE names no upstream tree")
+        for fixture in ("typed-response-fixtures.json", "shipment-fixtures.json"):
+            patches = json.loads((FIXTURES / fixture).read_text())
+            for name, replacements in patches.items():
+                text = (Path(source) / name).read_text()
+                for old, _ in replacements:
+                    with self.subTest(fixture=fixture, name=name):
+                        self.assertIn(old, text)
 
     def test_typed_response_text_helper_preserves_string_and_content_part_text(
         self,
@@ -55,7 +69,7 @@ class RunnerTests(unittest.TestCase):
         specifications = json.loads(
             (FIXTURES / "typed-response-fixtures.json").read_text()
         )
-        old, source = specifications["e2e/harness.py"]["replacements"][0]
+        old, source = specifications["e2e/harness.py"][0]
         namespace = {}
         exec(source.removesuffix(old), namespace)  # noqa: S102  # loads the runner's own source under test
         message_text = namespace["message_text"]

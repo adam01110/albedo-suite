@@ -112,10 +112,14 @@ history onto an unrelated upstream repository.
    blocked check. A package build is not an activation.
 
 Steps 3, 4 and 6 are mechanised: in a fresh described change, run
-`python3 scripts/update-upstream.py --apply-conflicts`, run
-`scripts/regen-api.sh` once the contract merges, resolve the remaining diff3
-markers and port set-aside files (compile them in a `scripts/overlay-tree.sh`
-tree rather than full package builds), review the report's `noDelta`
+`python3 scripts/update-upstream.py --apply-conflicts`, merge
+`src/server/docs/openapi.yaml` first, since builds generate the wire code from
+it, resolve the remaining diff3 markers, check the report's `renamed` pairs and
+port set-aside files (compile them in a `scripts/overlay-tree.sh`
+tree rather than full package builds). Restarting a conflicted file from pristine
+upstream keeps its delta small but can drop a guard silently, so compare the
+suite's delta before and after for every such file, and run the property tests
+before changing any expectation. Then review the report's `noDelta`
 retirement candidates and the `upstream-changes.txt` list beside it, run
 `python3 scripts/update-upstream.py --sync-manifests`, then
 `bash scripts/validate-upstream.sh`. Merges split cleanly by area (providers,

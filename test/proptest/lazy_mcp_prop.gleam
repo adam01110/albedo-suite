@@ -5,9 +5,9 @@
 //// model needs no clock. The sidebar must list loaded servers in the order
 //// of their first load.
 
-import albedo/composition/mcp_owner_support
+import albedo/assembly/composition/mcp_owner_support
 import albedo/lifecycle/host_install
-import albedo/storage/core_store
+import albedo/runtime/services/core_store
 import albedo_clock
 import albedo_ext_mcp/lazy
 import albedo_ext_mcp/loads

@@ -200,10 +200,10 @@ func TestVimFooter(t *testing.T) {
 	}
 	// Expanded usage keeps the mode ahead of the shortcut hints and the
 	// context stat.
-	prompt, cached, window := 396000, 392000, 1000000
+	prompt, cached, window := int64(396000), int64(392000), 1000000
 	usage := newTestChatModel(t, &daemon.Session{ID: "s"})
 	usage.SetSize(120, 24)
-	usage.Usage = &daemon.Usage{Model: "test", PromptTokens: &prompt, CachedPromptTokens: &cached}
+	usage.Usage = &daemon.Usage{Model: new("test"), PromptTokens: &prompt, CachedPromptTokens: &cached}
 	usage.Model = "test"
 	usage.window = &window
 	usage.windowModel = &usage.Model

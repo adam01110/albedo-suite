@@ -2,16 +2,16 @@
 //// an independent model of the ledger: each row's session_cost_usd, the first
 //// page's total_cost and partial flag, and both under every filter and page.
 
-import albedo/history/conversation
-import albedo/history/tool_count
-import albedo/http/http_session_collection
+import albedo/http/sessions/http_session_collection
+import albedo/records/history/conversation
+import albedo/records/history/tool_count
+import albedo/records/storage/sessions/family
+import albedo/records/storage/sessions/session_configuration
+import albedo/records/storage/sessions/session_workspace
+import albedo/records/transfer/moves
+import albedo/records/usage/session_cost
 import albedo/runtime
-import albedo/session/family
 import albedo/session/registry
-import albedo/session/session_configuration
-import albedo/session/session_workspace
-import albedo/transfer/moves
-import albedo/usage/session_cost
 import albedo_model as types
 import albedo_sdk/generated/sql/extension_sql
 import albedo_sdk/oauth_flows
@@ -175,6 +175,7 @@ fn config(home: String) -> registry.Config {
     image_retention_seconds: 3600,
     tick_ms: 60_000,
     oauth: oauth,
+    halt: fn() { Nil },
   )
 }
 

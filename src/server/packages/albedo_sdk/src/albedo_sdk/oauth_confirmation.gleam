@@ -40,7 +40,9 @@ pub fn ensure_confirmed(
 
 /// The owner's answer to a confirmation request: the time the sign-in has
 /// left, or why it cannot confirm. While time is left, waits for `confirm`.
-pub fn awaited(answer: Result(Result(Int, Nil), Nil)) -> Result(Nil, String) {
+pub fn awaited(
+  answer: Result(Result(Int, refusal), Nil),
+) -> Result(Nil, String) {
   case answer {
     Ok(Ok(remaining)) -> {
       // Input accepted while the sign-in was still waiting reached this
@@ -49,7 +51,7 @@ pub fn awaited(answer: Result(Result(Int, Nil), Nil)) -> Result(Nil, String) {
       drain_input()
       await_confirmation(albedo_clock.monotonic_ms() + remaining)
     }
-    Ok(Error(Nil)) -> Error("Sign-in ended")
+    Ok(Error(_)) -> Error("Sign-in ended")
     Error(Nil) -> Error("Confirmation unavailable")
   }
 }

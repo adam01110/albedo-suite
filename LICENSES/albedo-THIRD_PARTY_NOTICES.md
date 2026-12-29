@@ -1,5 +1,34 @@
 # Third party notices
 
+## gleam-openapi
+
+The [Gleam wire package](packages/albedo_wire/README.md) includes runtime code
+from [gleam-openapi](https://tangled.org/albedo.sh/gleam-openapi).
+
+```text
+MIT License
+
+Copyright (c) 2026 Aly Raffauf
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## prime-agent
 
 The Python kernel's saved-state design follows prime-agent's REPL runtime
@@ -52,6 +81,16 @@ Font License, Version 1.1, whose full text sits beside the font in
 Apache-2.0, and the tree-sitter grammars its enabled `lang-*` features compile
 in, each under its own upstream license. They are fetched by Cargo, not vendored
 here; `native/render/Cargo.lock` pins their versions.
+
+## ONNX Runtime and tokenizers
+
+`albedo-model` loads ONNX Runtime 1.28.2
+(https://github.com/microsoft/onnxruntime), MIT, Copyright (c) Microsoft
+Corporation. Nix fetches Microsoft's build and installs its license and
+third-party notices beside it. The binary links tokenizers
+(https://github.com/huggingface/tokenizers), Apache-2.0, and Oniguruma
+(https://github.com/kkos/oniguruma), BSD-2-Clause. Cargo fetches both, and
+`native/model/Cargo.lock` pins their versions.
 
 ## linguist
 

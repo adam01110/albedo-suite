@@ -331,7 +331,7 @@ func (m *Model) applySignInsLoaded(msg signInsLoadedMsg) {
 			// cursor starts on the first account instead.
 			m.ChoosePicker = loginPick{}
 		}
-		m.SignIns = msg.Listed.Logins
+		m.SignIns = msg.Listed.Providers
 		m.Accounts = msg.Listed.Accounts
 		m.loaded = true
 	}
@@ -456,9 +456,13 @@ func (m *Model) handleSignInStatusError(msg signInStatusMsg) (Model, tea.Cmd) {
 func (m *Model) completeSignIn(msg signInStatusMsg) (Model, tea.Cmd) {
 	m.LoginID = ""
 	m.profilesStale = true
-	for _, account := range msg.Accounts {
+	for n, account := range msg.Accounts {
 		if i := slices.IndexFunc(m.Accounts, func(a daemon.Account) bool { return a.ID == account.ID }); i >= 0 {
 			m.Accounts[i] = account
+			if n == 0 && m.inline {
+				// only the first account is the one just added.
+				m.reSignIn = account.ID
+			}
 		} else {
 			m.Accounts = append(m.Accounts, account)
 		}
@@ -943,7 +947,12 @@ func (m *Model) submitModelID() (Model, tea.Cmd) {
 
 func (m *Model) submitName() (Model, tea.Cmd) {
 	m.TextInput.SetCursor(0)
-	name, err := config.ValidateProviderName(strings.TrimSpace(m.TextInput.Value()))
+	answer := strings.TrimSpace(m.TextInput.Value())
+	// Blank takes the name shown, unless that would edit a saved setup.
+	if _, taken := m.Profiles.Providers[m.TextInput.Placeholder]; answer == "" && !taken {
+		answer = m.TextInput.Placeholder
+	}
+	name, err := config.ValidateProviderName(answer)
 	if err != nil {
 		return m.fail(err.Error())
 	}
@@ -966,7 +975,7 @@ func (m *Model) submitName() (Model, tea.Cmd) {
 	} else {
 		m.useNamedGoProvider(name)
 	}
-	if login, ok := m.signInFor(extension); ok && (browserOnly(extension) || !hasKey(m.Draft)) && extension != flow {
+	if login, ok := m.signInFor(extension); ok && (daemon.SignInOnly(extension) || !hasKey(m.Draft)) && extension != flow {
 		if !known {
 			m.Draft = signInDraft(extension)
 		}

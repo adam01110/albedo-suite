@@ -6,7 +6,7 @@
 
 import albedo/kernel as python
 import albedo/runtime/catalog as session_catalog
-import albedo/session/session_kernel_boot
+import albedo/session/turns/session_kernel_boot
 import gleam/string
 import proptest
 import qcheck

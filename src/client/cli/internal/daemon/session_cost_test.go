@@ -15,7 +15,7 @@ func TestSessionCostUsageDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := "nil"
-		if cost := usageValue(wire).SessionCostUSD; cost != nil {
+		if cost := readableUsage(wire).SessionCostUsd; cost != nil {
 			got = strconv.FormatFloat(*cost, 'g', -1, 64)
 		}
 		if got != want {

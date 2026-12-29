@@ -19,14 +19,17 @@ const (
 	VerbCopy = "copy"
 	// VerbOpen lists or hides the steps of a burst.
 	VerbOpen = "open"
-	// VerbMore shows or folds the rest of a long message of yours, of a
-	// note, image preview, or web search's answer.
+	// VerbMore shows or folds a subagent's letter, or the rest of a long
+	// message of yours, of a note, or of a web search's answer,
+	// or the larger preview of an image.
 	VerbMore = "more"
 	// VerbArtifact opens an artifact page in the browser.
 	VerbArtifact = "artifact"
+	// VerbSession opens a session this one started.
+	VerbSession = "session"
 )
 
-var actionMark = regexp.MustCompile(`\x1b_albedo:(copy|open|more|artifact|cancel):([A-Za-z0-9._:-]+)\x1b\\`)
+var actionMark = regexp.MustCompile(`\x1b_albedo:(copy|open|more|artifact|cancel|session):([A-Za-z0-9._:-]+)\x1b\\`)
 
 type RowAction struct{ Verb, Key string }
 
@@ -53,9 +56,7 @@ func EntryKey(entry Entry) string {
 
 // ToggleBlock renders a card before and after changing its fold state.
 func (r Renderer) ToggleBlock(key string, before []Entry, entry Entry, flags DisplayFlags) (next Renderer, old, fresh []string, open bool) {
-	was := r
-	was.open = maps.Clone(r.open)
-	old, _ = was.Block(before, entry, flags)
+	old, _ = r.Block(before, entry, flags)
 	r = r.Toggle(key)
 	fresh, _ = r.Block(before, entry, flags)
 	return r, old, fresh, r.open[key]
@@ -63,9 +64,7 @@ func (r Renderer) ToggleBlock(key string, before []Entry, entry Entry, flags Dis
 
 // ToggleBurstBlock preserves the other folds while rendering the change.
 func (r Renderer) ToggleBurstBlock(key string, before, burst []Entry, flags DisplayFlags) (next Renderer, old, fresh []string, open bool) {
-	was := r
-	was.open = maps.Clone(r.open)
-	old = was.BurstBlock(before, burst, flags)
+	old = r.BurstBlock(before, burst, flags)
 	r = r.Toggle(key)
 	fresh = r.BurstBlock(before, burst, flags)
 	return r, old, fresh, r.open[key]

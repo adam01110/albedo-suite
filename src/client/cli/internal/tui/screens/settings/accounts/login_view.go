@@ -38,14 +38,13 @@ func (m *Model) acceptsSignInInput() bool {
 
 // Device grants supply the code in their instructions and complete in the browser.
 func (m *Model) deviceInstructions(width int) []string {
-	lines := widgets.PaneNote(m.LoginInstructions, width)
-	if m.SignInURL != "" && !strings.Contains(m.LoginInstructions, m.SignInURL) {
-		lines = append(lines, chrome.LinkRows(m.SignInURL, width)...)
+	if m.SignInURL == "" {
+		return widgets.PaneNote(cmp.Or(m.LoginInstructions, m.Status, "waiting for the sign-in page…"), width)
 	}
-	if m.SignInURL == "" && m.LoginInstructions == "" {
-		return widgets.PaneNote(cmp.Or(m.Status, "waiting for the sign-in page…"), width)
-	}
-	return lines
+	// The address goes below as a link, so a long one cannot push the code
+	// the instructions ask for out of a short pane.
+	note := strings.Replace(m.LoginInstructions, m.SignInURL, "the page below", 1)
+	return append(widgets.PaneNote(note, width), chrome.LinkRows(m.SignInURL, width)...)
 }
 
 // signInOver reports a sign-in that failed, was cancelled or expired, so the
@@ -493,7 +492,7 @@ func (m *Model) rowVerb(item loginItem) (string, bool) {
 func (m *Model) signInNames() []string {
 	names := make([]string, 0, len(m.SignIns))
 	for _, login := range m.SignIns {
-		names = append(names, login.Provider)
+		names = append(names, login.ID)
 	}
 	return names
 }

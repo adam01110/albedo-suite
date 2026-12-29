@@ -12,8 +12,9 @@ import json
 import os
 import re
 import stat
+from collections import Counter
 from collections.abc import Awaitable, Callable, Generator, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BufferedReader
 from pathlib import Path, PurePosixPath
 from typing import NoReturn, override
@@ -24,17 +25,12 @@ lazy import tempfile
 import albedo_check
 import albedo_hook as hook
 import albedo_trace
-from albedo_api import Host, HostError, PythonApi, Text, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, Text, scoped_host
 from albedo_file_values import Rows, refuse_listing
 from albedo_plugins import run as jobs
+lazy from albedo_passages import answer, asked, relevance, shown, stems
 
-
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
+_STATE = HostSlot("files")
 
 READ_LIMIT = 16_000
 READ_CHUNK_BYTES = 64 * 1024
@@ -48,6 +44,8 @@ LISTED = 10
 CONTEXT = 2
 PREVIEW_LINES = 2
 WITHHELD = 3
+ASK_FILES = 40
+ASK_FILE_BYTES = 600_000
 
 
 @dataclass(frozen=True)
@@ -74,6 +72,27 @@ class Match:
         if self.context:
             fields["context"] = True
         return fields
+
+
+@dataclass(frozen=True)
+class _Query:
+    """One content search's pattern and options, as files.find takes them."""
+
+    pattern: str
+    glob: str | Sequence[str] | None
+    context: int
+    max_results: int
+    literal: bool
+    case_sensitive: bool | None
+    hidden: bool
+    ignored: bool
+
+    @property
+    def skipped(self) -> list[str]:
+        return [
+            *([] if self.hidden else ["hidden files"]),
+            *([] if self.ignored else [".gitignore/.ignore rules"]),
+        ]
 
 
 class Search[Result]:
@@ -126,13 +145,18 @@ class Search[Result]:
         raise self._unawaited()
 
 
-async def _run(command: str | list[str]) -> tuple[int | None, str, bool]:
-    """One supervised search job, awaited to completion, with its bounded output.
+async def _run(
+    command: str | list[str], *, whole: bool = False
+) -> tuple[int | None, str, bool]:
+    """One supervised search job, awaited to completion, with its bounded output,
+    or everything up to 1 MiB when `whole`.
     The plugin's own work, so neither traced as the cell's command nor refused."""
     argv = ["/bin/sh", "-c", command] if isinstance(command, str) else command
     job = jobs.start(argv, SEARCH_TIMEOUT, traced=False)
     try:
         await job
+        if whole:
+            return job.exit_code, str(job.read()), False
         limit = min(jobs.preview_limit, job.capture.retained)
         return (
             job.exit_code,
@@ -162,7 +186,7 @@ def _readable(path: str | os.PathLike[str]) -> Path:
 
 def _numbered(number: int, lines: Sequence[str]) -> str:
     text = lines[number - 1] if 0 < number <= len(lines) else ""
-    return f"{number:>6} | {text[:LINE_WIDTH]}"
+    return f"{number}: {text[:LINE_WIDTH]}"
 
 
 class _ReadWindow:
@@ -190,7 +214,7 @@ class _ReadWindow:
     def extend(self, text: str, start: int, end: int) -> None:
         self.line_chars += end - start
         if self.wants_line():
-            row_chars = max(6, len(str(self.number))) + 3 + self.line_chars
+            row_chars = len(str(self.number)) + 2 + self.line_chars
             if self.used_chars + row_chars + 1 <= self.max_chars:
                 if start < end:
                     self.fragments.append(text[start:end])
@@ -200,7 +224,7 @@ class _ReadWindow:
 
     def finish_line(self) -> None:
         if self.wants_line():
-            row_chars = max(6, len(str(self.number))) + 3 + self.line_chars
+            row_chars = len(str(self.number)) + 2 + self.line_chars
             if self.used_chars + row_chars + 1 > self.max_chars:
                 self.stopped_line = self.number
                 self.stopped_row_chars = row_chars
@@ -293,7 +317,7 @@ class _ReadWindow:
         number = self.stopped_line
         row_chars = self.stopped_row_chars
         for current, text in enumerate(self.lines, self.start_line):
-            row = f"{current:>6} | {text}"
+            row = f"{current}: {text}"
             if used + len(row) + 1 > self.max_chars:
                 number, row_chars = current, len(row)
                 break
@@ -385,18 +409,11 @@ class Files:
             raise ValueError("index must be a nonnegative integer")
         if entry is not None and (type(entry) is not int or entry < 1):
             raise ValueError("entry must be a positive transcript position")
-        host_call = _STATE.host
-        if host_call is None:
-            raise RuntimeError("files plugin not initialized")
         before = 0
         while True:
-            result = await host_call(
+            result = await _STATE.dict_reply(
                 "files.image", {"entry": entry, "index": index, "before": before}
             )
-            if not isinstance(result, dict):
-                raise TypeError(
-                    f"expected dict from files.image, got {type(result).__name__}"
-                )
             data = result.get("data")
             if isinstance(data, str):
                 return base64.b64decode(data, validate=True)
@@ -524,40 +541,113 @@ class Files:
         searched and skipped. Await it: `await files.find(pattern)`."""
         if not 0 <= context <= 50:
             raise ValueError("0 <= context <= 50")
+        query = _Query(
+            pattern,
+            glob,
+            context,
+            max_results,
+            literal,
+            case_sensitive,
+            hidden,
+            ignored,
+        )
         return Search(
             "files.find",
-            lambda: albedo_trace.noted(
-                "search",
-                pattern,
-                self._find(
-                    pattern,
-                    path,
-                    glob=glob,
-                    context=context,
-                    max_results=max_results,
-                    literal=literal,
-                    case_sensitive=case_sensitive,
-                    hidden=hidden,
-                    ignored=ignored,
-                ),
-            ),
+            lambda: albedo_trace.noted("search", pattern, self._find(query, path)),
         )
 
-    @staticmethod
-    def _rg_flags(
+    def ask(
+        self,
+        question: str,
+        path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]] = ".",
+        *,
+        glob: str | Sequence[str] | None = None,
+        max_chars: int = 4000,
+    ) -> Search[Text]:
+        """The lines of the files under `path` that answer `question`, numbered
+        like `read`. The files that hold most of its words are looked in, so
+        use the names the code would use. One question a call: `parallel` asks
+        several."""
+        asked(question, max_chars)
+        return Search(
+            "files.ask",
+            lambda: self._ask(question, path, glob=glob, max_chars=max_chars),
+            "text",
+        )
+
+    async def _ask(
+        self,
+        question: str,
+        path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
         *,
         glob: str | Sequence[str] | None,
-        literal: bool,
-        case_sensitive: bool | None,
+        max_chars: int,
+    ) -> Text:
+        targets = _targets(path)
+        _require_roots(targets)
+        _refuse_secrets(targets)
+        best = await self._matching(question, targets, glob)
+        texts = {
+            name: lines for name in best[:ASK_FILES] if (lines := _text_lines(name))
+        }
+        if _STATE.host is None:
+            raise RuntimeError("files is not set up")
+        picked = await answer(_STATE.host, question, "files", texts, max_chars)
+        blocks = [
+            line
+            for name, kept in picked.kept.items()
+            for line in (f"## {name}", *shown(texts[name], kept))
+        ]
+        if not blocks:
+            blocks.append(f"[nothing under {', '.join(map(str, targets))} matched]")
+        else:
+            blocks.append("[the files' own lines as they are now, best file first]")
+        if picked.note:
+            blocks.append(f"[{picked.note}]")
+        return Text("\n".join(blocks))
+
+    async def _matching(
+        self, question: str, targets: list[Path], glob: str | Sequence[str] | None
     ) -> list[str]:
+        """The files that hold the question's words, best match first."""
+        flags = [part for value in _globs(glob) for part in ("-g", value)]
+        roots = ["--", *map(str, targets)]
+        status, listing, _ = await _run(["rg", *flags, "--files", *roots], whole=True)
+        if status not in (0, 1):
+            raise FilesError("failed", f"search failed with exit status {status}")
+        counts = {
+            name: Counter(stems(name))
+            for name in listing.splitlines()
+            if not _secret(name)
+        }
+        words = sorted(set(stems(question)))
+        hits = await asyncio.gather(
+            *(
+                _run(
+                    ["rg", *flags, "-c", "-H", "-i", "-F", "-e", word, *roots],
+                    whole=True,
+                )
+                for word in words
+            )
+        )
+        for word, (_, output, _) in zip(words, hits, strict=True):
+            for line in output.splitlines():
+                name, _, count = line.rpartition(":")
+                if name in counts:
+                    counts[name][word] += int(count)
+        scores = dict(zip(counts, relevance(counts.values(), question), strict=True))
+        return sorted((n for n in scores if scores[n] > 0), key=lambda n: -scores[n])
+
+    @staticmethod
+    def _rg_flags(query: _Query) -> list[str]:
         flags: list[str] = []
-        if literal:
+        if query.literal:
             flags.append("-F")
-        if case_sensitive is True:
+        if query.case_sensitive is True:
             flags.append("-s")
-        elif case_sensitive is False:
+        elif query.case_sensitive is False:
             flags.append("-i")
-        for value in _globs(glob):
+        for value in _globs(query.glob):
             flags += ["-g", value]
         return flags
 
@@ -595,47 +685,26 @@ class Files:
 
     async def _find(
         self,
-        pattern: str,
+        query: _Query,
         path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
-        *,
-        glob: str | Sequence[str] | None,
-        context: int,
-        max_results: int,
-        literal: bool,
-        case_sensitive: bool | None,
-        hidden: bool,
-        ignored: bool,
     ) -> Rows:
         targets = _targets(path)
         _require_roots(targets)
         _refuse_secrets(targets)
         if not shutil.which("rg"):
-            return _fallback_find(
-                pattern,
-                targets,
-                glob=glob,
-                context=context,
-                max_results=max_results,
-                literal=literal,
-                case_sensitive=case_sensitive,
-                hidden=hidden,
-                ignored=ignored,
-            )
-        flags = self._rg_flags(
-            glob=glob, literal=literal, case_sensitive=case_sensitive
-        )
+            return _fallback_find(query, targets)
+        flags = self._rg_flags(query)
         visible = [
-            "--hidden" if hidden else "--no-hidden",
-            "--no-ignore" if ignored else "--ignore",
+            "--hidden" if query.hidden else "--no-hidden",
+            "--no-ignore" if query.ignored else "--ignore",
         ]
 
         def search(*extra: str) -> list[str]:
-            return ["rg", *flags, *extra, "-e", pattern, "--", *map(str, targets)]
+            return ["rg", *flags, *extra, "-e", query.pattern, "--", *map(str, targets)]
 
-        status, output, clipped = await _run(
-            search("--json", *visible, *(["-C", str(context)] if context else []))
-        )
-        results, searched, limit_hit = self._parse_rg_output(output, max_results)
+        context = ["-C", str(query.context)] if query.context else []
+        status, output, clipped = await _run(search("--json", *visible, *context))
+        results, searched, limit_hit = self._parse_rg_output(output, query.max_results)
         if limit_hit:
             return Rows(results, truncated=True)
         partial = status == 2 and searched > 0
@@ -643,17 +712,11 @@ class Files:
             raise FilesError("failed", f"search failed with exit status {status}")
         if results:
             return Rows(results, truncated=clipped or partial)
-        skipped = [
-            *([] if hidden else ["hidden files"]),
-            *([] if ignored else [".gitignore/.ignore rules"]),
-        ]
         withheld: list[str] = []
-        if skipped:
+        if query.skipped:
             _, listing, _ = await _run(search("-l", "--hidden", "--no-ignore"))
             withheld = listing.splitlines()[:WITHHELD]
-        note = _empty_note(
-            pattern, targets, searched, skipped=skipped, glob=glob, withheld=withheld
-        )
+        note = _empty_note(query, targets, searched, withheld)
         if partial:
             note += "; some files could not be searched"
         return Rows(truncated=clipped or partial, note=note)
@@ -723,6 +786,7 @@ class Files:
         _refuse_secrets([target])
         if not target.exists():
             raise FileNotFoundError(_missing(target, path))
+        _refuse_secrets([target])
         target = target.resolve()
         snapshot = _snapshot(target)
         content = _apply_edits(
@@ -834,6 +898,17 @@ def _replace_one(
     return content[: chosen.index] + new_str + content[chosen.index + len(old_str) :]
 
 
+def _text_lines(name: str) -> list[str]:
+    """A text file's lines, or none for one that is binary, large or gone."""
+    try:
+        if Path(name).stat().st_size > ASK_FILE_BYTES:
+            return []
+        data = Path(name).read_bytes()
+    except OSError:
+        return []
+    return [] if b"\0" in data else data.decode("utf-8", "replace").splitlines()
+
+
 def _secret(path: str | Path) -> bool:
     """Whether a path is the daemon's secret store, however it is spelled."""
     home = Path(os.environ.get("ALBEDO_HOME") or "~/.albedo").expanduser()
@@ -855,19 +930,14 @@ def _require_roots(targets: list[Path]) -> None:
 
 
 def _empty_note(
-    pattern: str,
-    targets: list[Path],
-    searched: int,
-    *,
-    skipped: list[str],
-    glob: str | Sequence[str] | None,
-    withheld: list[str],
+    query: _Query, targets: list[Path], searched: int, withheld: list[str]
 ) -> str:
     """Why a search came back empty: where it looked, what it left out, and
     which skipped files would have matched."""
     roots = ", ".join(str(target.resolve()) for target in targets)
-    left_out = [*skipped, *([f"files outside glob {_globs(glob)}"] if glob else [])]
-    note = f"no matches for {pattern!r} in {roots}: {searched} files searched"
+    outside = [f"files outside glob {_globs(query.glob)}"] if query.glob else []
+    left_out = [*query.skipped, *outside]
+    note = f"no matches for {query.pattern!r} in {roots}: {searched} files searched"
     if left_out:
         note += f"; skipped {', '.join(left_out)}"
     if withheld:
@@ -878,54 +948,18 @@ def _empty_note(
     return note
 
 
-def _fallback_find(
-    pattern: str,
-    targets: list[Path],
-    *,
-    glob: str | Sequence[str] | None,
-    context: int,
-    max_results: int,
-    literal: bool,
-    case_sensitive: bool | None,
-    hidden: bool,
-    ignored: bool,
-) -> Rows:
-    rows, searched = _fallback_scan(
-        pattern,
-        targets,
-        glob=glob,
-        context=context,
-        max_results=max_results,
-        literal=literal,
-        case_sensitive=case_sensitive,
-        hidden=hidden,
-        ignored=ignored,
-    )
+def _fallback_find(query: _Query, targets: list[Path]) -> Rows:
+    rows, searched = _fallback_scan(query, targets)
     if rows:
         return rows
     withheld = []
-    if not (hidden and ignored):
+    if query.skipped:
         everything, _ = _fallback_scan(
-            pattern,
+            replace(query, context=0, max_results=WITHHELD, hidden=True, ignored=True),
             targets,
-            glob=glob,
-            context=0,
-            max_results=WITHHELD,
-            literal=literal,
-            case_sensitive=case_sensitive,
-            hidden=True,
-            ignored=True,
         )
         withheld = [match.path for match in everything]
-    skipped = [
-        *([] if hidden else ["hidden files"]),
-        *([] if ignored else [".gitignore/.ignore rules"]),
-    ]
-    return Rows(
-        note=_empty_note(
-            pattern, targets, searched, skipped=skipped, glob=glob, withheld=withheld
-        )
-    )
+    return Rows(note=_empty_note(query, targets, searched, withheld))
 
 
 def _collect_file_matches(
@@ -961,25 +995,15 @@ def _collect_file_matches(
     return added, False
 
 
-def _fallback_scan(
-    pattern: str,
-    targets: list[Path],
-    *,
-    glob: str | Sequence[str] | None,
-    context: int,
-    max_results: int,
-    literal: bool,
-    case_sensitive: bool | None,
-    hidden: bool,
-    ignored: bool,
-) -> tuple[Rows, int]:
-    flags = 0 if case_sensitive else re.IGNORECASE
-    matcher = re.compile(re.escape(pattern) if literal else pattern, flags)
-    globs = _globs(glob)
+def _fallback_scan(query: _Query, targets: list[Path]) -> tuple[Rows, int]:
+    flags = 0 if query.case_sensitive else re.IGNORECASE
+    pattern = re.escape(query.pattern) if query.literal else query.pattern
+    matcher = re.compile(pattern, flags)
+    globs = _globs(query.glob)
     results: list[Match] = []
     matched, searched = 0, 0
     for target in targets:
-        for file in _walk(target, hidden=hidden, ignored=ignored):
+        for file in _walk(target, hidden=query.hidden, ignored=query.ignored):
             if not _globbed(file, globs) or _secret(file):
                 continue
             try:
@@ -991,8 +1015,8 @@ def _fallback_scan(
                 file,
                 lines,
                 matcher,
-                context=context,
-                remaining=max_results - matched,
+                context=query.context,
+                remaining=query.max_results - matched,
                 results=results,
             )
             matched += added
@@ -1152,6 +1176,11 @@ def _ignores(
 _MAX_EDIT_BYTES = 8 * 1024 * 1024
 
 
+def _identity(found: os.stat_result) -> tuple[int, int, int, int, int]:
+    mode = stat.S_IMODE(found.st_mode)
+    return found.st_dev, found.st_ino, mode, found.st_size, found.st_mtime_ns
+
+
 def _snapshot(target: Path) -> tuple[bytes, tuple[int, int, int, int, int]]:
     """Bytes plus identity: an edit refuses to publish over a concurrent change."""
     for _ in range(3):
@@ -1168,21 +1197,7 @@ def _snapshot(target: Path) -> tuple[bytes, tuple[int, int, int, int, int]]:
             raise ValueError(
                 f"cannot edit {target}: file exceeds {_MAX_EDIT_BYTES} bytes"
             )
-        after = target.stat()
-        identity = (
-            after.st_dev,
-            after.st_ino,
-            stat.S_IMODE(after.st_mode),
-            after.st_size,
-            after.st_mtime_ns,
-        )
-        if identity == (
-            before.st_dev,
-            before.st_ino,
-            stat.S_IMODE(before.st_mode),
-            before.st_size,
-            before.st_mtime_ns,
-        ):
+        if (identity := _identity(target.stat())) == _identity(before):
             return data, identity
     raise ValueError(f"file changed while reading {target}; refusing to edit it")
 
@@ -1287,7 +1302,7 @@ def _candidates(content: str, found: list[_Occurrence]) -> str:
             for number in range(occurrence.start_line, occurrence.start_line + preview)
         ]
         if matched > preview:
-            body.append(f"{'...':>6} | ({matched - preview} further matching lines)")
+            body.append(f"... ({matched - preview} further matching lines)")
         body += [
             _numbered(number, lines)
             for number in range(occurrence.end_line + 1, last + 1)

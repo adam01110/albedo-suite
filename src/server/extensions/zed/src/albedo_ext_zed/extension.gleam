@@ -19,11 +19,7 @@ pub fn extension() -> extension.Extension {
     [
       extension.ModelsPlugin(catalog.catalog()),
       extension.LoginPlugin(login()),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "zed",
-        resolve,
-        None,
-      )),
+      extension.ModelProviderPlugin(extension.chat_provider("zed", resolve)),
       extension.QuotaPlugin(quota.source()),
     ],
     extension.no_initialise,
@@ -78,6 +74,7 @@ fn resolve(
     model_info: None,
     count: None,
     files: None,
+    keeps_threads: False,
   ))
 }
 

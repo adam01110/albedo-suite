@@ -2,7 +2,7 @@
 //// active while mid-turn and plain while idle; closed children, other
 //// sessions' children and the parent itself stay out.
 
-import albedo/session/family as core_family
+import albedo/records/storage/sessions/family as core_family
 import albedo/workspace/worktree
 import albedo_ext_agents
 import albedo_ext_agents/sidebar

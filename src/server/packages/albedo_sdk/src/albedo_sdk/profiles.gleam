@@ -3,6 +3,7 @@
 
 import albedo_model as types
 import albedo_sdk/credential_store
+import albedo_sdk/settings_documents
 import albedo_sdk/settings_store
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -53,6 +54,9 @@ pub type Provider {
     api: Option(String),
     /// The external agent that runs this profile's turns, when it names one.
     agent: Option(Agent),
+    /// False when the profile was saved as one that only embeds text or
+    /// scores lines. `extension.chats` also asks its extension.
+    chat: Bool,
   )
 }
 
@@ -93,6 +97,17 @@ pub type AgentFlavor {
   GenericAgent
   /// Google's `agy acp`, saved as `"antigravity"`.
   Antigravity
+  /// `omp acp`, saved as `"omp"`.
+  OhMyPi
+}
+
+/// The name `flavor` is saved under, None for an agent of no flavor.
+pub fn agent_flavor_name(flavor: AgentFlavor) -> Option(String) {
+  case flavor {
+    GenericAgent -> None
+    Antigravity -> Some("antigravity")
+    OhMyPi -> Some("omp")
+  }
 }
 
 /// Each saved profile decodes on its own, so one malformed entry makes only
@@ -302,6 +317,7 @@ fn provider_decoder() -> decode.Decoder(Provider) {
     None,
     decode.optional(agent_decoder()),
   )
+  use chat <- decode.optional_field("chat", True, decode.bool)
   let provider =
     Provider(
       "",
@@ -314,6 +330,7 @@ fn provider_decoder() -> decode.Decoder(Provider) {
       account_ids,
       api,
       agent,
+      chat,
     )
   case valid_api(provider_extension, api) {
     False -> decode.failure(provider, "Bedrock API mode messages or converse")
@@ -381,10 +398,8 @@ pub fn select_default(
   model: String,
 ) -> Result(Nil, String) {
   use <- settings_store.with_lock(home)
-  use <- settings_store.guarded
-  use config <- result.try(
-    validate_saved_config(settings_store.read_dynamic(home, "config.json")),
-  )
+  use document <- result.try(settings_documents.read(home, "config.json"))
+  use config <- result.try(validate_saved_config(document))
   use profiles <- result.try(settings_store.section(config, "providers"))
   use selected_raw <- result.try(
     dict.get(profiles, provider)
@@ -407,11 +422,10 @@ pub fn select_default(
         settings_store.to_dynamic(selected),
       )),
     )
-  settings_store.commit_group(
+  settings_documents.commit_group(
     home,
     dict.from_list([#("config.json", settings_store.to_dynamic(config))]),
   )
-  Ok(Nil)
 }
 
 type ConfigFile {
@@ -491,6 +505,7 @@ pub type SavedProfile {
     account_ids: Option(List(String)),
     api: Option(String),
     agent: Option(Agent),
+    chat: Bool,
   )
 }
 
@@ -635,6 +650,7 @@ fn saved_profile_decoder() -> decode.Decoder(SavedProfile) {
     None,
     decode.optional(agent_decoder()),
   )
+  use chat <- decode.optional_field("chat", True, decode.bool)
   decode.success(SavedProfile(
     extension,
     endpoint,
@@ -645,6 +661,7 @@ fn saved_profile_decoder() -> decode.Decoder(SavedProfile) {
     account_ids,
     api,
     agent,
+    chat,
   ))
 }
 
@@ -719,6 +736,7 @@ fn agent_flavor_decoder() -> decode.Decoder(AgentFlavor) {
   use flavor <- decode.then(decode.string)
   case flavor {
     "antigravity" -> decode.success(Antigravity)
+    "omp" -> decode.success(OhMyPi)
     _ -> decode.failure(GenericAgent, "agent flavor")
   }
 }
@@ -834,10 +852,7 @@ fn saved_agent(agent: Agent) -> Dynamic {
     ]
   }
   let fields = optional(fields, "mode", agent.mode)
-  let fields = case agent.flavor {
-    GenericAgent -> fields
-    Antigravity -> optional(fields, "flavor", Some("antigravity"))
-  }
+  let fields = optional(fields, "flavor", agent_flavor_name(agent.flavor))
   let fields = case agent.models {
     [] -> fields
     models -> [

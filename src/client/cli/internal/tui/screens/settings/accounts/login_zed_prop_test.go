@@ -61,7 +61,7 @@ func zedScreen(t *testing.T) Model {
 	t.Cleanup(func() { m.Close() })
 	m.SetSize(120, 30)
 	// Zed signs in with the browser alone; its listing offers no manual flow.
-	m.SignIns = []daemon.SignIn{{Provider: "zed", Label: "Zed", Flows: []string{"browser"}}}
+	m.SignIns = []daemon.SignIn{{ID: "zed", Label: "Zed", Flows: []string{"browser"}}}
 	m.Provider = "zed"
 	m.LoginID = "login-one"
 	m.LoginETag = "waiting-etag"
@@ -204,8 +204,8 @@ func snapshotOf(m Model) loginSnapshot {
 func loginStaleMsg(kind, step uint8, gen int) tea.Msg {
 	profiles := config.Profiles{Active: "stale", ETag: `"stale"`, Providers: map[string]config.Settings{"stale": {Extension: "openai"}}}
 	listing := daemon.SignIns{
-		Logins:   []daemon.SignIn{{Provider: "claude", Label: "Claude", Flows: []string{"browser"}}},
-		Accounts: []daemon.Account{{Provider: "claude", ID: "stale-account", Label: "stale"}},
+		Providers: []daemon.SignIn{{ID: "claude", Label: "Claude", Flows: []string{"browser"}}},
+		Accounts:  []daemon.Account{{Provider: "claude", ID: "stale-account", Label: "stale"}},
 	}
 	_ = step
 	switch kind % 6 {

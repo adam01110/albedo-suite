@@ -94,10 +94,7 @@ def multiplexing(target: str) -> tuple[str, str]:
         lines = done.stdout.splitlines() if done.returncode == 0 else []
     except OSError, subprocess.SubprocessError:
         lines = []
-    settings = {}
-    for line in lines:
-        key, _, value = line.partition(" ")
-        settings[key] = value
+    settings = dict(line.partition(" ")[::2] for line in lines)
     path = settings.get("controlpath", "none")
     if path == "none":
         return f"{control_dir()}/%C", "600"
@@ -144,21 +141,15 @@ def sign_in(target: str) -> list[str]:
 def options(control: str, persist: str) -> list[str]:
     """The ssh argv prefix riding the master at `control`."""
     Path(control_dir()).mkdir(exist_ok=True, parents=True)
-    return [
-        "ssh",
-        "-o",
+    settings = (
         "BatchMode=yes",
-        "-o",
         f"ConnectTimeout={CONNECT_TIMEOUT}",
-        "-o",
         "StrictHostKeyChecking=accept-new",
-        "-o",
         "ControlMaster=auto",
-        "-o",
         f"ControlPath={control}",
-        "-o",
         f"ControlPersist={persist}",
-    ]
+    )
+    return ["ssh", *[*("-o", setting) for setting in settings]]
 
 
 def agent_socket() -> str | None:
@@ -232,19 +223,18 @@ def selector(bundle: str, candidate: str, remote_cwd: str | None) -> str:
     return f"{bundle}.env/{key}/current"
 
 
-def commands(target: str, home: str, run_dir: str | None = None) -> dict[str, object]:
-    """Build read-only recovery commands without contacting the host."""
-    return _commands(target, home, run_dir=run_dir)
-
-
-def _commands(
+def commands(
     target: str,
     home: str,
+    run_dir: str | None = None,
     *,
     bundle: str | None = None,
     executable: str | None = None,
-    run_dir: str | None = None,
 ) -> dict[str, object]:
+    """Build the host's commands without contacting it. With the `bundle` and
+    `executable` a probe prepared, its helpers run there; without them, the
+    read-only recovery commands run a helper already staged."""
+
     def launch(script: str, *args: str) -> str:
         if bundle is not None and executable is not None:
             return in_login_shell(
@@ -390,13 +380,22 @@ def compress_for(data: bytes, decompressor: str) -> bytes:
     return data
 
 
-def _renderer_cached(target: str, binary: str) -> bool:
-    probe = run(
-        target,
-        in_login_shell(sh(t"test -x {binary} && echo ready")),
-        PROBE_TIMEOUT,
+def _staged(target: str, binary: str) -> subprocess.CompletedProcess[bytes]:
+    """Ask the host whether `binary` is an executable there. Some SSH wrappers
+    lose a command's exit status, so only a shell that says `ready` found it."""
+    return run(
+        target, in_login_shell(sh(t"test -x {binary} && echo ready")), PROBE_TIMEOUT
     )
-    return probe.returncode == 0 and probe.stdout.strip() == b"ready"
+
+
+def _install(directory: PurePosixPath, binary: str, unpack: str, mode: str) -> str:
+    """The script that writes stdin, through `unpack`, to `binary` atomically."""
+    template = f"{binary}.XXXXXX"
+    return sh(
+        t"set -eu; umask 077; mkdir -p {directory}; "
+        t"p=$(mktemp {template}); trap 'rm -f \"$p\"' EXIT; "
+        t'{unpack:raw} > "$p"; chmod {mode:raw} "$p"; mv -f "$p" {binary}; '
+    )
 
 
 def _link_renderer(
@@ -412,28 +411,6 @@ def _link_renderer(
     return link
 
 
-def _install_renderer(
-    target: str,
-    directory: PurePosixPath,
-    binary: str,
-    *,
-    link_dir: PurePosixPath,
-    link: str,
-    relative: str,
-    payload: bytes,
-    decompressor: str,
-) -> bool:
-    template = f"{binary}.XXXXXX"
-    script = sh(
-        t"set -eu; umask 077; mkdir -p {directory}; "
-        t"p=$(mktemp {template}); trap 'rm -f \"$p\"' EXIT; "
-        t'{decompressor:raw} > "$p"; chmod 755 "$p"; mv -f "$p" {binary}; '
-        t"mkdir -p {link_dir}; ln -sfn {relative} {link}; test -x {link}"
-    )
-    install = run(target, in_login_shell(script), STAGE_TIMEOUT, payload)
-    return install.returncode == 0
-
-
 def stage_renderer(target: str, system: str, arch: str, home: str) -> str | None:
     """`view.py` looks for `<home>/.albedo-remote/bin/albedo-render`."""
     asset = renderer_asset(system, arch)
@@ -446,21 +423,16 @@ def stage_renderer(target: str, system: str, arch: str, home: str) -> str | None
     link_dir = PurePosixPath(home, STAGED_DIR, "bin")
     link = str(link_dir / RENDERER)
     relative = f"../render/{digest}/{RENDERER}"
-    if _renderer_cached(target, binary):
+    cached = _staged(target, binary)
+    if cached.returncode == 0 and cached.stdout.strip() == b"ready":
         return _link_renderer(target, link_dir, link, relative)
     decompressor = remote_decompressor(target)
-    if not _install_renderer(
-        target,
-        directory,
-        binary,
-        link_dir=link_dir,
-        link=link,
-        relative=relative,
-        payload=compress_for(data, decompressor),
-        decompressor=decompressor,
-    ):
-        return None
-    return link
+    script = _install(directory, binary, decompressor, "755") + sh(
+        t"mkdir -p {link_dir}; ln -sfn {relative} {link}; test -x {link}"
+    )
+    payload = compress_for(data, decompressor)
+    install = run(target, in_login_shell(script), STAGE_TIMEOUT, payload)
+    return link if install.returncode == 0 else None
 
 
 def _shipped(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
@@ -515,6 +487,14 @@ def run(
         env=env(target),
         check=False,
     )
+
+
+def _ended(answer: dict[str, object], state: str, detail: str) -> dict[str, object]:
+    return {**answer, "state": state, "detail": detail}
+
+
+def _stderr(done: subprocess.CompletedProcess[bytes], limit: int = 500) -> str:
+    return done.stderr.decode(errors="replace").strip()[-limit:]
 
 
 def failure(stderr: str) -> tuple[Literal["needs_auth", "unreachable"], str]:
@@ -629,23 +609,16 @@ def _validate_probe_python(
     supported: bool,
 ) -> dict[str, object] | None:
     if python == "invalid-cwd":
-        stderr = done.stderr.decode(errors="replace").strip()[-500:]
-        return {
-            **answer,
-            "state": "unsupported",
-            "detail": f"cannot enter remote working directory {remote_cwd!r}: {stderr}",
-        }
+        detail = f"cannot enter remote working directory {remote_cwd!r}"
+        return _ended(answer, "unsupported", f"{detail}: {_stderr(done)}")
     if candidate is not None and not supported:
-        stderr = done.stderr.decode(errors="replace").strip()[-500:]
         if python == "none":
-            detail = stderr or "no Python version returned"
+            detail = _stderr(done) or "no Python version returned"
         else:
             detail = f"found Python {python}; need Python {fallback} or newer"
-        return {
-            **answer,
-            "state": "unsupported",
-            "detail": f"requested remote Python {candidate!r}: {detail}",
-        }
+        return _ended(
+            answer, "unsupported", f"requested remote Python {candidate!r}: {detail}"
+        )
     return None
 
 
@@ -664,16 +637,11 @@ def _stage_bundle(
             archive(),
         )
     except subprocess.TimeoutExpired:
-        return {**answer, "state": "unreachable", "detail": "staging timed out"}
+        return _ended(answer, "unreachable", "staging timed out")
     except OSError as error:
-        return {**answer, "state": "unreachable", "detail": f"staging: {error}"}
+        return _ended(answer, "unreachable", f"staging: {error}")
     if staging.returncode != 0:
-        detail = staging.stderr.decode(errors="replace").strip()[-500:]
-        return {
-            **answer,
-            "state": "unreachable",
-            "detail": f"staging failed: {detail}",
-        }
+        return _ended(answer, "unreachable", f"staging failed: {_stderr(staging)}")
     return None
 
 
@@ -698,25 +666,18 @@ def _managed_python_cmd(
         f'0 if sys.version_info >= ({floor[0]}, {floor[1]}) else 1)" '
         "2>/dev/null"
     )
+    builds = (
+        ("nix", "nix build --no-link --print-out-paths nixpkgs#python3"),
+        ("nix-build", "nix-build '<nixpkgs>' -A python3 --no-out-link"),
+    )
+    nix = "".join(
+        f'  if [ -z "$py" ] && command -v {program} >/dev/null 2>&1; then '
+        f'out=$({build} 2>/dev/null || true); cand="$out/bin/python3"; '
+        f'[ -n "$out" ] && [ -x "$cand" ] && {py_ok} && py="$cand"; fi; '
+        for program, build in builds
+    )
     return (
-        "{ py=''; "
-        f"if {_nixos_shell_test()}; then "
-        "  if command -v nix >/dev/null 2>&1; then "
-        "    out=$(nix build --no-link --print-out-paths "
-        "nixpkgs#python3 2>/dev/null || true); "
-        '    cand="$out/bin/python3"; '
-        '    [ -n "$out" ] && [ -x "$cand" ] '
-        f'&& {py_ok} && py="$cand"; '
-        "  fi; "
-        '  if [ -z "$py" ] '
-        "&& command -v nix-build >/dev/null 2>&1; then "
-        "    out=$(nix-build '<nixpkgs>' -A python3 "
-        "--no-out-link 2>/dev/null || true); "
-        '    cand="$out/bin/python3"; '
-        '    [ -n "$out" ] && [ -x "$cand" ] '
-        f'&& {py_ok} && py="$cand"; '
-        "  fi; "
-        "fi; "
+        f"{{ py=''; if {_nixos_shell_test()}; then {nix}fi; "
         f'if [ -z "$py" ]; then {uv_python}; fi; }} && "$py"'
     )
 
@@ -733,28 +694,21 @@ def _finish_probe_env(
     supported: bool,
 ) -> dict[str, object]:
     if prepared.returncode == 255:
-        state, detail = failure(prepared.stderr.decode(errors="replace"))
-        return {**answer, "state": state, "detail": detail}
+        return _ended(answer, *failure(prepared.stderr.decode(errors="replace")))
     executable = prepared.stdout.decode().strip()
     if prepared.returncode or not executable.startswith("/"):
-        detail = prepared.stderr.decode(errors="replace").strip()[-1600:]
-        if not detail:
-            detail = (
-                f"preparation exited with status {prepared.returncode}"
-                if prepared.returncode
-                else "preparation returned no interpreter path"
-            )
-        return {
-            **answer,
-            "state": "unsupported",
-            "detail": f"kernel environment: {detail}",
-        }
+        detail = _stderr(prepared, 1600) or (
+            f"preparation exited with status {prepared.returncode}"
+            if prepared.returncode
+            else "preparation returned no interpreter path"
+        )
+        return _ended(answer, "unsupported", f"kernel environment: {detail}")
     answer.update(
-        _commands(target, home, bundle=root, executable=executable),
+        commands(target, home, bundle=root, executable=executable),
         executable=executable,
         python=python if supported else fallback,
     )
-    return {**answer, "state": "ready", "detail": ""}
+    return _ended(answer, "ready", "")
 
 
 @dataclass(frozen=True)
@@ -805,8 +759,7 @@ def _parse_probe_output(
         line.strip() for line in done.stdout.decode(errors="replace").splitlines()
     ]
     if done.returncode == 255 or len(fields) != 7:
-        state, detail = failure(done.stderr.decode(errors="replace"))
-        return {**answer, "state": state, "detail": detail}
+        return _ended(answer, *failure(done.stderr.decode(errors="replace")))
     cpus, python, discovered = fields[3], fields[4], fields[5]
     command = (
         discovered
@@ -864,23 +817,16 @@ def ensure_uv(target: str, system: str, arch: str, home: str) -> str:
     version, platform = albedo_uv.release(system, arch)
     directory = PurePosixPath(home, STAGED_DIR, "uv", version, platform)
     binary = str(directory / "uv")
-    # Some SSH wrappers lose a command's exit status. Require the remote shell
-    # to confirm that it actually found or installed an executable.
-    confirm = sh(t"test -x {binary} && echo ready")
-    probe = run(target, in_login_shell(confirm), PROBE_TIMEOUT)
+    probe = _staged(target, binary)
     if probe.returncode == 0 and probe.stdout.strip() == b"ready":
         return binary
     if probe.returncode not in (0, 1):
         raise OSError(
             probe.stderr.decode(errors="replace").strip() or "uv probe failed"
         )
-
-    template = f"{binary}.XXXXXX"
-    script = sh(
-        t"set -eu; umask 077; mkdir -p {directory}; "
-        t"p=$(mktemp {template}); trap 'rm -f \"$p\"' EXIT; "
-        t'tar -xzOf - uv-{platform:raw}/uv > "$p"; '
-        t'chmod 700 "$p"; mv -f "$p" {binary}; {confirm:raw}'
+    unpack = f"tar -xzOf - uv-{platform}/uv"
+    script = _install(directory, binary, unpack, "700") + sh(
+        t"test -x {binary} && echo ready"
     )
     install = run(
         target,
@@ -946,7 +892,7 @@ def probe(
         target, bundle, floor, candidate=candidate, remote_cwd=remote_cwd
     )
     if isinstance(probed, tuple):
-        return {**answer, "state": probed[0], "detail": probed[1]}
+        return _ended(answer, *probed)
     info = _parse_probe_output(
         probed, floor, answer, candidate=candidate, remote_cwd=remote_cwd
     )
@@ -963,7 +909,7 @@ def probe(
             target, info, root, floor, step=step, remote_cwd=remote_cwd
         )
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        return {**answer, "state": "unsupported", "detail": str(error)}
+        return _ended(answer, "unsupported", str(error))
     finished = _finish_probe_env(
         prepared,
         target,

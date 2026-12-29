@@ -744,7 +744,7 @@ fn listing_provider(provider: String) -> Bool {
       )
       False
     }
-    extension.Local(_) -> {
+    extension.Local(_) | extension.Shown(..) -> {
       proptest.bump("local_unexpected")
       False
     }

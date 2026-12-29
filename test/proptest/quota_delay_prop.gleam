@@ -2,8 +2,8 @@
 //// backoff doubles until the hour cap, and `next_delay` never waits past an
 //// account's deadline nor longer than one poll period.
 
-import albedo/accounts/quota
-import albedo/accounts/quota_schedule
+import albedo/platform/accounts/quota
+import albedo/platform/accounts/quota_schedule
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}

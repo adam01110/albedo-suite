@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -23,8 +22,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
-
-type PageTone = daemon.PageTone
 
 const (
 	TonePlain   = daemon.TonePlain
@@ -144,9 +141,6 @@ func (m *Model) Init() tea.Cmd {
 
 // RefreshTickCmd schedules the calm minute-level page refresh when connected.
 func (m *Model) RefreshTickCmd() tea.Cmd {
-	if m.Conn == nil {
-		return nil
-	}
 	m.refreshTickGen++
 	gen, tickGen := m.Generation, m.refreshTickGen
 	return tea.Tick(pageRefreshInterval, func(time.Time) tea.Msg {
@@ -157,9 +151,6 @@ func (m *Model) RefreshTickCmd() tea.Cmd {
 func (m *Model) silentRefreshCmd(gen int) tea.Cmd {
 	conn, sessionID, command, previous := m.Conn, m.SessionID, m.Command, m.Doc
 	return func() tea.Msg {
-		if conn == nil {
-			return nil
-		}
 		doc, err := daemon.RefreshPage(context.Background(), conn, sessionID, command, previous)
 		return pageRefreshedMsg{Doc: doc, Err: err, Gen: gen}
 	}
@@ -171,9 +162,6 @@ func (m *Model) Confirming() bool { return m.confirm.Asking() }
 func (m *Model) loadPageCmd(gen int) tea.Cmd {
 	conn, sessionID, command, previous := m.Conn, m.SessionID, m.Command, m.Doc
 	return func() tea.Msg {
-		if conn == nil {
-			return pageLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		doc, err := daemon.RefreshPage(context.Background(), conn, sessionID, command, previous)
 		if err != nil {
 			return pageLoadedMsg{Err: err, Gen: gen}
@@ -191,10 +179,6 @@ func (m *Model) executeActionCmd(act PageAction, row *PageRow, gen int) tea.Cmd 
 		session = m.Doc.Session
 	}
 	return func() tea.Msg {
-		if conn == nil {
-			return pageActionExecutedMsg{Action: act, Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
-
 		if act.Operation.OperationID == "mergeLinkGroups" {
 			if raw, ok := form["other_workspace"]; ok {
 				var target string
@@ -242,7 +226,7 @@ func (m *Model) ask(act PageAction) {
 	m.Notice, m.Error = "", ""
 	m.CurrentAction, m.Mode = &act, modeConfirm
 	target := m.target(act)
-	m.confirm.Ask(act.ID, target, act.Label, cmp.Or(act.Confirmation, act.Label+target+"?"))
+	m.confirm.Ask(act.ID, target, act.Label, cmp.Or(chrome.Text(act.Confirmation), act.Label+target+"?"))
 }
 
 // cancelPrompt drops whatever a prompt or question was collecting.
@@ -337,7 +321,7 @@ func (m *Model) handlePageLoaded(msg pageLoadedMsg) (Model, tea.Cmd) {
 }
 
 func (m *Model) handlePageRefreshTick(msg pageRefreshTickMsg) (Model, tea.Cmd) {
-	if msg.Gen != m.Generation || msg.TickGen != m.refreshTickGen || m.Conn == nil {
+	if msg.Gen != m.Generation || msg.TickGen != m.refreshTickGen {
 		return *m, nil
 	}
 	if m.Mode != modeBrowse || m.Busy || m.Confirming() {
@@ -367,7 +351,7 @@ func (m *Model) handleShortcutPrepared(msg pageShortcutPreparedMsg) (Model, tea.
 		m.focusRow(prepared.Request.Row.ID)
 	}
 	act := prepared.Request.Action
-	if act.Confirm {
+	if act.Confirmation != nil {
 		m.ask(act)
 		return *m, nil
 	}
@@ -470,7 +454,7 @@ func (m *Model) browseKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return *m, nil
 	}
 	if act, ok := m.chord(key); ok {
-		if act.Confirm {
+		if act.Confirmation != nil {
 			m.ask(act)
 			return *m, nil
 		}
@@ -484,7 +468,7 @@ func (m *Model) browseKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 // chord is the action bound to key that applies to the row under the cursor.
 func (m *Model) chord(key string) (PageAction, bool) {
 	for _, act := range m.Doc.Actions {
-		if act.Key == key && (!act.Row || m.currentRow() != nil) {
+		if chrome.Text(act.KeyboardHint) == key && (!act.Row || m.currentRow() != nil) {
 			return act, true
 		}
 	}
@@ -505,7 +489,7 @@ func (m *Model) actionsKey(key string) (Model, tea.Cmd) {
 			return *m, nil
 		}
 		m.Mode = modeBrowse
-		if act.Confirm {
+		if act.Confirmation != nil {
 			m.ask(act)
 			return *m, nil
 		}

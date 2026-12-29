@@ -4,8 +4,9 @@
 //// in place of each property's gate budget. It prints each property's name
 //// and budget plus behavioural coverage counters.
 
-import albedo/history/conversation
-import albedo/storage/core_store
+import albedo/records/history/conversation
+import albedo/records/storage/transcript/transcript_text
+import albedo/runtime/services/core_store
 import albedo_env
 import albedo_file
 import albedo_model
@@ -76,11 +77,12 @@ pub fn scratch_home(label: String) -> String {
 }
 
 /// A ledger at `path` with the daemon's own schema, as upstream's conversation
-/// store creates it, so tests read the tables the daemon has.
+/// store and transcript index create it, so tests read the tables the daemon has.
 pub fn daemon_ledger(path: String) -> store.Store {
   let assert Ok(ledger) =
     store.start(path, fn(_) { Ok(Nil) }, core_store.tables())
   let assert Ok(Nil) = conversation.initialise(ledger)
+  let assert Ok(Nil) = transcript_text.install(ledger)
   ledger
 }
 
@@ -97,19 +99,20 @@ pub fn create_session(
     conversation.create(
       ledger,
       session_info.Info(
-        id,
-        id,
-        "/work",
-        provider,
-        model,
-        albedo_model.Responses,
-        stage,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
+        id:,
+        title: id,
+        cwd: "/work",
+        provider:,
+        model:,
+        protocol: albedo_model.Responses,
+        stage:,
+        last_assistant_at: None,
+        effort: None,
+        fast: False,
+        cyber_access: None,
+        prompts: None,
+        assistant_name: None,
+        tier: None,
       ),
     )
   let assert Ok(_) =

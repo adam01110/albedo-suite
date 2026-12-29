@@ -249,7 +249,7 @@ func TestCreationExpiryStopsRecoveryWithoutSwitchingSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := app.SessionGen
+	gen := app.CreationGen
 	app.handleSessionCreationPreparedMsg(sessionCreationPreparedMsg{Handle: handle, Gen: gen})
 	app.setChatSession(other, false)
 	uncertain := &daemon.UncertainOutcomeError{Operation: "create session", Handle: handle, Cause: errors.New("acknowledgement lost")}
@@ -301,6 +301,29 @@ func TestChatModelNameIsBoundToSessionGenerationAndProvider(t *testing.T) {
 	m.Provider = "personal"
 	if m.displayModelName() != "model-id" || strings.Contains(m.header(120), ":High") {
 		t.Fatal("the old provider's name survived a provider switch")
+	}
+}
+
+func TestChatHeaderShortensModelIDWithoutDisplayName(t *testing.T) {
+	before := fields.CurrentPreferences()
+	t.Cleanup(func() { fields.SetPreferences(before) })
+	p := fields.CurrentPreferences()
+	p.Names = fields.NamesIDs
+	fields.SetPreferences(p)
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	router := "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+	short := "deepseek-v4p1-flash-1214-ultrafast"
+	m := NewChatModel(&daemon.Session{ID: "session", Provider: "work", Model: router, Effort: "high"}, daemon.NewChatClient(conn, "session"))
+	defer m.Close()
+	if got := m.displayModelName(); got != short {
+		t.Fatalf("header before metadata: got %q, want %q", got, short)
+	}
+	m, _ = m.Update(chatModelNameMsg{SessionID: m.SessionID, Generation: m.Generation, Profile: m.Provider, Model: m.Model, Label: router, DefaultEffort: "medium", ProfileEffort: "high"})
+	if got := m.displayModelName(); got != short {
+		t.Fatalf("header with an ID label: got %q, want %q", got, short)
+	}
+	if header := m.header(120); strings.Contains(header, "accounts/") {
+		t.Fatalf("header kept the namespace: %s", header)
 	}
 }
 
@@ -381,7 +404,7 @@ func sampleQuestionSet(blocking bool) daemon.QuestionSet {
 				ID:          "auth",
 				Label:       "Auth",
 				Question:    "Which auth flow should we use for the CLI?",
-				Recommended: []int{0},
+				Recommended: []int64{0},
 				Options: []daemon.QuestionOption{
 					{Label: "Device code", Description: "Works headless over SSH; polls token endpoint"},
 					{Label: "Local callback", Description: "One-click browser redirect on localhost"},
@@ -393,7 +416,7 @@ func sampleQuestionSet(blocking bool) daemon.QuestionSet {
 				Label:       "Scopes",
 				Question:    "Which optional capabilities should this grant include?",
 				Multi:       true,
-				Recommended: []int{0, 1},
+				Recommended: []int64{0, 1},
 				Options: []daemon.QuestionOption{
 					{Label: "Read sessions", Description: "List and attach to existing sessions"},
 					{Label: "Manage webhooks", Description: "Create and rotate session webhooks"},
@@ -468,13 +491,47 @@ func init() {
 			Options: []daemon.QuestionOption{{Label: "Backfill"}, {Label: "Lazy"}},
 		}},
 	}
+	suggested := daemon.QuestionSet{
+		ID: "q_03", Title: "Suggested sessions", Status: "open", Revision: 1,
+		Questions: []daemon.QuestionItem{{
+			ID: "start", Label: "Start", Question: "Which should start?", Multi: true,
+			Options: []daemon.QuestionOption{
+				{Label: "Fix the login retry", Description: "Two tests on auth-retry still fail.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-opus-5-5", State: "started", SessionID: new("peer")}},
+				{Label: "Review the token store", Description: "Pushed yesterday, nobody has read it.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-sonnet-5-5", State: "ready", Worktree: true}},
+				{Label: "Finish the CLI docs", Description: "The draft stops at the login page.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-haiku-5-5", State: "failed", Error: "no folder at /Users/ana/proj/docs"}},
+				{Label: "Rebuild the trace export", Description: "Stale since October.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-haiku-5-5", State: "declined", Note: "not before the release"}},
+			},
+		}},
+	}
+	emptyChatShot := func(w, h int) string {
+		m := NewChatModel(&daemon.Session{ID: "s", Workspace: "/Users/ana/proj/albedo", Model: "claude-opus-4-6", Provider: "claude"}, daemon.NewChatClient(daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil), "s"))
+		defer m.Close()
+		m.Status.Idle = true
+		m.CommandMenu.SetCatalog([]daemon.SessionCommand{{Name: "/recent-work", Delivery: "input"}})
+		m.SetSize(w, h)
+		m.refreshViewportContent()
+		return m.View()
+	}
 	tuishots.Register("questions",
+		tuishots.State{Name: "questions-suggested", View: shot(suggested, false, false, false, false, nil)},
+		tuishots.State{Name: "questions-suggested-note", View: shot(suggested, false, false, false, false, func(m *ChatModel) {
+			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeyDown})
+			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+			m.questions.Paste("only the storage half, leave the refresh flow alone")
+		})},
+		tuishots.State{Name: "questions-suggested-stowed", View: shot(suggested, false, true, false, false, nil)},
+		tuishots.State{Name: "questions-recent-work-hint", View: emptyChatShot},
 		tuishots.State{Name: "questions-blocking", View: shot(sampleQuestionSet(true), false, false, false, false, nil)},
 		tuishots.State{Name: "questions-multi", View: shot(sampleQuestionSet(false), true, false, false, true, func(m *ChatModel) {
 			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
 		})},
 		tuishots.State{Name: "questions-own-answer", View: shot(sampleQuestionSet(true), false, false, false, false, func(m *ChatModel) {
 			m.questions.Paste("device code, but fall back to a pasted token when the poll times out behind a proxy")
+		})},
+		tuishots.State{Name: "questions-note", View: shot(single, false, false, false, false, func(m *ChatModel) {
+			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+			m.questions.HandleKey(tea.KeyPressMsg{Code: '4', Text: "4"})
+			m.questions.Paste("but not on the replica")
 		})},
 		tuishots.State{Name: "questions-free-text", View: shot(sampleQuestionSet(true), false, false, false, true, func(m *ChatModel) {
 			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
@@ -1197,8 +1254,8 @@ func TestCachedFrameMatchesFromScratch(t *testing.T) {
 	m.CopyStatus = "copied 12 rows"
 	check("copy status")
 	m.CopyStatus = ""
-	prompt, cached := 120000, 100000
-	m.Usage = &daemon.Usage{PromptTokens: &prompt, CachedPromptTokens: &cached, Model: "claude-opus-5-5"}
+	prompt, cached := int64(120000), int64(100000)
+	m.Usage = &daemon.Usage{PromptTokens: &prompt, CachedPromptTokens: &cached, Model: new("claude-opus-5-5")}
 	check("usage")
 
 	// verbose flags re-render transcript rows
@@ -1742,5 +1799,205 @@ func TestWrappedCommandPlaysTheYearAsked(t *testing.T) {
 	pickerActionsSettle(t, app, cmd)
 	if app.State != AppStateWrapped || !slices.ContainsFunc(f.asked(), func(r string) bool { return strings.HasPrefix(r, "GET /wrapped?year=2025&") }) {
 		t.Fatalf("/wrapped 2025 opened state %v after %v", app.State, f.asked())
+	}
+}
+
+func startedSession(id string, at int64, running bool) daemon.StartedSession {
+	return daemon.StartedSession{
+		Doing: "reading the tests",
+		ID:    id, Title: id, Model: "openai/gpt-6-luna", CreatedAt: &at,
+		Status: daemon.AgentStatus{Running: running, Idle: !running},
+	}
+}
+
+// startedChat is a chat of two turns: messages at 10, 20 and 30, 40.
+func startedChat(t *testing.T) *ChatModel {
+	t.Helper()
+	m := newTestChatModel(t, &daemon.Session{ID: "lead", Workspace: "/work"})
+	m.SetSize(90, 30)
+	for _, entry := range []transcript.Entry{
+		{Kind: transcript.EntryUser, ID: "u1", Text: "split this up", Timestamp: 10},
+		{Kind: transcript.EntryAssistant, ID: "a1", Text: "on it", Timestamp: 20},
+		{Kind: transcript.EntryUser, ID: "u2", Text: "and now", Timestamp: 30},
+		{Kind: transcript.EntryAssistant, ID: "a2", Text: "finished", Timestamp: 40},
+	} {
+		m.appendSettledEntry(entry)
+	}
+	m.refreshViewportContent()
+	return &m
+}
+
+func (m *ChatModel) readStarted(sessions ...daemon.StartedSession) {
+	m.handleStartedMsg(ChatStartedMsg{SessionID: m.SessionID, Generation: m.Generation, Poll: m.startedPoll, Sessions: sessions})
+}
+
+// order is where each of words first shows in the transcript, as it is drawn.
+func order(m *ChatModel, words ...string) string {
+	var found []string
+	for _, row := range m.frameLines {
+		plain := ansi.Strip(row)
+		for _, word := range words {
+			if strings.Contains(plain, word) {
+				found = append(found, word)
+			}
+		}
+	}
+	return strings.Join(found, " ")
+}
+
+func alphaRow(t *testing.T, m *ChatModel) (int, string) {
+	t.Helper()
+	for i, row := range m.frameLines {
+		if act, ok := transcript.ActionOf(row); ok && act == (transcript.RowAction{Verb: transcript.VerbSession, Key: "alpha"}) {
+			return i, ansi.Strip(row)
+		}
+	}
+	t.Fatalf("no row for alpha in:\n%s", strings.Join(m.frameLines, "\n"))
+	return 0, ""
+}
+
+func TestStartedSessionsShowWhereTheyWereStarted(t *testing.T) {
+	m := startedChat(t)
+	m.readStarted(startedSession("late", 50, true), startedSession("beta", 25, false), startedSession("alpha", 22, true))
+	want := "split on alpha beta now finished late"
+	if got := order(m, "split", "on it", "alpha", "beta", "now", "finished", "late"); got != strings.Replace(want, "on ", "on it ", 1) {
+		t.Fatalf("drawn as %q, want %q", got, want)
+	}
+	_, row := alphaRow(t, m)
+	for _, part := range []string{"alpha", "gpt-6-luna", "working", "reading the tests"} {
+		if !strings.Contains(row, part) {
+			t.Errorf("row %q lacks %q", row, part)
+		}
+	}
+	// what follows settles below the rows already there
+	m.appendSettledEntry(transcript.Entry{Kind: transcript.EntryUser, ID: "u3", Text: "thanks", Timestamp: 60})
+	m.refreshViewportContent()
+	if got := order(m, "finished", "late", "thanks"); got != "finished late thanks" {
+		t.Fatalf("after the next message: %q", got)
+	}
+}
+
+func TestStartedSessionsBeforeTheLoadedHistoryWaitForIt(t *testing.T) {
+	m := startedChat(t)
+	m.olderBefore, m.olderMore = 5, true
+	m.readStarted(startedSession("old", 5, false), startedSession("alpha", 22, false))
+	if got := order(m, "old", "alpha"); got != "alpha" {
+		t.Fatalf("with older history unread: %q", got)
+	}
+	m.showOlder(ChatOlderLoadedMsg{})
+	m.olderBefore, m.olderMore = 0, false
+	m.burstEpoch++
+	m.rebuildSettledLines()
+	m.refreshViewportContent()
+	if got := order(m, "old", "split", "alpha"); got != "old split alpha" {
+		t.Fatalf("with all history read: %q", got)
+	}
+}
+
+func TestALinkToAStartedSessionIsCrossedOffWhenItIsClosedOut(t *testing.T) {
+	m := startedChat(t)
+	m.appendSettledEntry(transcript.Entry{
+		Kind: transcript.EntryAssistant, ID: "a3", Timestamp: 60,
+		Text: "- [fix alpha](session:alpha): the build\n- [read beta](session:beta): the notes",
+	})
+	item := func(word string) string {
+		for _, row := range m.frameLines {
+			if strings.Contains(ansi.Strip(row), word) {
+				return row
+			}
+		}
+		return ""
+	}
+	alpha, beta := startedSession("alpha", 22, false), startedSession("beta", 25, false)
+	m.readStarted(alpha, beta)
+	if row := ansi.Strip(item("the build")); !strings.Contains(row, "fix alpha: the build") || strings.Contains(row, "✓") {
+		t.Fatalf("an idle session's item reads %q", row)
+	}
+	alpha.Archived = true
+	m.readStarted(alpha, beta)
+	if row := ansi.Strip(item("the build")); !strings.Contains(row, "✓ fix alpha: the build") {
+		t.Fatalf("an archived session's item reads %q", row)
+	}
+	if row := item("the build"); !strings.Contains(row, "9") || strings.Contains(ansi.Strip(item("the notes")), "✓") {
+		t.Fatalf("only the archived session's item is crossed off: %q", row)
+	}
+}
+
+func TestStartedRowsChangeInPlace(t *testing.T) {
+	m := startedChat(t)
+	m.readStarted(startedSession("alpha", 22, true), startedSession("late", 50, true))
+	at, _ := alphaRow(t, m)
+	rows := len(m.frameLines)
+
+	before := m.frameLines[at]
+	if m.handleStartedTickMsg(ChatStartedTickMsg{SessionID: m.SessionID, Generation: m.Generation}) == nil {
+		t.Fatal("the animation stopped while sessions work")
+	}
+	if m.frameLines[at] == before {
+		t.Error("a tick left the working row as it was")
+	}
+
+	m.readStarted(startedSession("alpha", 22, false), startedSession("late", 50, false))
+	if now, row := alphaRow(t, m); now != at || len(m.frameLines) != rows || !strings.Contains(row, "idle") {
+		t.Errorf("row %d of %d reads %q, want row %d of %d idle", now, len(m.frameLines), row, at, rows)
+	}
+	if m.handleStartedTickMsg(ChatStartedTickMsg{SessionID: m.SessionID, Generation: m.Generation}) != nil {
+		t.Error("the animation goes on with every session idle")
+	}
+
+	// a failed read keeps the rows
+	m.handleStartedMsg(ChatStartedMsg{Err: errors.New("gone"), SessionID: m.SessionID, Generation: m.Generation, Poll: m.startedPoll})
+	alphaRow(t, m)
+}
+
+func TestStartedRowOpensItsSession(t *testing.T) {
+	m := startedChat(t)
+	m.readStarted(startedSession("alpha", 22, true), startedSession("late", 50, false))
+	opens := func(how string, cmd tea.Cmd, want string) {
+		t.Helper()
+		if cmd == nil {
+			t.Fatalf("%s opened nothing", how)
+		}
+		if msg, ok := cmd().(ChatOpenStartedMsg); !ok || msg.Session.ID != want {
+			t.Fatalf("%s sent %#v, want %s opened", how, cmd(), want)
+		}
+	}
+	at, _ := alphaRow(t, m)
+	opens("a click", m.actAtCol(at, 6), "alpha")
+
+	press := func(key tea.KeyPressMsg) tea.Cmd { return m.handleKeyPress(key) }
+	up := tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModAlt}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	press(up)
+	opens("the newest row", press(enter), "late")
+	press(up)
+	opens("the row above", press(enter), "alpha")
+
+	press(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.Renderer.Started().Selected() != "" {
+		t.Error("escape kept the row selected")
+	}
+	press(up)
+	press(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.Renderer.Started().Selected() != "" || m.TextArea.Value() != "h" {
+		t.Errorf("typing left %q selected and wrote %q", m.Renderer.Started().Selected(), m.TextArea.Value())
+	}
+}
+
+func TestStartedSessionsAreReadFromTheDaemon(t *testing.T) {
+	var asked string
+	conn := commandTestConnection(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query().Get("started_by")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"id":"child","configuration_etag":"\"1\"","automatic_name":"Fix the build","workspace":"/work","location":{"host":null,"user":null,"path":"/work","label":null},"parent_id":null,"address":null,"depth":0,"closed":false,"activity_at":"2026-12-26T00:00:00Z","role":"","provider_profile":"p","effort":"high","fast":false,"preview":{"text":"","transcript_count":0,"truncated":false},"preferences":{"pinned":false,"pin_order":null,"archived":false,"opens":0},"current_progress":[],"cursor":null,"root_id":"child","name":"Fix the build","model":"gpt-6-luna","created_at":"2026-12-26T00:00:00Z","status":{"phase":"running","run_id":"r","interrupt_requested":false,"blocking_reason":null},"activity":{"lines":[{"kind":"assistant","text":"running go vet"}],"output_scalars":14,"output_utf8_bytes":14,"observed_at":"2026-12-26T00:00:00Z","latest_input":null,"latest_answer":null}}],"next":null}`))
+	})
+	m := startedChat(t)
+	m.artifactConn = conn
+	msg, ok := m.startedCmd()().(ChatStartedMsg)
+	if !ok || msg.Err != nil || asked != "lead" || len(msg.Sessions) != 1 {
+		t.Fatalf("asked for %q and got %#v", asked, msg)
+	}
+	if got := msg.Sessions[0]; !got.Working() || got.Doing != "running go vet" || got.CreatedAtMs() == 0 {
+		t.Errorf("read %#v", got)
 	}
 }

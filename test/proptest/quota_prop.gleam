@@ -14,15 +14,16 @@
 //// limit is at or above 80 percent, doubling backoff after failures capped at
 //// an hour, and a tick that never fires early or later than the cadence.
 
-import albedo/accounts/quota
-import albedo/accounts/quota_schedule
-import albedo/storage/core_store
+import albedo/platform/accounts/quota
+import albedo/platform/accounts/quota_schedule
+import albedo/runtime/services/core_store
 import albedo_clock
 import albedo_ext_zed/quota as zed_quota
 import albedo_protect
 import albedo_sdk/store
 import albedo_sdk/usage_feed
 import albedo_sqlite
+import albedo_wire/usage
 import gleam/dict
 import gleam/int
 import gleam/json
@@ -68,7 +69,7 @@ type Row {
 }
 
 type Shape =
-  #(String, String, String, Option(Float), Option(String), Int)
+  #(String, String, String, Option(Float), Option(String), String)
 
 const today = 1_700_000_000_000
 
@@ -129,17 +130,17 @@ fn shape(row: Row) -> Shape {
     row.limit_id,
     row.percent,
     row.error,
-    row.observed_at,
+    albedo_clock.format_rfc3339(row.observed_at),
   )
 }
 
-fn sample_shape(sample: quota.Sample) -> Shape {
+fn sample_shape(sample: usage.QuotaObservation) -> Shape {
   #(
-    sample.account,
+    sample.account_id,
     sample.provider,
     sample.limit_id,
     sample.used_percent,
-    sample.error,
+    option.map(sample.error, fn(reason) { reason.detail }),
     sample.observed_at,
   )
 }
@@ -299,10 +300,10 @@ fn pages(
     _ -> {
       let assert Ok(last) = list.last(page)
       // Paging must move backwards through the ids, or a page repeats forever.
-      assert last.id < before || before == 0
+      assert last.sequence < before || before == 0
       pages(
         db,
-        last.id,
+        last.sequence,
         size,
         list.reverse(list.map(page, sample_shape)) |> list.append(acc),
       )

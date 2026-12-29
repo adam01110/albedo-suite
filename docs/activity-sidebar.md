@@ -17,7 +17,7 @@ The daemon supplies the total, so leaving and re-entering a session keeps the
 same count. The session snapshot carries `session_tool_calls`, the committed
 tool results in the session's transcript, and each live `tool` event carries
 the updated total including that result (suite-only fields in
-`src/server/docs/openapi.yaml`, counted by `albedo/history/tool_count.gleam`).
+`src/server/docs/openapi.yaml`, counted by `albedo/records/history/tool_count.gleam`).
 If a live event's ledger read fails, the client adds that one call to the last
 total. A daemon without the field falls back to counting loaded history: a
 snapshot reset rebuilds the count from the replayed window and older pages add

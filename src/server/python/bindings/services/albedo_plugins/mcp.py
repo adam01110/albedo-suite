@@ -6,8 +6,8 @@ live catalogue, which covers every server; no MCP operation is a model tool.
 Configured servers answer on the `mcp` routes and an ACP editor's on the
 `editor_mcp` routes; a session may have either, both, or neither, and their
 server names never collide.
-`mcp.<server>.<tool>(**arguments)` methods are minted from the catalogue at
-kernel boot, so an operation a server adds later is reached through `call`.
+`mcp.<server>.<tool>(**arguments)` methods are minted on first lookup, so a
+reload gives a running kernel new servers without booting it.
 
 `mcp.channels` is the channel servers this session listens to: servers that
 push messages of their own. The daemon owns the listeners and wakes the
@@ -16,6 +16,10 @@ subscribe to.
 
 `mcp.resources` is the resources this session watches: a server wakes the
 session when one changes, and the session reads it itself.
+
+`mcp.skills` is the Agent Skills servers serve (SEP-2640): a page of a
+server's skills, and a page of one skill's file, checked by the daemon against
+the size and digest the server lists for it.
 
 `mcp.events` is this session's subscriptions to a server's event streams. The
 daemon delivers them, by push stream or by poll, and wakes the session when
@@ -54,8 +58,7 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Protocol
 
 import albedo_hook as hook
@@ -64,13 +67,17 @@ from albedo_api import (
     Bounded,
     Host,
     HostError,
+    HostNow,
     PythonApi,
     Record,
+    reply_as,
+    reply_records,
     resolved,
     saved_source,
     scoped_host,
 )
 from albedo_api import nested_record as _record
+from albedo_protocol import Event
 lazy from albedo_plugins import mcp_filters, mcp_schema
 
 Operation = dict[str, object]
@@ -91,12 +98,11 @@ RESOURCE_ROUTES = ("mcp_resources", "editor_mcp_resources")
 FILTER_TIMEOUT_S = 300.0
 
 
-@dataclass
 class _State:
-    # The host callable, for the event handler, which is a module function.
-    host: Host | None = None
-    bounded: Bounded | None = None
-    namespace: dict[str, object] | None = None  # noqa: AL026 -- live Python REPL namespace.
+    host: Host
+    host_now: HostNow
+    bounded: Bounded
+    namespace: dict[str, object]
 
 
 _STATE = _State()
@@ -120,35 +126,16 @@ PROGRESS_END_WAIT_S = 1.0
 
 
 def _as_record(value: object, method: str) -> Record:
-    wrapped = _record(value)
-    if not isinstance(wrapped, Record):
-        raise TypeError(f"expected Record from {method}, got {type(wrapped).__name__}")
-    return wrapped
+    return reply_as(Record, _record(value), method)
 
 
 def _as_record_list(value: object, method: str) -> builtins.list[Record]:
-    wrapped = _record(value)
-    if not isinstance(wrapped, list):
-        raise TypeError(f"expected list from {method}, got {type(wrapped).__name__}")
-    records: builtins.list[Record] = []
-    for item in wrapped:
-        if not isinstance(item, Record):
-            raise TypeError(f"malformed {method} entry")
-        records.append(item)
-    return records
+    return reply_records(value, method, _record)
 
 
 def _decode_operations(method: str, raw: object) -> list[Operation]:
-    if isinstance(raw, list):
-        operations: list[Operation] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                raise TypeError(f"malformed {method} entry")
-            operations.append(item)
-        return operations
-    if raw == {}:
-        return []
-    raise TypeError(f"expected list from {method}, got {type(raw).__name__}")
+    """A listing's operations; a source with none may answer `{}`."""
+    return [] if raw == {} else reply_records(raw, method, dict)
 
 
 # How many times a listing starts over when the catalogue changes under it.
@@ -157,7 +144,7 @@ LIST_ATTEMPTS = 3
 
 async def _listed(
     host: Host,
-    error_type: type[Exception],
+    error_type: type[HostError],
     source: str,
     server: str | None,
     *,
@@ -170,7 +157,7 @@ async def _listed(
         try:
             return await _pages(host, source, server, schemas=schemas)
         except error_type as error:
-            if getattr(error, "code", None) != "changed":
+            if error.code != "changed":
                 raise
     return await _pages(host, source, server, schemas=schemas)
 
@@ -194,7 +181,7 @@ async def _pages(
 
 
 async def _list_operations(
-    host: Host, error_type: type[Exception], server: str | None = None
+    host: Host, error_type: type[HostError], server: str | None = None
 ) -> list[Operation]:
     """Every operation, or one server's, without its schema, with its
     `arguments` names, skipping a source the session lacks."""
@@ -203,7 +190,7 @@ async def _list_operations(
         try:
             operations += await _listed(host, error_type, source, server)
         except error_type as error:
-            if getattr(error, "code", None) != "unavailable":
+            if error.code != "unavailable":
                 raise
     return operations
 
@@ -221,15 +208,37 @@ async def _close_checker() -> None:
         await schema.close()
 
 
-async def _boot_catalogue(host: Host) -> list[Operation]:
-    """The operations to mint. A catalogue still changing after every
-    attempt mints nothing; mcp.call and mcp.search still reach it."""
+async def _catalogue(host: Host, server: str | None = None) -> list[Operation]:
+    """The operations to mint, or one server's. A catalogue still changing
+    after every attempt mints nothing; mcp.call and mcp.search still reach it."""
     try:
-        return await _list_operations(host, McpError)
+        return await _list_operations(host, McpError, server)
     except McpError as error:
-        if getattr(error, "code", None) != "changed":
+        if error.code != "changed":
             raise
         return []
+
+
+def _finished[T](call: Coroutine[object, None, T]) -> T:
+    """The result of a coroutine that never waits, without an event loop."""
+    try:
+        call.send(None)
+    except StopIteration as done:
+        return done.value
+    call.close()
+    raise RuntimeError("the call waited")
+
+
+def _catalogue_now(server: str | None = None) -> list[Operation]:
+    """The catalogue as it is now, or one server's, blocking until it answers.
+    A daemon that does not is an AttributeError, as the callers are attribute
+    lookups, which hasattr and getattr probe."""
+    host_now = _STATE.host_now
+    host = scoped_host(lambda *call: resolved(host_now(*call)), McpError)
+    try:
+        return _finished(_catalogue(host, server))
+    except McpError as error:
+        raise AttributeError(f"the MCP catalogue did not answer: {error}") from error
 
 
 # The most results one search answers.
@@ -248,12 +257,10 @@ LISTED = (
 )
 
 
-async def _handle_batch(message: dict[str, object]) -> None:
+async def _handle_batch(message: Event) -> None:
     """Decide one `mcp_event_batch` frame with its subscription's filter. The
     executor loads only when a batch arrives."""
     host = _STATE.host
-    if host is None:
-        return  # nothing to report to; the subscription's next poll asks again
     await mcp_filters.decide(
         host,
         message,
@@ -265,15 +272,14 @@ async def _handle_batch(message: dict[str, object]) -> None:
     )
 
 
-def _handle_progress(message: dict[str, object]) -> Awaitable[None]:
+def _handle_progress(message: Event) -> Awaitable[None]:
     """Hand one `mcp_progress` frame to the running call it names; the call
     may have finished since the daemon posted it."""
-    payload = message.get("payload")
-    if isinstance(payload, dict):
-        key = payload.get("key")
-        progress = _PROGRESS.get(key) if isinstance(key, str) else None
-        if progress is not None:
-            progress.report(payload)
+    payload = message["payload"]
+    key = payload.get("key")
+    progress = _PROGRESS.get(key) if isinstance(key, str) else None
+    if progress is not None:
+        progress.report(payload)
     return resolved(None)
 
 
@@ -402,34 +408,31 @@ class _Progress:
 
 async def _first(
     ask: Callable[[str], Awaitable[object]],
-    error: type[Exception],
+    error: type[HostError],
     sources: tuple[str, ...],
 ) -> object:
     """The first source that knows the name answers. One the session lacks,
     or that does not know the name, defers to the next; a server that did not
     answer (a timeout) outranks a name no source knows."""
-    failure: Exception | None = None
-    timeout: Exception | None = None
+    failures: dict[str, Exception] = {}
+    priority = ("timeout", "unknown", "not_found", "unavailable")
     for source in sources:
         try:
             return await ask(source)
         except error as caught:
-            code = getattr(caught, "code", None)
-            if code == "timeout":
-                timeout = timeout or caught
-            elif code not in ("unavailable", "not_found", "unknown"):
+            code = caught.code
+            if code not in priority:
                 raise
-            elif failure is None or code in ("not_found", "unknown"):
-                failure = caught
-    chosen = timeout or failure
-    if chosen is None:
-        raise RuntimeError("no MCP sources configured")
-    raise chosen
+            failures.setdefault(code, caught)
+    for code in priority:
+        if code in failures:
+            raise failures[code]
+    raise RuntimeError("no MCP sources configured")
 
 
 async def _each(
     host: Host,
-    error: type[Exception],
+    error: type[HostError],
     sources: tuple[str, ...],
     method: str,
     given: dict[str, object],
@@ -441,7 +444,7 @@ async def _each(
         try:
             answers.append(await host(f"{source}.{method}", given))
         except error as caught:
-            if getattr(caught, "code", None) != "unavailable":
+            if caught.code != "unavailable":
                 raise
     return answers
 
@@ -456,13 +459,35 @@ class Mcp:
     CallToolResult: untrusted data, with a tool-reported failure in `isError`
     rather than raised; McpError is raised when the call itself fails."""
 
-    def __init__(self, host: Host, error: type[Exception]) -> None:
+    def __init__(self, host: Host, error: type[HostError]) -> None:
         self._host = host
         self._error = error
         # Reserved before minting, so no server can shadow these bindings.
         self.events = Events(host, error)
         self.channels = Channels(host, error)
         self.resources = Resources(host, error, self._first)
+        self.skills = Skills(self._first)
+
+    def __getattr__(self, name: str) -> Server:
+        """A server the session gained since the kernel booted."""
+        # A private name is a protocol probe, never a server.
+        if not name.startswith("_"):
+            _mint(
+                self,
+                [
+                    item
+                    for item in _catalogue_now()
+                    if _identifier(str(item.get("server", ""))) == name
+                ],
+            )
+            server = vars(self).get(name)
+            if isinstance(server, Server):
+                return server
+        raise AttributeError(
+            f"no MCP server {name!r}; mcp.tools() lists what this session has",
+            name=name,
+            obj=self,
+        )
 
     async def _first(self, method: str, given: dict[str, object]) -> object:
         return await _first(
@@ -526,12 +551,22 @@ class Mcp:
         server's untrusted hints, never guarantees."""
         return [
             _record({key: item.get(key, default) for key, default in LISTED})
-            for item in (
-                await self.load(server)
-                if server is not None
-                else await self._operations()
-            )
+            for item in await self._loaded(server)
         ]
+
+    async def _loaded(
+        self, server: str | None
+    ) -> builtins.list[Record] | builtins.list[Operation]:
+        """Every loaded operation, or one server's, loading it in a lazy session.
+        An eager session has no operations of a server it does not know."""
+        if server is None:
+            return await self._operations()
+        try:
+            return await self.load(server)
+        except self._error as error:
+            if error.code != "not_found":
+                raise
+            return []
 
     async def search(
         self, query: str, server: str | None = None, limit: int = 10
@@ -572,7 +607,7 @@ class Mcp:
         try:
             found = await self._first("describe", {"name": name})
         except self._error as error:
-            if getattr(error, "code", None) not in (
+            if error.code not in (
                 "unavailable",
                 "not_found",
                 "unknown",
@@ -644,7 +679,37 @@ class Mcp:
             await _PROGRESS.pop(key).end()
 
 
-class Events:
+class _Routes:
+    """Calls on one kind of route, a configured server's and an editor's."""
+
+    _routes: tuple[str, ...]
+
+    def __init__(self, host: Host, error: type[HostError]) -> None:
+        self._host = host
+        self._error = error
+
+    async def _first(self, method: str, given: dict[str, object]) -> object:
+        return await _first(
+            lambda route: self._host(f"{route}.{method}", given),
+            self._error,
+            self._routes,
+        )
+
+    async def _removed(self, given: dict[str, object]) -> bool:
+        """Unsubscribe on every route; True when any held the subscription."""
+        answers = await _each(
+            self._host, self._error, self._routes, "unsubscribe", given
+        )
+        return any(bool(removed) for removed in answers)
+
+    async def _subscriptions(self) -> builtins.list[Record]:
+        answers = await _each(
+            self._host, self._error, self._routes, "subscriptions", {}
+        )
+        return _joined(answers, f"{self._routes[0]}.subscriptions")
+
+
+class Events(_Routes):
     """Session MCP event subscriptions, delivered by the daemon.
 
     `list()` discovers a server's event types; `subscribe()` saves a
@@ -667,16 +732,7 @@ class Events:
     cursor. `clear_filter(id)` notifies about every occurrence again.
     """
 
-    def __init__(self, host: Host, error: type[Exception]) -> None:
-        self._host = host
-        self._error = error
-
-    async def _first(self, method: str, given: dict[str, object]) -> object:
-        return await _first(
-            lambda route: self._host(f"{route}.{method}", given),
-            self._error,
-            EVENT_ROUTES,
-        )
+    _routes = EVENT_ROUTES
 
     async def list(self, server: str) -> builtins.list[Record]:
         """A server's event types: each `name`, `description`, `delivery`,
@@ -712,11 +768,9 @@ class Events:
     async def unsubscribe(self, id: str) -> bool:
         """Remove one subscription by the `id` `subscribe()` or
         `subscriptions()` gave; True when it was there."""
-        answers = await _each(
-            self._host, self._error, EVENT_ROUTES, "unsubscribe", {"id": id}
-        )
+        removed = await self._removed({"id": id})
         _FILTERS.pop(id, None)
-        return any(bool(removed) for removed in answers)
+        return removed
 
     async def set_filter(self, id: str, fn: Callable[[object], object]) -> Record:
         """Notify the agent about a subscription's occurrences only when
@@ -755,10 +809,7 @@ class Events:
         event name, arguments, cursor, `next_at`, `status`, `detail`, and
         `truncated`. One whose extension (`mcp` or `editor-mcp`) the session
         has off is `unavailable`, and `unsubscribe()` still removes it."""
-        answers = await _each(
-            self._host, self._error, EVENT_ROUTES, "subscriptions", {}
-        )
-        return _joined(answers, "mcp_events.subscriptions")
+        return await self._subscriptions()
 
 
 def _identifier(value: str) -> str:
@@ -772,15 +823,6 @@ def _mintable(name: str, taken: set[str]) -> bool:
         and not keyword.iskeyword(name)
         and name not in taken
     )
-
-
-def _shared_servers(operations: list[Operation]) -> set[str]:
-    """Server identifiers that more than one raw name normalises onto."""
-    owners: dict[str, set[str]] = {}
-    for item in operations:
-        raw = str(item.get("server", ""))
-        owners.setdefault(_identifier(raw), set()).add(raw)
-    return {name for name, names in owners.items() if len(names) > 1}
 
 
 def _method(mcp: Mcp, item: Operation) -> _McpMethod:
@@ -799,7 +841,7 @@ def _method(mcp: Mcp, item: Operation) -> _McpMethod:
     return call
 
 
-class Channels:
+class Channels(_Routes):
     """The channel servers this session listens to. A configured server whose
     settings turn `channel` on, or an ACP editor's server whose name the mcp
     settings list in `editorChannels`, may push messages of its own (a chat
@@ -810,9 +852,7 @@ class Channels:
     `mcp.call`.
     """
 
-    def __init__(self, host: Host, error: type[Exception]) -> None:
-        self._host = host
-        self._error = error
+    _routes = CHANNEL_ROUTES
 
     async def subscribe(self, server: str) -> Record:
         """Listen to one channel server, by its name. Returns the
@@ -820,34 +860,22 @@ class Channels:
         unavailable) and `detail`. Subscribing again returns the one already
         saved. Raises McpError when the server may not be listened to, naming
         what the settings need."""
-        given: dict[str, object] = {"server": server}
-        answer = await _first(
-            lambda route: self._host(f"{route}.subscribe", given),
-            self._error,
-            CHANNEL_ROUTES,
-        )
+        answer = await self._first("subscribe", {"server": server})
         return _as_record(answer, "mcp_channels.subscribe")
 
     async def unsubscribe(self, server: str) -> bool:
         """Stop listening to one server; True when this session listened."""
-        given: dict[str, object] = {"server": server}
-        answers = await _each(
-            self._host, self._error, CHANNEL_ROUTES, "unsubscribe", given
-        )
-        return any(bool(removed) for removed in answers)
+        return await self._removed({"server": server})
 
     async def subscriptions(self) -> builtins.list[Record]:
         """Session subscriptions, each with its `origin`, the `status` its
         listener last reported and a `detail` saying why it is not
         listening. One whose extension (`mcp` or `editor-mcp`) the session has
         off is `unavailable`, and `unsubscribe()` still removes it."""
-        answers = await _each(
-            self._host, self._error, CHANNEL_ROUTES, "subscriptions", {}
-        )
-        return _joined(answers, "mcp_channels.subscriptions")
+        return await self._subscriptions()
 
 
-class Resources:
+class Resources(_Routes):
     """A server's resources, and the ones this session watches. `list()` and
     `templates()` page through what a server offers, asking it over the
     session's own connection. A server, configured or an ACP editor's, that
@@ -859,14 +887,15 @@ class Resources:
     server says is untrusted data.
     """
 
+    _routes = RESOURCE_ROUTES
+
     def __init__(
         self,
         host: Host,
-        error: type[Exception],
+        error: type[HostError],
         sourced: Callable[[str, dict[str, object]], Awaitable[object]],
     ) -> None:
-        self._host = host
-        self._error = error
+        super().__init__(host, error)
         self._sourced = sourced
 
     async def list(self, server: str, cursor: str | None = None) -> Record:
@@ -893,31 +922,87 @@ class Resources:
         subscription: `origin`, `server`, `uri`, `status` (connecting,
         listening, unavailable) and `detail`. Subscribing again returns the
         one already saved. Raises McpError when no source has the server."""
-        given: dict[str, object] = {"server": server, "uri": uri}
-        answer = await _first(
-            lambda route: self._host(f"{route}.subscribe", given),
-            self._error,
-            RESOURCE_ROUTES,
-        )
+        answer = await self._first("subscribe", {"server": server, "uri": uri})
         return _as_record(answer, "mcp_resources.subscribe")
 
     async def unsubscribe(self, server: str, uri: str) -> bool:
         """Stop watching one resource; True when this session watched it."""
-        given: dict[str, object] = {"server": server, "uri": uri}
-        answers = await _each(
-            self._host, self._error, RESOURCE_ROUTES, "unsubscribe", given
-        )
-        return any(bool(removed) for removed in answers)
+        return await self._removed({"server": server, "uri": uri})
 
     async def subscriptions(self) -> builtins.list[Record]:
         """Session subscriptions, each with its `origin`, the `status` its
         listener last reported and a `detail` saying why it is not watched.
         One whose extension (`mcp` or `editor-mcp`) the session has off is
         `unavailable`, and `unsubscribe()` still removes it."""
-        answers = await _each(
-            self._host, self._error, RESOURCE_ROUTES, "subscriptions", {}
-        )
-        return _joined(answers, "mcp_resources.subscriptions")
+        return await self._subscriptions()
+
+
+class Skills:
+    """The Agent Skills servers serve, each known by its server and the URI
+    of its `SKILL.md`, never by its name alone. Reading one runs nothing:
+    its content is the server's untrusted data, and its `allowed-tools`
+    grant nothing."""
+
+    def __init__(
+        self, sourced: Callable[[str, dict[str, object]], Awaitable[object]]
+    ) -> None:
+        self._sourced = sourced
+
+    async def list(self, server: str, cursor: str | None = None) -> Record:
+        """One page of a server's skills: `skills`, each with its `uri` (its
+        `SKILL.md`), `name` and `description`; `next_cursor` to pass back for
+        the next page, None after the last; and `truncated`, true when a page
+        too large to return whole was cut. Raises McpError when the server
+        serves no skills."""
+        given = {"server": server, "cursor": cursor}
+        return _as_record(await self._sourced("skills", given), "mcp.skills")
+
+    async def read(
+        self,
+        server: str,
+        skill: str,
+        file: str = "SKILL.md",
+        *,
+        offset: int = 0,
+        limit: int = 16384,
+        revision: str | None = None,
+    ) -> Record:
+        """One page of one file of the skill whose `SKILL.md` is `skill`:
+        `server`, `content` (`encoding` utf-8, or base64 for bytes that are
+        not text), `next_offset`, `truncated`, `size`, `path`, `files`, the
+        skill's files relative to its directory, and `revision`. `file` is
+        `SKILL.md` or one of `files`. Pass `revision` from the first read on
+        every later one: a skill that changed since raises McpError rather
+        than mixing versions. Raises McpError when the server does not list
+        the file, or its size, digest or frontmatter differ from what it
+        lists."""
+        given: dict[str, object] = {
+            "server": server,
+            "skill": skill,
+            "file": file,
+            "offset": offset,
+            "limit": limit,
+            "revision": revision,
+        }
+        return _as_record(await self._sourced("skill_read", given), "mcp.skills.read")
+
+
+def _mint(mcp: Mcp, operations: list[Operation]) -> None:
+    """Add a method for each operation that has none. One that is not mintable,
+    or whose server's identifier another server holds, stays reachable through
+    `mcp.call`: a handle never calls a server other than the one it names."""
+    minted = vars(mcp)
+    reserved = {name for name in dir(mcp) if not isinstance(minted.get(name), Server)}
+    members = set(dir(Server))
+    for item in operations:
+        name = str(item.get("server", ""))
+        server = _identifier(name)
+        tool = _identifier(str(item.get("tool", "")))
+        if not _mintable(server, reserved) or not _mintable(tool, members):
+            continue
+        holder = minted.setdefault(server, Server(name, mcp))
+        if holder.name == name and tool not in vars(holder):
+            setattr(holder, tool, _method(mcp, item))
 
 
 class Server:
@@ -926,47 +1011,40 @@ class Server:
 
     name: str = ""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, mcp: Mcp) -> None:
         self.name = name
+        self._mcp = mcp
+
+    def __getattr__(self, tool: str) -> _McpMethod:
+        """An operation the server gained since the kernel booted."""
+        if _mintable(tool, set(dir(Server))):
+            for item in _catalogue_now(self.name):
+                if _identifier(str(item.get("tool", ""))) == tool:
+                    method = _method(self._mcp, item)
+                    setattr(self, tool, method)
+                    return method
+        raise AttributeError(
+            f"MCP server {self.name!r} has no operation {tool!r}; "
+            f"mcp.tools(server={self.name!r}) lists them",
+            name=tool,
+            obj=self,
+        )
 
 
 class McpError(HostError):
     pass
 
 
-async def setup(api: PythonApi) -> dict[str, object]:
-    """Mint `mcp.<server>.<tool>` from the boot catalogue; an operation whose
-    identifiers clash with another server's, or are not mintable, stays
-    reachable through mcp.call. Event batches arrive as a daemon event, which
-    the kernel runs here."""
-    _STATE.host = api.host
-    _STATE.bounded = getattr(api, "bounded", None)
-    _STATE.namespace = getattr(api, "namespace", None)
-    if api.on_event is not None:
-        api.on_event("mcp_event_batch", _handle_batch)
-        api.on_event("mcp_progress", _handle_progress)
+def setup(api: PythonApi) -> Awaitable[dict[str, object]]:
+    """Defer minting until first lookup when the kernel can call host_now."""
+    _STATE.host, _STATE.host_now = api.host, api.host_now
+    _STATE.bounded, _STATE.namespace = api.bounded, api.namespace
+    api.on_event("mcp_event_batch", _handle_batch)
+    api.on_event("mcp_progress", _handle_progress)
     api.on_shutdown(_close_checker)
-    if api.owns_resources is not None:
-        # An installed filter lives only in this kernel, so releasing an idle
-        # kernel would lose it and pause its subscription.
-        api.owns_resources(lambda: bool(_FILTERS))
+    # An installed filter lives only in this kernel, so releasing an idle
+    # kernel would lose it and pause its subscription.
+    api.owns_resources(lambda: bool(_FILTERS))
     host = scoped_host(api.host, McpError)
     mcp = Mcp(host, McpError)
-    operations = await _boot_catalogue(host)
-    shared = _shared_servers(operations)
-    servers: dict[str, Server] = {}
-    for item in operations:
-        server = _identifier(str(item.get("server", "")))
-        tool = _identifier(str(item.get("tool", "")))
-        if (
-            server in shared
-            or not _mintable(server, set(dir(mcp)))
-            or not _mintable(tool, set(dir(Server)))
-        ):
-            continue
-        holder = servers.setdefault(server, Server(str(item["server"])))
-        if not hasattr(holder, tool):
-            setattr(holder, tool, _method(mcp, item))
-    for server, holder in servers.items():
-        setattr(mcp, server, holder)
-    return {"mcp": mcp, "McpError": McpError}
+    return resolved({"mcp": mcp, "McpError": McpError})

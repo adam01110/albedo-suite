@@ -32,8 +32,8 @@ func zeroBadNumber(s string) string {
 // percentage of a window the client knows.
 func TestPropZeroChatFooterShare(t *testing.T) {
 	for _, window := range []int{1, 200_000, math.MaxInt32} {
-		for _, prompt := range []int{0, 1, 999, 200_000, math.MaxInt32} {
-			m := ChatModel{Usage: &daemon.Usage{Model: "m", PromptTokens: &prompt}}
+		for _, prompt := range []int64{0, 1, 999, 200_000, math.MaxInt32} {
+			m := ChatModel{Usage: &daemon.Usage{Model: new("m"), PromptTokens: &prompt}}
 			w, model := window, "m"
 			m.window, m.windowModel = &w, &model
 			_, short := m.contextStat()

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalclient/chrome"
 )
 
 type EntryKind string
@@ -22,6 +23,9 @@ const (
 	EntryCompacted EntryKind = "compacted"
 	// EntryTurnEnd closes a turn with its Outcome, length, and tool count.
 	EntryTurnEnd EntryKind = "turn_end"
+	// EntryStarted lists the sessions started between two entries. It is only
+	// drawn, never held in a history.
+	EntryStarted EntryKind = "started"
 )
 
 type Entry struct {
@@ -37,12 +41,14 @@ type Entry struct {
 	ToolTrace    *daemon.ToolTrace
 	ShellCommand *daemon.ShellCommand
 	// Skill is the skill a user's slash activation loaded.
-	Skill               *daemon.SkillLoad
-	MessageID           string
-	ID                  string
-	Source              daemon.InputSource
-	MailKind            string
-	SenderSessionID     string
+	Skill           *daemon.SkillLoad
+	MessageID       string
+	ID              string
+	Source          daemon.InputSource
+	MailKind        string
+	SenderSessionID string
+	// MailAnswer marks a child's answer to its parent.
+	MailAnswer          bool
 	shellExpandedOutput string
 	NoteOrigin          string
 	Speaker             string
@@ -60,6 +66,8 @@ type Entry struct {
 	SizeBytes int64
 	Evicted   int
 	Tools     int
+	// started are the sessions an EntryStarted lists.
+	started []daemon.StartedSession
 	// Pending is a message of yours the daemon has not echoed back yet.
 	Pending   pending
 	ElapsedMs int64
@@ -118,7 +126,7 @@ func (entry *Entry) ComputeSize() int64 {
 	}
 	if entry.ToolTrace != nil {
 		for _, act := range entry.ToolTrace.Activities {
-			size += int64(len(act.Kind) + len(act.Target) + len(act.Detail) + 16)
+			size += int64(len(act.Kind) + len(act.Target) + len(chrome.Text(act.Detail)) + 16)
 		}
 		for _, ch := range entry.ToolTrace.Changes {
 			size += int64(len(ch.Path) + len(ch.Kind) + len(ch.Diff) + len(ch.Reason) + 32)
@@ -356,7 +364,7 @@ func (entry *Entry) ApplyCanonicalEvent(evt daemon.StreamEvent) {
 	switch evt.Type {
 	case daemon.EventUser:
 		entry.Speaker, entry.Source = inputSpeaker(evt), evt.Source
-		entry.MailKind, entry.SenderSessionID = evt.MailKind, evt.SenderSessionID
+		entry.MailKind, entry.SenderSessionID, entry.MailAnswer = evt.MailKind, evt.SenderSessionID, evt.MailAnswer
 		entry.Images = evt.Images
 		entry.Text = evt.Text
 	case daemon.EventMessage, daemon.EventThinking:

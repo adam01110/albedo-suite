@@ -12,6 +12,29 @@ mcp_module: Any = importlib.import_module("albedo_plugins.mcp")
 Mcp, setup = mcp_module.Mcp, mcp_module.setup
 
 
+def plugin_api(host: Any) -> Any:
+    """What the plugin's setup reads of the kernel's `PythonApi`."""
+
+    def host_now(method: str, args: dict[str, Any]) -> Any:
+        """The blocking route: these fakes answer without waiting."""
+        try:
+            host(method, args).send(None)
+        except StopIteration as done:
+            return done.value
+        raise AssertionError("the fake host waited")
+
+    return SimpleNamespace(
+        host=host,
+        host_now=host_now,
+        bounded=None,
+        namespace={},
+        HostError=HostError,
+        on_event=lambda _name, _handler: None,
+        owns_resources=lambda _: None,
+        on_shutdown=lambda _: None,
+    )
+
+
 class HostError(ApiHostError):
     def __init__(self, code: str) -> None:
         super().__init__(code, code)
@@ -80,13 +103,7 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
         raise AssertionError(method)
 
     async def test_setup_and_listing_never_load(self) -> None:
-        api = SimpleNamespace(
-            host=self.host,
-            HostError=HostError,
-            on_event=None,
-            owns_resources=None,
-            on_shutdown=lambda _: None,
-        )
+        api = plugin_api(self.host)
         bindings = await setup(api)
         self.assertFalse(hasattr(bindings["mcp"], "docs"))
         self.assertEqual(await self.mcp.tools(), [])
@@ -108,6 +125,27 @@ class LazyMcpPythonTests(unittest.IsolatedAsyncioTestCase):
         tools = await self.mcp.tools("docs")
         self.assertIn(("mcp.load", {"server": "docs"}), self.calls)
         self.assertEqual(tools[0].tool, "echo")
+
+    async def test_tools_of_a_server_an_eager_session_lacks_are_empty(self) -> None:
+        # Upstream lists nothing for it; only an explicit load is refused.
+        async def host(method: str, args: dict[str, Any]) -> object:
+            if method == "mcp.load":
+                raise HostError("not_found")
+            return await self.host(method, args)
+
+        mcp = Mcp(host, HostError)
+        self.assertEqual(await mcp.tools("missing"), [])
+        with self.assertRaises(HostError):
+            await mcp.load("missing")
+
+    async def test_tools_report_a_failed_lazy_load(self) -> None:
+        async def host(method: str, args: dict[str, Any]) -> object:
+            if method == "mcp.load":
+                raise HostError("mcp")
+            return await self.host(method, args)
+
+        with self.assertRaises(HostError):
+            await Mcp(host, HostError).tools("docs")
 
     async def test_load_returns_schemas(self) -> None:
         schemas = await self.mcp.load("docs")
@@ -172,18 +210,12 @@ class Catalogue:
 class McpSetupTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.catalogue = Catalogue([operation("docs", "echo", "mcp_docs_echo_hash")])
-        self.api = SimpleNamespace(
-            host=self.catalogue,
-            HostError=HostError,
-            on_event=None,
-            owns_resources=None,
-            on_shutdown=lambda _: None,
-        )
+        self.api = plugin_api(self.catalogue)
 
     async def minted(self) -> Mcp:
         return (await setup(self.api))["mcp"]
 
-    async def test_setup_skips_colliding_servers(self) -> None:
+    async def test_colliding_servers_never_share_a_handle(self) -> None:
         collisions = {
             "shared tool": [
                 operation("my-server", "echo", "mcp_my_server_echo_aaa"),
@@ -201,7 +233,11 @@ class McpSetupTests(unittest.IsolatedAsyncioTestCase):
                     operation("docs", "echo", "mcp_docs_echo_hash"),
                 ]
                 mcp = await self.minted()
-                self.assertFalse(hasattr(mcp, "my_server"))
+                # Upstream gives the identifier to the first server listed.
+                self.assertEqual(mcp.my_server.name, "my-server")
+                echoed = await mcp.my_server.echo()
+                self.assertEqual(echoed.content[0].text, collision[0]["name"])
+                self.assertFalse(hasattr(mcp.my_server, "search"))
                 for item in collision:
                     result = await mcp.call(str(item["name"]))
                     self.assertEqual(result.content[0].text, item["name"])
@@ -234,17 +270,7 @@ class EditorMcpTests(unittest.IsolatedAsyncioTestCase):
                 return result("editor")
             raise AssertionError(method)
 
-        self.mcp = (
-            await setup(
-                SimpleNamespace(
-                    host=host,
-                    HostError=HostError,
-                    on_event=None,
-                    owns_resources=None,
-                    on_shutdown=lambda _: None,
-                )
-            )
-        )["mcp"]
+        self.mcp = (await setup(plugin_api(host)))["mcp"]
         self.calls.clear()
 
     async def test_editor_discovery_and_minted_call_do_not_load_configured_servers(

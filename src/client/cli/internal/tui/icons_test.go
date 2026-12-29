@@ -23,7 +23,7 @@ func TestIconsDrawSidebarMarks(t *testing.T) {
 	icons.StatusReady, icons.StatusOff, icons.StatusDone = "R", "O", "D"
 	chrome.UseIcons(icons)
 	m := &ChatModel{}
-	rows := m.glanceRows(sidebarGlance{Title: "activity", Rows: []PageRow{
+	rows := m.glanceRows(PageGlance{Title: "activity", Rows: []PageRow{
 		{Text: "a", Tone: ToneActive}, {Text: "b", Tone: ToneMuted}, {Text: "c"},
 	}}, 4)
 	if got := ansi.Strip(strings.Join(rows, "\n")); !strings.Contains(got, "R a") || !strings.Contains(got, "D b") || !strings.Contains(got, "O c") {

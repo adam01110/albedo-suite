@@ -79,12 +79,25 @@
       '';
 
     # Upstream's flake evaluated from that tree (import from derivation). Its
-    # mkFlake gains one module, which exports the per-library builds the suite
-    # tests link.
+    # mkFlake gains one module, which exports the generated API code and the
+    # per-library builds the suite tests link.
     built = let
       inherit (upstream.inputs) flake-parts;
-      exports.perSystem = {workspaceLibraries, ...}: {
-        legacyPackages.albedoSuite = {inherit workspaceLibraries;};
+      exports.perSystem = {
+        # keep-sorted start
+        albedoCodegen,
+        workspaceLibraries,
+        # keep-sorted end
+        ...
+      }: {
+        legacyPackages.albedoSuite = {
+          inherit
+            # keep-sorted start
+            albedoCodegen
+            workspaceLibraries
+            # keep-sorted end
+            ;
+        };
       };
       flakeInputs =
         upstream.inputs
@@ -102,7 +115,23 @@
     in
       (import "${source}/flake.nix").outputs flakeInputs;
     upstreamPackages = built.packages.${system};
-    inherit (built.legacyPackages.${system}.albedoSuite) workspaceLibraries;
+    inherit
+      (built.legacyPackages.${system}.albedoSuite)
+      # keep-sorted start
+      albedoCodegen
+      workspaceLibraries
+      # keep-sorted end
+      ;
+
+    # The source with the Gleam code upstream's builds generate from its API
+    # contracts, for checks that read or compile the tree themselves.
+    generatedSource = runCommand "albedo-suite-generated-source" {} ''
+      cp -r --no-preserve=mode ${source} $out
+      ${concatMapStrings (path: ''
+        cp -r --no-preserve=mode ${albedoCodegen.gleamWire.${path}}/. $out/${path}/
+      '') (attrNames albedoCodegen.gleamWire)}
+      cp ${albedoCodegen.gleamDigest}/api_digest.gleam $out/apps/albedo/src/albedo/http/api_digest.gleam
+    '';
 
     # Upstream's checks over the overlaid tree. Upstream's home-manager and
     # treefmt checks share names with the suite's own, so they take a prefix.
@@ -133,7 +162,7 @@
               ''
                 ${run} --disable errchkjson
                 # Git-style headers without timestamps, which --new-from-patch reads.
-                { diff -ruN -x vendor ${upstream}/cli . || [ $? -eq 1 ]; } \
+                { diff -ruN -x vendor -x '*.gen.go' ${upstream}/cli . || [ $? -eq 1 ]; } \
                   | sed -E 's#^\+\+\+ \./([^\t]*).*#+++ b/\1#; s#^--- [^\t]*\t.*#--- a/upstream#' >"$HOME/suite.patch"
                 ${run} --enable-only errchkjson --new-from-patch "$HOME/suite.patch"''
             ]
@@ -305,7 +334,7 @@
         passthru =
           components
           // {
-            inherit source upstream;
+            inherit generatedSource source upstream;
             daemon = components.server;
             # Upstream's kernel test environment: pytest, xdist and hypothesis
             # for its E2E scenarios.
@@ -374,7 +403,7 @@
         cp -r --no-preserve=mode ${hex}/gleeunit "$lib/gleeunit"
         sed -z -i 's/,[[:space:]]*testhelper\]/]/' "$lib/gleeunit/ebin/gleeunit.app"
 
-        cp -r --no-preserve=mode ${source} source
+        cp -r --no-preserve=mode ${generatedSource} source
         cd source/apps/albedo
         # The daemon compiles as the shipment compiles it, priv/python included.
         rm priv/python

@@ -30,16 +30,10 @@ func accountToggleDaemon(t *testing.T) (Model, func() []map[string]any, func() [
 	var patches []map[string]any
 	var settings []string
 	disabled := map[string]bool{}
-	wire := func(a daemon.Account) map[string]any {
-		rotated := a.RotatedByProfiles
-		if rotated == nil {
-			rotated = []string{}
-		}
-		return map[string]any{
-			"id": a.ID, "provider": a.Provider, "label": a.Label, "detail": "", "kind": a.Kind, "source": a.Source,
-			"endpoint": nil, "limited_until": nil, "email": nil, "plan": nil, "needs_sign_in": false, "enabled": !disabled[a.ID],
-			"selected_by_profiles": []string{}, "rotated_by_profiles": rotated,
-		}
+	wire := func(a daemon.Account) daemon.Account {
+		a.RotatedByProfiles, a.SelectedByProfiles = append([]string{}, a.RotatedByProfiles...), []string{}
+		a.Enabled = new(!disabled[a.ID])
+		return a
 	}
 	conn := testutil.AttachDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -129,7 +123,7 @@ func TestAccountAvailabilityTogglesOneAccountOnly(t *testing.T) {
 	if m.Step != StepChoose || m.Error != "" {
 		t.Fatalf("list did not come back: step %v error %q", m.Step, m.Error)
 	}
-	if !accountByID(t, m, "me").Disabled || accountByID(t, m, "work").Disabled || accountByID(t, m, "gpt").Disabled {
+	if !disabled(accountByID(t, m, "me")) || disabled(accountByID(t, m, "work")) || disabled(accountByID(t, m, "gpt")) {
 		t.Fatalf("only the highlighted account should be disabled: %+v", m.Accounts)
 	}
 	for name, settings := range m.Profiles.Providers {
@@ -156,8 +150,8 @@ func TestAccountAvailabilityTogglesOneAccountOnly(t *testing.T) {
 	m, cmd = pressCtrl(m, 't')
 	m = settleLogin(m, cmd)
 	got = patches()
-	if len(got) != 2 || !reflect.DeepEqual(got[1]["body"], map[string]any{"enabled": true}) || accountByID(t, m, "me").Disabled {
-		t.Fatalf("second ctrl+t sent %v; disabled %v", got, accountByID(t, m, "me").Disabled)
+	if len(got) != 2 || !reflect.DeepEqual(got[1]["body"], map[string]any{"enabled": true}) || disabled(accountByID(t, m, "me")) {
+		t.Fatalf("second ctrl+t sent %v; disabled %v", got, disabled(accountByID(t, m, "me")))
 	}
 }
 
@@ -182,7 +176,7 @@ func TestAccountAvailabilityRefusesEnvironmentAndToolAccounts(t *testing.T) {
 
 func TestAccountAvailabilityRowAndPaneSayDisabled(t *testing.T) {
 	m := accountsModel(140, 40)
-	m.Accounts[0].Disabled = true
+	m.Accounts[0].Enabled = new(false)
 	m.buildChoosePicker()
 	focusLoginRow(&m, "acct:me")
 	_, short, _ := accountState(m.Accounts[0], m.now())

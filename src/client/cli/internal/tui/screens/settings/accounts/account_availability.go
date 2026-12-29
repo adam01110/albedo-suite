@@ -18,9 +18,13 @@ func toggleable(a daemon.Account) bool {
 	return a.Source != "env" && a.Kind != "service"
 }
 
+// disabled reports a saved account the user switched off: it stays signed in,
+// but no rotation or pin uses it until it is enabled again.
+func disabled(a daemon.Account) bool { return a.Enabled != nil && !*a.Enabled }
+
 // toggleVerb is what ctrl+t does to an account.
 func toggleVerb(a daemon.Account) string {
-	if a.Disabled {
+	if disabled(a) {
 		return "enable"
 	}
 	return "disable"
@@ -29,7 +33,7 @@ func toggleVerb(a daemon.Account) string {
 // toggleAccount switches one account off or on, leaving the rest of its
 // service and every setup as they are, then re-reads what the daemon holds.
 func (m *Model) toggleAccount(a daemon.Account) tea.Cmd {
-	enabled := a.Disabled
+	enabled := disabled(a)
 	m.Error, m.Status = "", ""
 	verb := "disabling "
 	if enabled {

@@ -3,7 +3,7 @@
 //// the persisted stage is mid-turn, with closed children and other parents'
 //// children left out.
 
-import albedo/session/family as core_family
+import albedo/records/storage/sessions/family as core_family
 import albedo/workspace/worktree
 import albedo_ext_agents
 import albedo_sdk/extension

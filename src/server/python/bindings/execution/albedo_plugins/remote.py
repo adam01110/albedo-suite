@@ -15,6 +15,7 @@ to command mode -- only rem.run() -- and says so at connect.
 
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import secrets
@@ -32,13 +33,10 @@ import albedo_notices
 import albedo_shell
 import albedo_ssh
 from albedo_api import (
-    AttachMedia,
     Host,
     HostError,
-    HostNow,
     PythonApi,
     ReadyList,
-    Send,
     check_timeout,
 )
 from albedo_capture import MAX_CLIP_BYTES
@@ -55,8 +53,20 @@ from albedo_plugins.remote_errors import (
     RemoteTimeout,
 )
 from albedo_plugins.run import NOTICE_RETRY, notice
+from albedo_protocol import (
+    Introspected,
+    Invoked,
+    JobList,
+    JobRead,
+    JobStopReply,
+    JobViewReply,
+    MirrorState,
+    Ready,
+    RemoteMessage,
+    StartupError,
+    parse_remote,
+)
 from albedo_protocol import RemoteCall as RemoteHostCall
-from albedo_protocol import RemoteMessage, parse_remote
 lazy from albedo_plugins.remote_ref import (
     RemoteCall,
     RemoteRef,
@@ -64,6 +74,8 @@ lazy from albedo_plugins.remote_ref import (
     decode_result,
 )
 lazy from albedo_plugins.remote_ref import _revive as _revive
+
+type PendingReply = Invoked | Introspected | JobStopReply
 
 CONNECT_TIMEOUT = 60  # seconds before an unreachable target gives up
 HANDSHAKE_TIMEOUT = 60  # seconds for the remote kernel to say ready
@@ -80,12 +92,8 @@ READ = MAX_CLIP_BYTES + 1
 
 @dataclass
 class _State:
-    settings_call: HostNow | None = None
-    send_frame: Send | None = None
-    attach_media: AttachMedia | None = None
     session_modules: list[str] = field(default_factory=list)
-    current_cell: Callable[[], str | None] | None = None
-    host_error: type[Exception] = HostError
+    api: PythonApi = field(init=False)
     command_jobs: CommandJobs = field(init=False)
 
 
@@ -114,19 +122,14 @@ def _report_live() -> None:
     """
     with contextlib.suppress(OSError, RuntimeError, ValueError):
         live = _collect_live_jobs()
-        if _STATE.send_frame is not None:
-            _STATE.send_frame(
-                {
-                    "type": "jobs",
-                    "live": len(live),
-                    "awaited": sum(not job["service"] for job in live),
-                    "items": live[:MAX_LISTED_JOBS],
-                }
-            )
-
-
-def _current_cell() -> str | None:
-    return _STATE.current_cell() if _STATE.current_cell else None
+        _STATE.api.send(
+            {
+                "type": "jobs",
+                "live": len(live),
+                "awaited": sum(not job["service"] for job in live),
+                "items": live[:MAX_LISTED_JOBS],
+            }
+        )
 
 
 def idle_seconds() -> int:
@@ -159,10 +162,8 @@ def parse_target(arg: str) -> dict[str, str | None]:
 
 
 def _settings() -> dict[str, str]:
-    if _STATE.settings_call is None:
-        return {}
     try:
-        section = _STATE.settings_call("remote.settings", {})
+        section = _STATE.api.host_now("remote.settings", {})
     except HostError as error:
         raise RemoteError(str(error)) from error
     if not isinstance(section, dict):
@@ -172,58 +173,27 @@ def _settings() -> dict[str, str]:
     }
 
 
-def _resolve_host(
-    host: str | None,
-) -> tuple[str, dict[str, str] | None]:
-    if host is not None:
-        return host, None
-    env_host = os.environ.get("ALBEDO_SSH") or None
-    if env_host is not None:
-        return env_host, None
-    settings = _settings()
-    settings_host = settings.get("host")
-    if settings_host is None:
-        raise RemoteError(
-            "no remote target: pass host=, call remote.configure(), "
-            'set $ALBEDO_SSH, or add a "remote" section to extensions.json'
-        )
-    return settings_host, settings
-
-
-def _apply_settings_defaults(
-    target: dict[str, str | None],
-    settings: dict[str, str] | None,
-    *,
-    fill_cwd: bool,
-    python: str | None,
-) -> str | None:
-    if not fill_cwd and python is not None:
-        return python
-    resolved_settings = _settings() if settings is None else settings
-    if fill_cwd:
-        target["remote_cwd"] = resolved_settings.get("remoteCwd")
-    if python is None:
-        return resolved_settings.get("python")
-    return python
-
-
 def resolve(
     host: str | None = None, remote_cwd: str | None = None, python: str | None = None
 ) -> dict[str, str | None]:
     """The target a connection runs against, or a misuse error naming every source."""
-    settings: dict[str, str] | None = None
-    use_configured_target = host is None and bool(configured)
-    if use_configured_target:
+    settings = functools.cache(_settings)  # read once, and only when needed
+    if host is None and configured:
         target = dict(configured)
     else:
-        resolved_host, settings = _resolve_host(host)
-        target = parse_target(resolved_host)
+        if host is None:
+            host = os.environ.get("ALBEDO_SSH") or settings().get("host")
+        if host is None:
+            raise RemoteError(
+                "no remote target: pass host=, call remote.configure(), "
+                'set $ALBEDO_SSH, or add a "remote" section to extensions.json'
+            )
+        target = parse_target(host)
+        if remote_cwd is None and target["remote_cwd"] is None:
+            target["remote_cwd"] = settings().get("remoteCwd")
     if remote_cwd is not None:
         target["remote_cwd"] = remote_cwd
-    use_settings_cwd = not use_configured_target and target["remote_cwd"] is None
-    target["python"] = _apply_settings_defaults(
-        target, settings, fill_cwd=use_settings_cwd, python=python
-    )
+    target["python"] = python if python is not None else settings().get("python")
     return target
 
 
@@ -329,18 +299,18 @@ class RemoteConnection:
         self._stdin = None
         self._stdout = None
         self._write_lock = asyncio.Lock()
-        self._pending: dict[str, asyncio.Future[dict[str, object]]] = {}
+        self._pending: dict[str, asyncio.Future[PendingReply]] = {}
         self._placeholders: dict[str, RemoteRef] = {}
         # Invoke frames built this step and not yet written, by every call id
         # they carry; a call on one of those ids joins the frame's `then`.
         self._unsent: dict[str, dict[str, object]] = {}
         self._refs: dict[str, RemoteRef] = {}
-        self._mirrors: dict[str, dict[str, object]] = {}
-        self._handshake: asyncio.Future[dict[str, object]] | None = None
+        self._mirrors: dict[str, MirrorState] = {}
+        self._handshake: asyncio.Future[Ready | StartupError] | None = None
         self._live: dict[str, LiveJob] = {}
         # Job list and read requests in flight, apart from `_pending`: watching
         # the jobs never counts as using the connection.
-        self._views: dict[str, asyncio.Future[dict[str, object]]] = {}
+        self._views: dict[str, asyncio.Future[JobViewReply]] = {}
         # Every job this host started that its book may still hold, oldest first.
         self._started: dict[str, None] = {}
         self._stderr_tail = bytearray()
@@ -367,7 +337,7 @@ class RemoteConnection:
         """Record activity so the idle timer starts fresh from now."""
         self._used_at = loop.time()
 
-    def mirror_for(self, handle: str) -> dict[str, object] | None:
+    def mirror_for(self, handle: str) -> MirrorState | None:
         """Return the mirrored job state for `handle`, if one has arrived."""
         return self._mirrors.get(handle)
 
@@ -510,8 +480,8 @@ class RemoteConnection:
             frame = await asyncio.wait_for(asyncio.shield(self._handshake), timeout)
         except TimeoutError:
             raise RemoteBootError(f"kernel did not say ready in {timeout:g}s") from None
-        if frame.get("type") != "ready":
-            raise RemoteBootError(str(frame.get("message", "invalid kernel handshake")))
+        if frame["type"] == "startup_error":
+            raise RemoteBootError(frame["message"])
         self._handshake = None
 
     async def _drain_stderr(self) -> None:
@@ -546,31 +516,24 @@ class RemoteConnection:
         finally:
             self._lost()
 
-    def _resolve_view(self, view_id: str, payload: dict[str, object]) -> None:
-        view = self._views.get(view_id)
-        if view is not None and not view.done():
-            view.set_result(payload)
+    @staticmethod
+    def _resolve[T](future: asyncio.Future[T] | None, reply: T) -> None:
+        if future is not None and not future.done():
+            future.set_result(reply)
 
-    def _record_invoked_handle(self, call_id: str, handle: str, state: object) -> None:
-        if isinstance(state, dict):
-            self._mirrors[handle] = dict(state)
+    def _record_invoked_handle(
+        self, call_id: str, handle: str, state: MirrorState | None
+    ) -> None:
+        if state is not None:
+            self._mirrors[handle] = state
         placeholder = self._placeholders.get(call_id)
         if placeholder is not None:
             placeholder.bind_handle(handle)
             self._refs[handle] = placeholder
-        if isinstance(state, dict) and "job" in state:
+        if state is not None and "job" in state:
             _report_live()
 
-    def _resolve_pending(self, call_id: str, payload: dict[str, object]) -> None:
-        future = self._pending.get(call_id)
-        if future is not None and not future.done():
-            future.set_result(payload)
-
-    def _resolve_handshake(self, payload: dict[str, object]) -> None:
-        if self._handshake is not None and not self._handshake.done():
-            self._handshake.set_result(payload)
-
-    def _record_mirror(self, handle: str, payload: dict[str, object]) -> None:
+    def _record_mirror(self, handle: str, payload: MirrorState) -> None:
         self._mirrors[handle] = payload
         if "job" in payload:
             _report_live()
@@ -584,7 +547,7 @@ class RemoteConnection:
 
     def _dispatch(self, frame: RemoteMessage) -> None:
         if frame["type"] == "job_list" or frame["type"] == "job_read":
-            self._resolve_view(frame["id"], dict(frame))
+            self._resolve(self._views.get(frame["id"]), frame)
             return
         self._used_at = loop.time()
         if (
@@ -592,21 +555,17 @@ class RemoteConnection:
             or frame["type"] == "introspected"
             or frame["type"] == "job_stop"
         ):
-            if (
-                frame["type"] == "invoked"
-                and frame.get("ok") is True
-                and "handle" in frame
-            ):
+            if frame["type"] == "invoked" and frame["ok"] and "handle" in frame:
                 self._record_invoked_handle(
-                    frame["id"], str(frame["handle"]), frame.get("state")
+                    frame["id"], frame["handle"], frame.get("state")
                 )
-            self._resolve_pending(frame["id"], dict(frame))
-        elif frame["type"] in ("ready", "startup_error"):
-            self._resolve_handshake(dict(frame))
+            self._resolve(self._pending.get(frame["id"]), frame)
+        elif frame["type"] == "ready" or frame["type"] == "startup_error":
+            self._resolve(self._handshake, frame)
         elif frame["type"] == "call":
             _ = loop.create_task(self._relay(frame))
         elif frame["type"] == "mirror":
-            self._record_mirror(frame["handle"], dict(frame))
+            self._record_mirror(frame["handle"], frame)
         elif frame["type"] == "job_start":
             self._dispatch_job_start(
                 frame["id"],
@@ -635,11 +594,11 @@ class RemoteConnection:
             else:
                 value = await host_call(frame["method"], frame["args"])
             reply: dict[str, object] = {"ok": True, "value": value}
-        except _STATE.host_error as error:
+        except _STATE.api.HostError as error:
             reply = {
                 "ok": False,
-                "code": getattr(error, "code", "host"),
-                "message": str(getattr(error, "message", error)),
+                "code": error.code,
+                "message": str(error),
             }
         except Exception as error:  # noqa: BLE001 -- daemon answer must always be returned as a reply
             reply = {
@@ -738,12 +697,14 @@ class RemoteConnection:
         while True:
             try:
                 await self._wake({"key": posted, "jobs": facts})
-            except Exception as error:  # noqa: BLE001 -- notice delivery retries transient host errors and stops otherwise
+            except _STATE.api.HostError as error:
                 # The host route may not be up yet; anything else means the
                 # daemon is gone, or the session is shutting down.
-                if getattr(error, "code", "") not in ("not_found", "unknown"):
+                if error.code not in ("not_found", "unknown"):
                     return
                 await asyncio.sleep(NOTICE_RETRY)
+            except OSError, RuntimeError, ValueError:
+                return
             else:
                 return
 
@@ -771,7 +732,7 @@ class RemoteConnection:
         self._require_open()
         call_id = secrets.token_hex(16)
         reference = RemoteRef(
-            self, call_id=call_id, label=label or name, cell=_current_cell()
+            self, call_id=call_id, label=label or name, cell=_STATE.api.cell()
         )
         try:
             frame = self._frame(name, handle, pending, args, kwargs)
@@ -812,17 +773,7 @@ class RemoteConnection:
             return
         for key in [key for key, held in self._unsent.items() if held is frame]:
             del self._unsent[key]
-        then = frame.get("then")
-        if isinstance(then, list):
-            for entry in then:
-                if isinstance(entry, dict) and isinstance(
-                    entry_id := entry.get("id"), str
-                ):
-                    waiting = self._pending.get(entry_id)
-                    if waiting is not None and not waiting.done():
-                        waiting.set_exception(
-                            RemoteLost("the call it follows was never sent")
-                        )
+        self._fail_chained_calls(frame, "the call it follows was never sent")
 
     async def invoke(
         self,
@@ -893,21 +844,15 @@ class RemoteConnection:
             self._placeholders[call_id] = placeholder
 
     def _fail_chained_calls(
-        self, frame: dict[str, object], error: BaseException
+        self, frame: dict[str, object], why: str, error: BaseException | None = None
     ) -> None:
         then = frame.get("then")
-        if not isinstance(then, list):
-            return
-        for entry in then:
-            if not isinstance(entry, dict):
-                continue
-            entry_id = entry.get("id")
-            if not isinstance(entry_id, str):
-                continue
-            waiting = self._pending.get(entry_id)
+        for entry in then if isinstance(then, list) else []:
+            entry_id = entry.get("id") if isinstance(entry, dict) else None
+            waiting = self._pending.get(entry_id) if isinstance(entry_id, str) else None
             if waiting is not None and not waiting.done():
                 waiting.set_exception(
-                    RemoteLost(f"the call it follows was not sent: {error}")
+                    RemoteLost(why if error is None else f"{why}: {error}")
                 )
 
     async def _exchange(
@@ -931,7 +876,9 @@ class RemoteConnection:
                 try:
                     await self._send(frame)
                 except BaseException as error:
-                    self._fail_chained_calls(frame, error)
+                    self._fail_chained_calls(
+                        frame, "the call it follows was not sent", error
+                    )
                     raise
             try:
                 reply = await asyncio.wait_for(future, timeout)
@@ -949,32 +896,27 @@ class RemoteConnection:
             self._placeholders.pop(call_id, None)
             if self._unsent.get(call_id) is frame and frame is not None:
                 del self._unsent[call_id]
+        if reply["type"] != "invoked":
+            raise RemoteError("expected invoked reply")
         return self._result(reply, placeholder)
 
-    def _result(
-        self, reply: dict[str, object], placeholder: RemoteRef | None = None
-    ) -> object:
+    def _result(self, reply: Invoked, placeholder: RemoteRef | None = None) -> object:
         """One reply into a value or a reference, or the error it names."""
-        if reply.get("ok") is not True:
-            raw_error = reply.get("error")
-            error = raw_error if isinstance(raw_error, dict) else {}
+        if not reply["ok"]:
+            error = reply["error"]
             if reply.get("cancelled"):
-                raise RemoteCancelled(str(error.get("evalue", "cancelled remotely")))
-            raw_tb = error.get("traceback")
-            tb = [str(line) for line in raw_tb] if isinstance(raw_tb, list) else []
+                raise RemoteCancelled(error["evalue"])
             raise RemoteExecutionError(
-                str(error.get("ename", "RemoteError")),
-                str(error.get("evalue", "")),
-                tb,
+                error["ename"], error["evalue"], error["traceback"]
             )
         encoded = reply.get("value")
         if "handle" in reply:
-            handle = str(reply["handle"])
+            handle = reply["handle"]
             reference = (
                 placeholder if placeholder is not None else self._refs.get(handle)
             )
             if reference is None:
-                reference = RemoteRef(self, cell=_current_cell())
+                reference = RemoteRef(self, cell=_STATE.api.cell())
             reference.accept_result(handle, encoded)
             self._refs[handle] = reference
             return reference
@@ -1015,14 +957,16 @@ class RemoteConnection:
         if self.degraded is not None:
             return {"names": ["run"], "handles": [], "degraded": str(self.degraded)}
         call_id = secrets.token_hex(16)
-        future: asyncio.Future[dict[str, object]] = loop.create_future()
+        future: asyncio.Future[PendingReply] = loop.create_future()
         self._pending[call_id] = future
         await self._send({"type": "introspect", "id": call_id})
         try:
             frame = await asyncio.wait_for(future, CONNECT_TIMEOUT)
         finally:
             self._pending.pop(call_id, None)
-        return {"names": frame.get("names", []), "handles": frame.get("handles", [])}
+        if frame["type"] != "introspected":
+            raise RemoteError("expected introspected reply")
+        return {"names": frame["names"], "handles": frame["handles"]}
 
     async def stop_job(self, job_id: str) -> dict[str, object]:
         """Stop a background job running on the remote kernel."""
@@ -1031,11 +975,13 @@ class RemoteConnection:
                 "ok": False,
                 "error": "the remote kernel is closed or degraded",
             }
-        future: asyncio.Future[dict[str, object]] = loop.create_future()
+        future: asyncio.Future[PendingReply] = loop.create_future()
         self._pending[job_id] = future
         try:
             await self._send({"type": "job_stop", "id": job_id})
             reply = await asyncio.wait_for(future, 15.0)
+            if reply["type"] != "job_stop":
+                raise RemoteError("expected job_stop reply")
             return {
                 "ok": reply.get("ok") is True,
                 **({"error": reply["error"]} if "error" in reply else {}),
@@ -1068,11 +1014,11 @@ class RemoteConnection:
             and "job" in self._mirrors[h]
         }
 
-    async def _ask_book(self, request: dict[str, object]) -> dict[str, object]:
+    async def _ask_book(self, request: Mapping[str, object]) -> JobViewReply:
         """The remote kernel's answer to a `job_list` or `job_read`, refused
         after VIEW_TIMEOUT so a slow or dead link never holds the daemon's ask."""
         view = secrets.token_hex(16)
-        future: asyncio.Future[dict[str, object]] = loop.create_future()
+        future: asyncio.Future[JobViewReply] = loop.create_future()
         self._views[view] = future
         try:
             async with asyncio.timeout(VIEW_TIMEOUT):
@@ -1094,9 +1040,9 @@ class RemoteConnection:
         try:
             reply = await self._ask_book({"type": "job_list"})
         except Exception:  # noqa: BLE001 -- fall back to locally tracked live jobs
-            reply = {}
-        listed = reply.get("jobs")
-        if reply.get("ok") is not True or not isinstance(listed, list):
+            reply = None
+        listed = reply.get("jobs") if reply and reply["ok"] else None
+        if not isinstance(listed, list):
             return [
                 _live_record(job, cells.get(job["id"])) for job in self._live.values()
             ]
@@ -1106,7 +1052,7 @@ class RemoteConnection:
             if job.get("kind", "command") == "command"
         ]
 
-    async def read_job(self, request: dict[str, object]) -> dict[str, object] | None:
+    async def read_job(self, request: JobRead) -> dict[str, object] | None:
         """A page of a job this host started, or None for another's."""
         if (
             self.closed
@@ -1159,9 +1105,7 @@ class RemoteConnection:
         sampled at `fps` frames a second when given. The remote kernel has no
         cell of its own to carry one, so the bytes come here over the control
         connection."""
-        if _STATE.attach_media is None:
-            raise RemoteError("this kernel cannot attach images or clips")
-        return _STATE.attach_media(await self._attachment(source, timeout), fps)
+        return _STATE.api.attach_media(await self._attachment(source, timeout), fps)
 
     show_image = show_media
 
@@ -1263,7 +1207,7 @@ class RemoteConnection:
                 self,
                 argv,
                 timeout,
-                cell=_current_cell(),
+                cell=_STATE.api.cell(),
                 cwd=cwd,
                 env=env,
                 stdin=stdin,
@@ -1300,7 +1244,7 @@ class RemoteConnection:
                 self,
                 ["bash", "-c", script],
                 timeout,
-                cell=_current_cell(),
+                cell=_STATE.api.cell(),
                 cwd=cwd,
                 env=env,
                 stdin=stdin,
@@ -1532,7 +1476,7 @@ def _live_record(job: LiveJob, cell: str | None) -> dict[str, object]:
     }
 
 
-async def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
+async def view_jobs(request: JobList | JobRead) -> dict[str, object] | None:
     """The daemon's `job_list` and `job_read` for jobs on other hosts: the
     commands run here in ssh command mode, and each remote kernel's own book."""
     kernels = [c for c in connections if not c.closed and c.degraded is None]
@@ -1543,7 +1487,6 @@ async def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
             "jobs": [*_STATE.command_jobs.records(), *[*b for b in books]],
         }
     job_id = request["job"]
-    assert isinstance(job_id, str)
     if (page := _STATE.command_jobs.read(job_id, request)) is not None:
         return page
     for connection in kernels:
@@ -1564,23 +1507,13 @@ def cell_jobs(cell: str) -> list[tuple[str, str]]:
 
 def setup(api: PythonApi) -> dict[str, object]:
     global loop, host_call
-    _STATE.settings_call = api.host_now
     loop, host_call = api.loop, api.host
-    _STATE.host_error = api.HostError
+    _STATE.api = api
     _STATE.command_jobs = CommandJobs(api, _report_live)
-    _STATE.send_frame = api.send
-    _STATE.attach_media = api.attach_media
     _STATE.session_modules = list(api.modules)
     api.on_shutdown(Remote.close_all)
-    if api.owns_resources is not None:
-        api.owns_resources(
-            lambda: any(not connection.closed for connection in connections)
-        )
-    if api.on_stop_job is not None:
-        api.on_stop_job(stop_remote_job)
-    if api.on_job_view is not None:
-        api.on_job_view(view_jobs)
-    _STATE.current_cell = api.cell
-    if api.on_cell_jobs is not None:
-        api.on_cell_jobs(cell_jobs)
+    api.owns_resources(lambda: any(not connection.closed for connection in connections))
+    api.on_stop_job(stop_remote_job)
+    api.on_job_view(view_jobs)
+    api.on_cell_jobs(cell_jobs)
     return {"remote": remote, "RemoteError": RemoteError}

@@ -18,12 +18,15 @@ import (
 	"albedo/cli/internal/tui/screens/settings/forms"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type customProvider struct {
 	// Agent makes the row an external agent's: the form starts from it and
 	// asks for no endpoint or key, since the agent signs in by itself.
-	Agent         *config.Agent
+	Agent *config.Agent
+	// AgentSignIn is what a person does to sign in to the agent by hand.
+	AgentSignIn   string
 	ID            string
 	Label         string
 	Detail        string
@@ -44,9 +47,20 @@ type customProvider struct {
 	// Optional lets the base url and api key stay blank, so the extension
 	// falls back to the daemon host's own environment.
 	Optional bool
+	// NoChat saves a profile that only scores lines or embeds text. It never
+	// becomes the default, needs no protocol, and may have no key.
+	NoChat bool
 }
 
 var customProviders = []customProvider{
+	{
+		ID:            albedoRow,
+		Label:         "albedo",
+		Detail:        "another albedo's models",
+		Extension:     albedoProvider,
+		DefaultName:   "albedo",
+		FixedProtocol: "responses",
+	},
 	{
 		ID:            "add-anthropic-api",
 		Label:         "Anthropic-compatible",
@@ -85,6 +99,15 @@ var customProviders = []customProvider{
 		Optional:      true,
 	},
 	{
+		ID:            "add-nexus",
+		Label:         "Fireworks",
+		Detail:        "router models with ultrafast, spot and flex tiers",
+		Extension:     "nexus",
+		DefaultName:   "nexus",
+		DefaultURL:    "https://api.fireworks.ai/inference/v1",
+		FixedProtocol: "responses",
+	},
+	{
 		ID:            "add-perplexity",
 		Label:         "Perplexity",
 		Detail:        "agent API and web search",
@@ -120,6 +143,16 @@ var customProviders = []customProvider{
 		DefaultName:   "anthropic",
 		FixedProtocol: "chat_completions",
 		FixedEndpoint: true,
+	},
+	{
+		ID:            "add-stencil",
+		Label:         "Stencil",
+		Detail:        "picks the lines that answer a question; no chat",
+		Extension:     "stencil",
+		DefaultName:   "stencil",
+		DefaultURL:    "https://cloud.stencil.so/v1",
+		FixedProtocol: "chat_completions",
+		NoChat:        true,
 	},
 	{
 		ID:            "add-bedrock",
@@ -185,18 +218,38 @@ var customProviders = []customProvider{
 		DefaultURL: "https://api.openai.com/v1",
 	},
 	{
+		ID:            "add-embeddings",
+		Label:         "Embedding server",
+		Detail:        "an OpenAI-compatible endpoint that only embeds",
+		Extension:     "openai",
+		DefaultName:   "embeddings",
+		FixedProtocol: "chat_completions",
+		NoChat:        true,
+	},
+	{
 		ID:            "add-agy",
 		Label:         "Antigravity",
-		Detail:        antigravityBlurb,
+		Detail:        "Gemini and Claude models",
 		Extension:     "acp",
 		DefaultName:   "agy",
 		FixedProtocol: "responses",
 		Agent:         &config.Agent{Command: []string{"agy", "acp"}, Flavor: config.AgentAntigravity},
+		AgentSignIn:   "run `agy login`",
 	},
 	{
-		ID:            "add-acp",
+		ID:            "add-omp",
+		Label:         "omp",
+		Detail:        "the oh-my-pi coding agent",
+		Extension:     "acp",
+		DefaultName:   "omp",
+		FixedProtocol: "responses",
+		Agent:         &config.Agent{Command: []string{"omp", "acp"}, Flavor: config.AgentOhMyPi},
+		AgentSignIn:   "run `omp` and use `/login`",
+	},
+	{
+		ID:            otherAgentRow,
 		Label:         "Other ACP agent",
-		Detail:        otherAgentBlurb,
+		Detail:        "any CLI that speaks the Agent Client Protocol",
 		Extension:     "acp",
 		DefaultName:   "agent",
 		FixedProtocol: "responses",
@@ -242,7 +295,7 @@ func (p customProvider) facts() []loginFact {
 // draft is a new profile as this row starts it: its extension, API, default
 // endpoint and protocol.
 func (p customProvider) draft() config.Settings {
-	draft := config.Settings{Extension: p.Extension, API: p.FixedAPI, BaseURL: p.DefaultURL, Protocol: cmp.Or(p.FixedProtocol, p.DefaultProtocol, "responses")}
+	draft := config.Settings{Extension: p.Extension, API: p.FixedAPI, BaseURL: p.DefaultURL, Protocol: cmp.Or(p.FixedProtocol, p.DefaultProtocol, "responses"), NoChat: p.NoChat}
 	if p.Agent != nil {
 		agent := *p.Agent
 		draft.Agent = &agent
@@ -257,6 +310,29 @@ func customProviderByID(id string) (customProvider, bool) {
 		}
 	}
 	return customProvider{}, false
+}
+
+// knownAgents are the rows of the agents the daemon starts in a way of their
+// own, one for each flavor.
+func knownAgents() []customProvider {
+	var known []customProvider
+	for _, p := range customProviders {
+		if p.Agent != nil && p.Agent.Flavor != "" {
+			known = append(known, p)
+		}
+	}
+	return known
+}
+
+// agentLabel is what the clients call an agent of flavor, or "other" for one
+// with none.
+func agentLabel(flavor string) string {
+	for _, p := range knownAgents() {
+		if p.Agent.Flavor == flavor {
+			return p.Label
+		}
+	}
+	return cmp.Or(flavor, "other")
 }
 
 // customFor finds the api-key provider row for an extension, the first row
@@ -278,12 +354,12 @@ func (m *Model) custom() (customProvider, bool) {
 
 func (m *Model) optionalKey() bool {
 	p, _ := m.custom()
-	return p.Optional
+	return p.Optional || m.Draft.NoChat
 }
 
 func (m *Model) isFixedProtocol() bool {
 	p, ok := m.custom()
-	return ok && p.FixedProtocol != ""
+	return ok && p.FixedProtocol != "" || m.Draft.NoChat
 }
 
 // askEndpoint asks for the base url, or straight for the api key when the
@@ -319,13 +395,13 @@ func (m *Model) askAPIKey() tea.Cmd {
 func (m *Model) askProject() tea.Cmd {
 	m.Step = StepProject
 	m.TextInput.Placeholder = "blank: GOOGLE_VERTEX_PROJECT"
-	return m.promptInput(deref(m.Draft.Project), false)
+	return m.promptInput(chrome.Text(m.Draft.Project), false)
 }
 
 func (m *Model) askLocation() tea.Cmd {
 	m.Step = StepLocation
 	m.TextInput.Placeholder = "blank: GOOGLE_VERTEX_LOCATION"
-	return m.promptInput(deref(m.Draft.Location), false)
+	return m.promptInput(chrome.Text(m.Draft.Location), false)
 }
 
 // optionalText is the pointer a profile stores for a field left blank or set.
@@ -334,13 +410,6 @@ func optionalText(value string) *string {
 		return nil
 	}
 	return &value
-}
-
-func deref(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 func (m *Model) advanceToModels() tea.Cmd {
@@ -367,7 +436,7 @@ func (m *Model) useProfile(name string, settings config.Settings) tea.Cmd {
 		m.Status = "provider is disabled; press ctrl+t to enable it"
 		return nil
 	}
-	if login, ok := m.signInFor(settings.Extension); ok && ((browserOnly(settings.Extension) && hasKey(settings)) || (!hasKey(settings) && m.signedOut(settings.Extension))) {
+	if login, ok := m.signInFor(settings.Extension); ok && ((daemon.SignInOnly(settings.Extension) && hasKey(settings)) || (!hasKey(settings) && m.signedOut(settings.Extension))) {
 		m.Name, m.Draft = name, settings
 		return m.startSignIn(login)
 	}
@@ -432,9 +501,6 @@ func (m *Model) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
 	conn, ctx := m.Conn, m.readCtx
 	return func() tea.Msg {
 		note := ""
-		if conn == nil {
-			return loginModelsLoadedMsg{Note: "Could not load the models.dev catalog. Enter a model ID manually.", Gen: gen}
-		}
 		models, err := daemon.ListModels(ctx, conn, ext, endpoint)
 		names := make([]string, len(models))
 		for i, model := range models {
@@ -451,54 +517,60 @@ func (m *Model) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
 }
 
 // saveProviderCmd saves the profile and optional key through the daemon and
-// makes it the default, or, editing, saves it as it is and lists again.
+// makes it the default. Editing one, or adding one that cannot chat, saves it
+// and lists again.
 func (m *Model) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
-	conn, stale, etag, gen := m.Conn, m.profilesStale, m.Profiles.ETag, m.Generation
-	if m.Editing {
-		return m.reloadCmd(func(ctx context.Context) error {
-			validated, err := settings.Validate()
+	conn, stale, previous, gen := m.Conn, m.profilesStale, m.Profiles.ETag, m.Generation
+	editing := m.Editing
+	save := func(ctx context.Context) (config.Settings, error) {
+		etag := previous
+		if stale {
+			profiles, err := daemon.ProviderProfiles(ctx, conn)
 			if err != nil {
-				return err
+				return settings, err
 			}
-			if browserOnly(validated.Extension) {
-				return daemon.SaveSignedInProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag), false)
-			}
-			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag))
+			etag = profiles.ETag
+		}
+		var validated config.Settings
+		var err error
+		if editing {
+			validated, err = settings.Validate()
+		} else {
+			validated, err = withKeyAccount(ctx, conn, name, settings)
+		}
+		if err != nil {
+			return validated, err
+		}
+		return validated, daemon.SaveProvider(ctx, conn, name, validated, etag, !editing && !settings.NoChat)
+	}
+	if editing || settings.NoChat {
+		return m.reloadCmd(func(ctx context.Context) error {
+			_, err := save(ctx)
+			return err
 		})
 	}
 	return func() tea.Msg {
-		validated, err := settings.Validate()
-		if err != nil {
-			return providerSavedMsg{Gen: gen, Name: name, Settings: settings, Err: err}
-		}
-		if validated.APIKey != "" && keyAccountExtensions[validated.Extension] {
-			account, saveErr := daemon.PutKeyAccount(context.Background(), conn, validated.Extension, validated.BaseURL, validated.APIKey, name)
-			if saveErr != nil {
-				return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: saveErr}
-			}
-			validated.AccountID = &account.ID
-			validated.APIKey = ""
-		}
-		current := resolveProvidersETag(context.Background(), conn, stale, etag)
-		if browserOnly(validated.Extension) {
-			err = daemon.SaveSignedInProvider(context.Background(), conn, name, validated, current, true)
-		} else {
-			err = daemon.SaveAndSelectProvider(context.Background(), conn, name, validated, current)
-		}
+		validated, err := save(context.Background())
 		return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
 	}
 }
 
-// resolveProvidersETag is the profiles version a save names: the one this screen
-// read, or, once that is known to be old, the daemon's current one. It runs
-// in the save's command.
-func resolveProvidersETag(ctx context.Context, conn *daemon.Connection, stale bool, etag string) string {
-	if stale {
-		if profiles, err := daemon.ProviderProfiles(ctx, conn); err == nil {
-			return profiles.ETag
-		}
+// withKeyAccount validates settings and moves a new key into an account when
+// the extension keeps its keys there.
+func withKeyAccount(ctx context.Context, conn *daemon.Connection, name string, settings config.Settings) (config.Settings, error) {
+	validated, err := settings.Validate()
+	if err != nil {
+		return settings, err
 	}
-	return etag
+	if validated.APIKey != "" && keyAccountExtensions[validated.Extension] {
+		account, err := daemon.PutKeyAccount(ctx, conn, validated.Extension, validated.BaseURL, validated.APIKey, name)
+		if err != nil {
+			return validated, err
+		}
+		validated.AccountID = &account.ID
+		validated.APIKey = ""
+	}
+	return validated, nil
 }
 
 // agentForm sets up how a profile starts the external agent that runs its
@@ -516,7 +588,7 @@ type agentForm struct {
 	Models []string
 	// Name is the profile; Editing says it is saved already.
 	Name string
-	// Flavor is config.AgentAntigravity, or empty for any other agent.
+	// Flavor is a known agent's, or empty for any other agent.
 	Flavor string
 	// Fallback is the profile chosen from Fallbacks, or empty for none.
 	Fallback  string
@@ -546,7 +618,7 @@ var agentFields = []string{agentCommand, agentKind, agentEnv, agentFallback}
 
 // agentSignIn says where an agent's credentials come from, since no step
 // of the form asks for any.
-const agentSignIn = "The agent keeps its own sign-in, and albedo keeps no key or account for it. Saving asks the agent which models it has. One that is not signed in opens its sign-in in a browser on the daemon's machine. " + agentSecrets
+const agentSignIn = "The agent keeps its own sign-in, and albedo keeps no key or account for it. Saving asks the agent which models it has. One that is not signed in may open its sign-in in a browser on the daemon's machine. " + agentSecrets
 
 // agentEditing is agentSignIn for a saved setup, whose form saves without
 // asking the agent anything.
@@ -599,12 +671,10 @@ func (f *agentForm) update(msg tea.Msg) (submit bool, cmd tea.Cmd) {
 	}
 	switch f.current() {
 	case agentKind:
-		if forms.IsToggleKey(msg) {
-			f.Flavor = map[string]string{"": config.AgentAntigravity, config.AgentAntigravity: ""}[f.Flavor]
-		}
+		f.Flavor = cycled(msg, agentFlavors(), f.Flavor)
 		return false, nil
 	case agentFallback:
-		f.cycleFallback(msg)
+		f.Fallback = cycled(msg, append([]string{""}, f.Fallbacks...), f.Fallback)
 		return false, nil
 	}
 	input := f.Inputs[f.current()]
@@ -613,19 +683,46 @@ func (f *agentForm) update(msg tea.Msg) (submit bool, cmd tea.Cmd) {
 	return false, cmd
 }
 
-// cycleFallback steps through no fallback and each profile that can be one.
-func (f *agentForm) cycleFallback(msg tea.Msg) {
+// agentFlavors are the kinds of agent the form offers, the empty one last.
+func agentFlavors() []string {
+	var flavors []string
+	for _, p := range knownAgents() {
+		flavors = append(flavors, p.Agent.Flavor)
+	}
+	return append(flavors, "")
+}
+
+// cycled is the choice a key moves to from current: the next one for right
+// and space, the previous for left, and current for any other key.
+func cycled(msg tea.Msg, choices []string, current string) string {
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
-		return
+		return current
 	}
 	step := map[string]int{"left": -1, "right": 1, "space": 1}[key.String()]
 	if step == 0 {
-		return
+		return current
 	}
-	choices := append([]string{""}, f.Fallbacks...)
-	at := max(0, slices.Index(choices, f.Fallback))
-	f.Fallback = choices[(at+step+len(choices))%len(choices)]
+	at := max(0, slices.Index(choices, current))
+	return choices[(at+step+len(choices))%len(choices)]
+}
+
+// kinds lists the kinds of agent with the chosen one marked, or that one
+// alone when they do not fit width.
+func (f *agentForm) kinds(width int) string {
+	chosen := "‹" + agentLabel(f.Flavor) + "›"
+	var labels []string
+	for _, flavor := range agentFlavors() {
+		if flavor == f.Flavor {
+			labels = append(labels, chosen)
+		} else {
+			labels = append(labels, agentLabel(flavor))
+		}
+	}
+	if all := strings.Join(labels, "  "); ansi.StringWidth(all) <= width {
+		return all
+	}
+	return chosen
 }
 
 // agent is the form as a profile's agent, or what is wrong with an answer.
@@ -663,6 +760,7 @@ func (f *agentForm) agent() (config.Agent, error) {
 
 // view is the form's rows and, beneath them, where the agent signs in.
 func (f *agentForm) view(width int, pick *terminalui.RowPick) []string {
+	const pad = 13
 	f.Fit(width - 16)
 	title := "add agent setup"
 	if f.Editing {
@@ -673,7 +771,7 @@ func (f *agentForm) view(width int, pick *terminalui.RowPick) []string {
 		var value string
 		switch key {
 		case agentKind:
-			value = map[string]string{config.AgentAntigravity: "‹Antigravity›  other", "": " Antigravity  ‹other›"}[f.Flavor]
+			value = f.kinds(width - pad - 2)
 		case agentFallback:
 			value = "‹" + cmp.Or(f.Fallback, "none") + "›"
 			if len(f.Fallbacks) == 0 {
@@ -681,10 +779,6 @@ func (f *agentForm) view(width int, pick *terminalui.RowPick) []string {
 			}
 		default:
 			value = f.Inputs[key].View()
-		}
-		pad := 13
-		if key == agentKind && f.Flavor == "" {
-			pad = 12
 		}
 		pick.Row(len(rows), i, f.Focus)
 		rows = append(rows, forms.Row(i == f.Focus, key, pad, value, width))
@@ -711,8 +805,11 @@ func (f *agentForm) footer(render chrome.FooterRenderer, width int) string {
 	case agentCommand:
 		note = "the program and its arguments"
 	case agentKind:
-		own = []chrome.Hint{{Key: chrome.HorizontalKeys, Does: "Antigravity or other"}}
-		note = "agy takes albedo's prompt for its own"
+		own = []chrome.Hint{{Key: chrome.HorizontalKeys, Does: "choose"}}
+		note = "albedo's python replaces its own tools"
+		if f.Flavor == "" {
+			note = "any other agent keeps its own tools"
+		}
 	case agentEnv:
 		note = "optional · KEY=$VAR reads the daemon's VAR"
 	case agentFallback:
@@ -806,11 +903,11 @@ func (m *Model) handleAgentEnquiry(msg agentEnquiryMsg) (Model, tea.Cmd) {
 	case msg.Err != nil:
 		return m.agentUnasked(msg.Err.Error())
 	case enquiry.Running():
-		m.AgentWaiting = enquiry.Message
+		m.AgentWaiting = chrome.Text(enquiry.Message)
 		gen := msg.Gen
 		return *m, tea.Tick(signInPollInterval, func(time.Time) tea.Msg { return agentEnquiryPollMsg{Gen: gen} })
 	case enquiry.State != "answered":
-		return m.agentUnasked(cmp.Or(enquiry.Message, "the agent was not asked"))
+		return m.agentUnasked(cmp.Or(chrome.Text(enquiry.Message), "the agent was not asked"))
 	}
 	ids := make([]string, len(enquiry.Models))
 	m.CatalogNames = make(map[string]string, len(enquiry.Models))
@@ -906,7 +1003,7 @@ func (m *Model) agentFooter(render chrome.FooterRenderer, width int) string {
 func agentFacts(agent config.Agent) []loginFact {
 	facts := []loginFact{{"agent", forms.JoinCommand(agent.Command[0], agent.Command[1:])}, {"signs in", "by itself"}}
 	if agent.Flavor != "" {
-		facts = append(facts, loginFact{"kind", agent.Flavor})
+		facts = append(facts, loginFact{"kind", agentLabel(agent.Flavor)})
 	}
 	if agent.Mode != "" {
 		facts = append(facts, loginFact{"mode", agent.Mode})

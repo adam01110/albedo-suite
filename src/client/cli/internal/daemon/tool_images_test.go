@@ -63,6 +63,19 @@ func TestToolImagesReadVersionedReference(t *testing.T) {
 	}
 }
 
+// Images may be larger than the 1 MiB every other answer is held to.
+func TestToolImagesReadPastTheJSONLimit(t *testing.T) {
+	want := bytes.Repeat([]byte{'x'}, 2*responseBytes)
+	conn := controlledConnection(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(want)
+	})
+	data, err := NewChatClient(conn, "s").ReadImage(t.Context(), ImageMetadata{Bytes: len(want), Reference: "/sessions/s/history/42/image-0"})
+	if err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("read %d of %d bytes: %v", len(data), len(want), err)
+	}
+}
+
 func TestToolImagesRejectForeignAndMalformedReferencesBeforeRequest(t *testing.T) {
 	conn := controlledConnection(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected read %s", r.URL) })
 	for _, ref := range []string{"https://evil.test/x", "//evil.test/x", "/sessions/other/history/e/image-0", "/sessions/s/history/../image-0", "/sessions/s/history/e/result", "/sessions/s/history/e/image-0?x=1", "/sessions/s/history/e/image-0?v=abc", "/sessions/s/history/e/image-0?v=" + testImageVersion + "&x=1", "/sessions/s/history/e/image-0?v=" + testImageVersion + "&v=" + testImageVersion, "/sessions/s/history/e/image-0#x", "/sessions/s/history/e%2ff/image-0", "/sessions/s/history/e/image-0/extra"} {

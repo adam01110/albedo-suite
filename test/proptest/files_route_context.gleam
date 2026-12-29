@@ -9,11 +9,11 @@
 //// stand in for the behaviour under test.
 
 import albedo/kernel/resources
-import albedo/session/command_state
-import albedo/session/family as daemon_family
-import albedo/session/inbox
-import albedo/session/session_control
-import albedo/storage/mail
+import albedo/records/storage/inbox
+import albedo/records/storage/mail
+import albedo/records/storage/sessions/family as daemon_family
+import albedo/runtime/services/command_state
+import albedo/runtime/services/session_control
 import albedo/workspace/worktree
 import albedo_sdk/host
 import albedo_sdk/peers
@@ -35,27 +35,30 @@ pub fn context(
   workspace: String,
 ) -> host.Context {
   host.Context(
-    inbox.extension_inbox(),
-    mail.letters(),
-    session,
-    workspace,
-    [],
-    worktree.capability([], []),
-    [],
-    fn(_) { Nil },
-    fn(_, _, _) { Error("property tests read no shell output") },
-    fn(_, _, _) { Error("property tests send no mail") },
-    fn(_, _, _) { Ok(None) },
-    daemon_family.correspondents(ledger),
-    command_state.context(session),
-    session_control.call,
-    fn(_, _) { Error("property tests stage no media") },
-    resources.capability(),
-    worktree.origins(),
-    peers.empty(),
-    fn(_, _, _) { Nil },
-    storage.host(ledger),
-    fn() { Error(Nil) },
+    inbox: inbox.extension_inbox(),
+    letters: mail.letters(),
+    session:,
+    workspace:,
+    searches: [],
+    worktrees: worktree.capability([], []),
+    imagegens: [],
+    progress: fn(_) { Nil },
+    read_shell_output: fn(_, _, _) {
+      Error("property tests read no shell output")
+    },
+    send_mail: fn(_, _, _) { Error("property tests send no mail") },
+    ask_moved: fn(_, _, _) { Ok(None) },
+    correspondents: daemon_family.correspondents(ledger),
+    session_state: command_state.context(session),
+    control: session_control.call,
+    stage_media: fn(_, _) { Error("property tests stage no media") },
+    kernel_resources: resources.capability(),
+    origins: worktree.origins(),
+    peers: peers.empty(),
+    invalidate: fn(_, _, _) { Nil },
+    storage: storage.host(ledger),
+    intake_port: fn() { Error(Nil) },
+    finders: fn() { Error("property tests score no lines") },
   )
 }
 

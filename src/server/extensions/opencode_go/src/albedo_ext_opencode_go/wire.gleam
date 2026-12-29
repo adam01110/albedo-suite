@@ -315,7 +315,6 @@ fn stream_chat(
   request: Request,
   on_event: fn(types.Event) -> types.Control,
 ) -> Result(types.Turn, Error) {
-  use _ <- result.try(validate(client))
   use prepared <- result.try(albedo_openai.encode_request(
     client.connection,
     request,

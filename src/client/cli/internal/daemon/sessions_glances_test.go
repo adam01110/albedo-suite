@@ -14,7 +14,7 @@ func TestSuiteGlancesListMCPBelowSkills(t *testing.T) {
 		wire = append(wire, protocol.Glance{Title: title})
 	}
 	var titles []string
-	for _, glance := range glancesValue(wire) {
+	for _, glance := range sortedGlances(wire) {
 		titles = append(titles, glance.Title)
 	}
 	want := []string{"active work", "scheduled", "skills", "mcp", "tasks"}
@@ -38,7 +38,7 @@ func TestPropGlancesOrder(t *testing.T) {
 			wantTitles = append(wantTitles, title)
 		}
 		var got []string
-		for _, glance := range glancesValue(wire) {
+		for _, glance := range sortedGlances(wire) {
 			got = append(got, glance.Title)
 			if len(glance.Rows) != 1 || glance.Rows[0].Text != "row "+glance.Rows[0].ID {
 				t.Fatalf("case %d: glance %+v lost its row", i, glance)

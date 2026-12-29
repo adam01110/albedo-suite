@@ -4,6 +4,7 @@
 //// tag. Routes own their URL, authentication and headers.
 
 import albedo_anthropic/content
+import albedo_anthropic/generated/protocol as api
 import albedo_anthropic/schema
 import albedo_anthropic/thread
 import albedo_model.{
@@ -11,6 +12,7 @@ import albedo_model.{
   ToolOutput, User, UserImage,
 } as types
 import albedo_model/replay
+import albedo_model/thread as threads
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -52,17 +54,13 @@ pub fn adaptive_thinking_fields(effort: types.Effort) -> List(#(String, Json)) {
 
 /// Bedrock Converse omits the display field from its Anthropic controls.
 pub fn adaptive_thinking(display: Option(String)) -> #(String, Json) {
-  let fields = case display {
-    Some(value) -> [#("display", json.string(value))]
-    None -> []
-  }
-  #("thinking", json.object([#("type", json.string("adaptive")), ..fields]))
+  #("thinking", api.encode_adaptive(api.Adaptive(display)))
 }
 
 pub fn output_effort(effort: types.Effort) -> #(String, Json) {
   #(
     "output_config",
-    json.object([#("effort", json.string(types.effort_name(effort)))]),
+    api.encode_output_config(api.OutputConfig(types.effort_name(effort))),
   )
 }
 
@@ -125,7 +123,7 @@ pub fn fields(
   ttl: Option(Int),
   detail_tag: Option(String),
 ) -> Result(List(#(String, Json)), Error) {
-  uploaded_prompt(request, ttl, detail_tag, inline, None)
+  attempt_fields(request, ttl, detail_tag, inline, None)
   |> result.map(fn(encoded) { encoded.1 })
 }
 
@@ -139,17 +137,19 @@ pub fn inline(_data: types.ImageData) -> Result(Json, Nil) {
   Error(Nil)
 }
 
-/// Messages fields for a route that supports threads, and the mode encoded.
+/// Encode the thread requested by the original call.
 pub fn threaded_fields(
   request: Request,
   ttl: Option(Int),
   detail_tag: Option(String),
   uploaded: Uploaded,
 ) -> Result(#(Option(types.Thread), List(#(String, Json))), Error) {
-  uploaded_prompt(request, ttl, detail_tag, uploaded, request.options.thread)
+  attempt_fields(request, ttl, detail_tag, uploaded, request.options.thread)
 }
 
-fn uploaded_prompt(
+/// Encode the thread mode for this attempt. A retry may replay the entire
+/// input even when the original request asked to continue a thread.
+pub fn attempt_fields(
   request: Request,
   ttl: Option(Int),
   detail_tag: Option(String),
@@ -160,17 +160,7 @@ fn uploaded_prompt(
     request,
     "Anthropic Messages",
   ))
-  prompt_fields(
-    request,
-    ttl,
-    detail_tag,
-    uploaded,
-    [
-      #("max_tokens", json.int(max_tokens)),
-      #("stream", json.bool(True)),
-    ],
-    mode,
-  )
+  prompt_fields(request, ttl, detail_tag, uploaded, Some(max_tokens), mode)
 }
 
 /// The fields `/messages/count_tokens` takes: what the model reads, without
@@ -179,7 +169,7 @@ pub fn count_fields(
   request: Request,
   detail_tag: Option(String),
 ) -> Result(List(#(String, Json)), Error) {
-  prompt_fields(request, None, detail_tag, inline, [], None)
+  prompt_fields(request, None, detail_tag, inline, None, None)
   |> result.map(fn(encoded) { encoded.1 })
 }
 
@@ -188,7 +178,7 @@ fn prompt_fields(
   ttl: Option(Int),
   detail_tag: Option(String),
   uploaded: Uploaded,
-  generation: List(#(String, Json)),
+  max_tokens: Option(Int),
   mode: Option(types.Thread),
 ) -> Result(#(Option(types.Thread), List(#(String, Json))), Error) {
   let ttl = case request.options.cache {
@@ -221,61 +211,56 @@ fn prompt_fields(
     ),
   )
   let #(mode, messages) =
-    thread.select(mode, messages, fn(message) { message.role == "assistant" })
-  let messages =
-    messages
-    |> list.map(fn(message) {
-      json.object([
-        #("role", json.string(message.role)),
-        #(
-          "content",
-          json.preprocessed_array(list.map(message.blocks, content.to_json)),
-        ),
-      ])
-    })
-  let fields = [
-    #("model", json.string(request.model)),
-    #("messages", json.preprocessed_array(messages)),
-    ..generation
-  ]
-  let fields = case mode {
-    Some(types.ContinueThread(_)) -> fields
-    _ -> create_fields(request, ttl, fields)
+    threads.select(mode, messages, fn(message) { message.role == "assistant" })
+  let #(tools, system) = case mode {
+    Some(types.ContinueThread(_)) -> #(None, None)
+    _ -> #(create_tools(request.tools, ttl), system_field(request, ttl))
   }
-  let fields = case request.options.tool_choice {
-    Some(types.NoTool) -> [tool_choice("none", None), ..fields]
-    Some(types.AnyTool) -> [tool_choice("any", None), ..fields]
-    Some(types.NamedTool(name)) -> [tool_choice("tool", Some(name)), ..fields]
-    _ -> fields
+  let choice = case request.options.tool_choice {
+    Some(types.NoTool) -> Some(api.ToolChoice(None, "none"))
+    Some(types.AnyTool) -> Some(api.ToolChoice(None, "any"))
+    Some(types.NamedTool(name)) -> Some(api.ToolChoice(Some(name), "tool"))
+    _ -> None
   }
-  Ok(#(mode, list.append(thread.fields(mode), fields)))
+  let fields =
+    api.encode_messages_fields(api.MessagesFields(
+      thinking: None,
+      output_config: None,
+      thread: thread.control(mode),
+      tool_choice: choice,
+      tools:,
+      system:,
+      model: request.model,
+      messages: list.map(messages, fn(message) {
+        api.Message(message.role, list.map(message.blocks, content.to_json))
+      }),
+      max_tokens:,
+      stream: option.map(max_tokens, fn(_) { True }),
+    ))
+  Ok(#(mode, fields))
 }
 
-fn create_fields(
-  request: Request,
+fn create_tools(
+  tools: List(types.Tool),
   ttl: Option(Int),
-  fields: List(#(String, Json)),
-) -> List(#(String, Json)) {
-  let fields = case system_field(request, ttl) {
-    Some(system) -> [#("system", system), ..fields]
-    None -> fields
-  }
-  case request.tools {
-    [] -> fields
-    tools -> [
-      #(
-        "tools",
-        json.preprocessed_array(
-          mark_last(tools, fn(tool, last) {
-            tool_block(tool, case last {
-              True -> ttl
-              False -> None
-            })
-          }),
-        ),
-      ),
-      ..fields
-    ]
+) -> Option(List(api.Tool)) {
+  case tools {
+    [] -> None
+    _ ->
+      Some(
+        mark_last(tools, fn(tool, last) {
+          let cache = case last {
+            True -> option.map(ttl, control)
+            False -> None
+          }
+          api.Tool(
+            tool.name,
+            tool.description,
+            schema.normalize(tool.parameters),
+            cache,
+          )
+        }),
+      )
   }
 }
 
@@ -366,16 +351,13 @@ fn input_blocks(
 pub fn native_detail(
   tag: String,
 ) -> decode.Decoder(Option(#(String, List(Dynamic)))) {
-  use kind <- decode.optional_field("type", "", decode.string)
-  case kind == tag {
+  use detail <- decode.then(api.detail_tag_decoder())
+  case option.unwrap(detail.type_, "") == tag {
     True -> {
-      use model <- decode.optional_field("model", "", decode.string)
-      use blocks <- decode.optional_field(
-        "blocks",
-        [],
-        decode.list(decode.dynamic),
+      use value <- decode.then(api.recorded_detail_decoder())
+      decode.success(
+        Some(#(option.unwrap(value.model, ""), option.unwrap(value.blocks, []))),
       )
-      decode.success(Some(#(model, blocks)))
     }
     False -> decode.success(None)
   }
@@ -429,36 +411,31 @@ fn native_matches(
 fn native_block_decoder() -> decode.Decoder(
   #(String, Option(#(String, String, Dynamic))),
 ) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
+  use block <- decode.then(api.kind_decoder())
+  case block.type_ {
     "tool_use" -> {
-      use id <- decode.field("id", decode.string)
-      use name <- decode.field("name", decode.string)
-      use input <- decode.field("input", decode.dynamic)
-      case id != "" && name != "" {
-        True -> decode.success(#("", Some(#(id, name, input))))
+      use tool <- decode.then(api.recorded_tool_decoder())
+      case tool.id != "" && tool.name != "" {
+        True -> decode.success(#("", Some(#(tool.id, tool.name, tool.input))))
         False -> decode.failure(#("", None), "native call with an identity")
       }
     }
     "thinking" -> {
-      use _ <- decode.field("thinking", decode.string)
-      use signature <- decode.field("signature", decode.string)
-      case signature != "" {
+      use thinking <- decode.then(api.recorded_thinking_decoder())
+      case thinking.signature != "" {
         True -> decode.success(#("", None))
         False -> decode.failure(#("", None), "signed thinking block")
       }
     }
     "redacted_thinking" -> {
-      use data <- decode.field("data", decode.string)
-      case data != "" {
+      use redacted <- decode.then(api.recorded_redaction_decoder())
+      case redacted.data != "" {
         True -> decode.success(#("", None))
         False -> decode.failure(#("", None), "redacted thinking data")
       }
     }
-    "text" -> {
-      use text <- decode.field("text", decode.string)
-      decode.success(#(text, None))
-    }
+    "text" ->
+      decode.map(api.recorded_text_decoder(), fn(text) { #(text.text, None) })
     _ -> decode.failure(#("", None), "native Anthropic block")
   }
 }
@@ -504,21 +481,15 @@ fn system_field(request: Request, ttl: Option(Int)) -> Option(Json) {
 /// Anthropic's cache breakpoint. Without a lease the route's own default
 /// applies, which is the five minutes every Messages route accepts; an hour
 /// is sent only where a route honours it.
-fn cache_field(mark: Option(Int)) -> List(#(String, Json)) {
-  case mark {
-    Some(seconds) -> [cache_control(seconds)]
-    None -> []
-  }
+fn control(seconds: Int) -> api.CacheControl {
+  api.CacheControl(case seconds >= 3600 {
+    True -> Some("1h")
+    False -> None
+  })
 }
 
 fn cache_control(seconds: Int) -> #(String, Json) {
-  #(
-    "cache_control",
-    json.object(case seconds >= 3600 {
-      True -> [#("type", json.string("ephemeral")), #("ttl", json.string("1h"))]
-      False -> [#("type", json.string("ephemeral"))]
-    }),
-  )
+  #("cache_control", api.encode_cache_control(control(seconds)))
 }
 
 /// Maps a list, telling the mapper when it is holding the final item.
@@ -535,11 +506,10 @@ fn image_block(image: types.Image, uploaded: Uploaded) -> content.Block {
   content.image(case uploaded(types.image_data(image)) {
     Ok(source) -> source
     Error(Nil) ->
-      json.object([
-        #("type", json.string("base64")),
-        #("media_type", json.string(mime_type)),
-        #("data", types.base64_string(types.image_data(image))),
-      ])
+      api.encode_inline_source(api.InlineSource(
+        mime_type,
+        types.base64_string(types.image_data(image)),
+      ))
   })
 }
 
@@ -555,31 +525,10 @@ pub fn tool_use_block(
   let input = case
     json.parse(arguments, decode.dict(decode.string, decode.dynamic))
   {
-    Ok(_) ->
-      json.parse(arguments, decode.dynamic)
-      |> result.map(types.encode_value)
-      |> result.unwrap(json.object([]))
+    Ok(fields) -> json.dict(fields, fn(key) { key }, types.encode_value)
     Error(_) -> json.object([])
   }
   content.tool_use(id, name, input)
-}
-
-fn tool_block(tool: types.Tool, mark: Option(Int)) -> Json {
-  json.object([
-    #("name", json.string(tool.name)),
-    #("description", json.string(tool.description)),
-    #("input_schema", schema.normalize(tool.parameters)),
-    ..cache_field(mark)
-  ])
-}
-
-fn tool_choice(kind: String, name: Option(String)) -> #(String, Json) {
-  let fields = [#("type", json.string(kind))]
-  let fields = case name {
-    Some(name) -> [#("name", json.string(name)), ..fields]
-    None -> fields
-  }
-  #("tool_choice", json.object(fields))
 }
 
 /// Validate and encode the Messages budgeted-thinking controls.
@@ -616,15 +565,7 @@ pub fn budget_thinking_fields(
       "Budgeted Anthropic thinking requires max_tokens of at least 5024",
     )),
   )
-  let fields = [
-    #(
-      "thinking",
-      json.object([
-        #("type", json.string("enabled")),
-        #("budget_tokens", json.int(tokens)),
-      ]),
-    ),
-  ]
+  let fields = [#("thinking", api.encode_budget(api.Budget(tokens)))]
   Ok(case include_output_effort {
     True -> [output_effort(effort), ..fields]
     False -> fields

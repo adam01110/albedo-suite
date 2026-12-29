@@ -1,11 +1,12 @@
-import albedo/accounts/quota
-import albedo/accounts/quota_schedule
+import albedo/platform/accounts/quota
+import albedo/platform/accounts/quota_schedule
 import albedo_clock as clock
 import albedo_ext_zed/quota as zed_quota
 import albedo_sdk/key_environment
 import albedo_sdk/store
 import albedo_sdk/usage_feed
 import albedo_sqlite
+import albedo_wire/usage
 import gleam/erlang/process
 import gleam/io
 import gleam/json
@@ -48,11 +49,13 @@ fn projection() -> Nil {
   assert list.length(first) == 3
   row(db, "a", "", 2000, "core unavailable")
   let assert Ok(failed) = quota.latest(db)
-  assert list.map(failed, fn(sample) { #(sample.account, sample.limit_id) })
+  assert list.map(failed, fn(sample) { #(sample.account_id, sample.limit_id) })
     == [#("a", ""), #("b", "5h")]
   row(db, "a", "weekly", 3000, "")
   let assert Ok(recovered) = quota.latest(db)
-  assert list.map(recovered, fn(sample) { #(sample.account, sample.limit_id) })
+  assert list.map(recovered, fn(sample) {
+      #(sample.account_id, sample.limit_id)
+    })
     == [#("a", "weekly"), #("b", "5h")]
   let assert Ok(history) = quota.history(db, quota.Everything, 0, 20)
   assert list.length(history) == 5
@@ -193,7 +196,7 @@ fn zed_readings() -> Nil {
   assert string.contains(unavailable, "HTTP 503")
 }
 
-fn await_rows(db: store.Store, deadline: Int) -> List(quota.Sample) {
+fn await_rows(db: store.Store, deadline: Int) -> List(usage.QuotaObservation) {
   case quota.latest(db) {
     Ok([]) -> {
       assert clock.monotonic_ms() < deadline as "the Zed reading was recorded"
@@ -236,7 +239,7 @@ fn zed_poller() -> Nil {
   let assert Ok(Nil) = process.receive(polls, 1500)
   let assert [sample] = await_rows(db, clock.monotonic_ms() + 1500)
   assert sample.provider == "zed"
-  assert sample.account == "okami"
+  assert sample.account_id == "okami"
   assert sample.limit_id == "edit-predictions"
   assert sample.label == "Edit predictions"
   assert sample.used_percent == Some(25.0)
