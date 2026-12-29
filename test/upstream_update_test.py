@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,6 +28,39 @@ class NoticeTests(unittest.TestCase):
         root = suite_root()
         pin = json.loads((root / "upstream/pin.json").read_text())
         self.assertIn(pin["rev"], (root / "THIRD_PARTY_NOTICES.md").read_text())
+
+
+class DocsTests(unittest.TestCase):
+    """Removed sections, moved files and stale links fail here."""
+
+    def test_links_and_overlay_paths_resolve(self) -> None:
+        root = suite_root()
+        pages = [root / "README.md", root / "AGENTS.md", *(root / "docs").glob("*.md")]
+        broken = []
+        for page in pages:
+            text = page.read_text()
+            for target in re.findall(r"\]\(([^)\s]+)\)", text):
+                if re.match(r"[a-z]+:", target):
+                    continue
+                name, _, anchor = target.partition("#")
+                linked = (page.parent / name) if name else page
+                if not linked.exists() or (
+                    anchor and anchor not in self.anchors(linked)
+                ):
+                    broken.append(f"{page.name}: {target}")
+            broken += [
+                f"{page.name}: {path}"
+                for path in re.findall(r"`(src/[\w./-]+)`", text)
+                if not (root / path).exists()
+            ]
+        self.assertEqual(broken, [])
+
+    def anchors(self, page: Path) -> set[str]:
+        headings = re.findall(r"^#+ (.+)$", page.read_text(), re.M)
+        return {
+            re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+            for heading in headings
+        }
 
 
 class UpdateTests(unittest.TestCase):
@@ -72,7 +106,7 @@ class UpdateTests(unittest.TestCase):
             file.write(f"{hashlib.sha256(base).hexdigest()}  {name}\n")
         return p
 
-    def plan(self) -> tuple[dict[Path, bytes], list[str], list[str]]:
+    def plan(self) -> tuple[dict[Path, bytes | None], list[str], list[str]]:
         return u.merge_overlay(self.suite, self.old, self.new)
 
     def test_clean_three_way_and_repeat(self) -> None:
@@ -140,6 +174,108 @@ class UpdateTests(unittest.TestCase):
         (self.new / "file").unlink()
         (self.new / "file").symlink_to(self.old / "file")
         self.assertIn("type change", self.plan()[2][0])
+
+    def test_moved_files_are_merged_at_their_new_path(self) -> None:
+        base = "".join(f"line {i}\n" for i in range(12)).encode()
+        ours = base.replace(b"line 0\n", b"suite\n")
+        theirs = base.replace(b"line 11\n", b"upstream\n")
+        moved = self.replacement(ours, base, theirs, name="old/a.gleam")
+        exact = self.replacement(ours, base + b"x\n", base + b"x\n", name="old/b.gleam")
+        clash = self.replacement(
+            ours, base, base.replace(b"line 0\n", b"theirs\n"), name="old/c.gleam"
+        )
+        for name in "abc":
+            target = self.new / f"deep/er/{name}.gleam"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (self.new / f"old/{name}.gleam").rename(target)
+        result, report = self.execute(apply_conflicts=True)
+        self.assertEqual((result, report["status"]), (2, "conflicts-written"))
+        self.assertEqual(report["setAside"], [])
+        self.assertEqual(
+            report["renamed"],
+            {f"server/old/{n}.gleam": f"server/deep/er/{n}.gleam" for n in "abc"},
+        )
+        for path in (moved, exact, clash):
+            self.assertFalse(path.exists())
+        destination = self.suite / "src/server/deep/er"
+        self.assertEqual(
+            (destination / "a.gleam").read_bytes(),
+            ours.replace(b"line 11\n", b"upstream\n"),
+        )
+        self.assertEqual((destination / "b.gleam").read_bytes(), ours)
+        self.assertIn(b"<<<<<<< suite", (destination / "c.gleam").read_bytes())
+        self.assertEqual(report["conflicts"], ["src/server/deep/er/c.gleam"])
+        manifest = (self.suite / "upstream/server.sha256").read_text().splitlines()
+        self.assertEqual(
+            [line.split("  ", 1)[1] for line in manifest],
+            [f"deep/er/{n}.gleam" for n in "abc"],
+        )
+
+    def test_imports_follow_moved_modules(self) -> None:
+        body = "".join(f"pub const c{i} = {i}\n" for i in range(12)).encode()
+        self.write(self.old, "app/src/app/bus.gleam", body)
+        self.write(self.new, "app/src/app/platform/bus.gleam", body)
+        replaced = self.replacement(
+            b"import app/bus.{type Bus,\n  Bus}\nimport app/cost\n\n" + body,
+            b"import app/bus.{type Bus,\n  Bus}\n\n" + body,
+            b"import app/platform/bus.{type Bus,\n  Bus}\n\n" + body + b"new\n",
+            name="app/src/app/user.gleam",
+        )
+        own = self.write(
+            self.suite / "src/server",
+            "app/src/app/own.gleam",
+            b"import app/bus as events\nimport app/busy\nimport app/cost\n",
+        )
+        test = self.write(self.suite, "test/own_test.gleam", b"import app/bus\n")
+        erlang = self.write(
+            self.suite, "test/own_ffi.erl", b"x() -> 'app@bus':new(), app@busy:x().\n"
+        )
+        writes, _, conflicts = self.plan()
+        self.assertEqual(conflicts, [])
+        self.assertEqual(
+            writes[replaced],
+            b"import app/cost\nimport app/platform/bus.{type Bus,\n  Bus}\n\n"
+            + body
+            + b"new\n",
+        )
+        self.assertEqual(
+            writes[own],
+            b"import app/busy\nimport app/cost\nimport app/platform/bus as events\n",
+        )
+        self.assertEqual(writes[test], b"import app/platform/bus\n")
+        self.assertEqual(
+            writes[erlang], b"x() -> 'app@platform@bus':new(), app@busy:x().\n"
+        )
+
+    def test_attribution_follows_the_new_revision(self) -> None:
+        self.write(self.new, "THIRD_PARTY_NOTICES.md", b"new notices\n")
+        copies = {
+            name: self.write(self.suite, f"LICENSES/albedo-{name}", b"old\n")
+            for name in ("THIRD_PARTY_NOTICES.md", "WTFPL.txt")
+        }
+        own = self.write(
+            self.suite, "THIRD_PARTY_NOTICES.md", b"revision " + b"a" * 40 + b"\n"
+        )
+        self.replacement(theirs=b"base\n")
+        self.execute()
+        self.assertEqual(
+            copies["THIRD_PARTY_NOTICES.md"].read_bytes(), b"new notices\n"
+        )
+        self.assertEqual(copies["WTFPL.txt"].read_bytes(), b"old\n")
+        self.assertEqual(own.read_bytes(), b"revision " + b"b" * 40 + b"\n")
+
+    def test_move_onto_a_suite_file_is_set_aside(self) -> None:
+        base = "".join(f"line {i}\n" for i in range(12)).encode()
+        self.replacement(base + b"suite\n", base, base, name="old/a.gleam")
+        (self.new / "moved").mkdir()
+        (self.new / "old/a.gleam").rename(self.new / "moved/a.gleam")
+        self.write(self.suite / "src/server", "moved/a.gleam", b"suite only\n")
+        _, report = self.execute(apply_conflicts=True)
+        self.assertEqual(report["renamed"], {})
+        self.assertEqual(
+            sorted(report["setAside"]),
+            ["src/server/moved/a.gleam", "src/server/old/a.gleam"],
+        )
 
     def test_binary_and_mode_changes_require_review(self) -> None:
         self.replacement(base=b"base\0", theirs=b"new\0")

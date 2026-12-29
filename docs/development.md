@@ -361,11 +361,15 @@ check; Git checkouts use `git status`. Neither path creates commits or pushes.
 For each baseline replacement, `git merge-file` uses old pristine upstream as
 base, suite as ours, and candidate pristine upstream as theirs. An unchanged
 upstream file is a trivial merge retaining ours. Suite-only additions remain
-unchanged. Conflicts, missing baselines, upstream deletions/possible renames,
+unchanged. When upstream moved a replaced file (git's rename detection: the same
+file name, or at least 80% similar), the suite file is merged at the new path and
+the report's `renamed` lists the move; check that each pairing is right. Imports
+of moved Gleam modules are rewritten on both sides before merging, and in
+suite-only sources and `test/`, so a reorganised tree leaves only real edits.
+Conflicts, missing baselines, upstream deletions,
 file/directory collisions, symlinks, executable mode changes and changed binary
-files require manual review. Renames are deliberately reported as deletions or
-type changes, not applied by similarity; the report's `renameHints` only
-suggests candidate destinations by shared identifiers. No conflict markers are written.
+files require manual review. For a deletion without a confident rename, the report's
+`renameHints` suggests candidate destinations by shared identifiers. No conflict markers are written.
 By default all plans must resolve before any source, checksum or pin is written;
 write errors roll back. No files outside the existing overlay are copied into
 `src`.
@@ -375,8 +379,7 @@ conflicts is applied in full: clean merges, the lock, pin and both manifests
 are written, and each conflicted replacement receives `git merge-file --diff3`
 markers labelled `suite`, `old-upstream` and `new-upstream`. Resolve the markers
 in place; `scripts/validate-upstream.sh` refuses to build while any remain in
-`src` or `test`. Replacements whose upstream file was deleted, renamed or
-collides with a suite-only addition are set aside: removed from `src` and
+`src` or `test`. Replacements whose upstream file was deleted or collides with a suite-only addition are set aside: removed from `src` and
 copied to `<report>-review/set-aside/` with a `.patch` describing the suite
 delta to port. Missing baselines, symlinks, mode and binary changes still
 write nothing.

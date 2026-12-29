@@ -57,7 +57,12 @@ class MergePlan:
     deleted: list[tuple[str, Path]]
     # Suite files whose upstream path vanished or now collides: path -> reference.
     set_aside: dict[Path, Path]
-    writes: dict[Path, bytes] = dataclasses.field(default_factory=dict)
+    # Upstream renames the overlay follows: old label -> new label.
+    renamed: dict[str, str]
+    # Upstream Gleam modules that moved: old module path -> new module path.
+    modules: dict[bytes, bytes]
+    # A None content deletes the file.
+    writes: dict[Path, bytes | None] = dataclasses.field(default_factory=dict)
     merged: list[str] = dataclasses.field(default_factory=list)
     unresolved: list[str] = dataclasses.field(default_factory=list)
 
@@ -92,6 +97,8 @@ class Replacement:
     ours: Path
     base: Path
     theirs: Path
+    # Where the suite file belongs after the update; ours unless upstream moved it.
+    target: Path
 
 
 def plan_addition(plan: MergePlan, item: Replacement, new: Path) -> None:
@@ -107,39 +114,94 @@ def plan_addition(plan: MergePlan, item: Replacement, new: Path) -> None:
             plan.set_aside[ours] = theirs
 
 
+IMPORT = re.compile(rb"import ([a-z0-9_/]+)[^\n{]*(?:\{[^}]*\})?[^\n]*\n")
+IMPORTS = re.compile(rb"(?m)(?:^" + IMPORT.pattern + rb")+")
+# A Gleam module as Erlang code and `@external` attributes name it.
+COMPILED = re.compile(rb"\b[a-z][a-z0-9_]*(?:@[a-z0-9_]+)+\b")
+
+
+def moved_modules(renames: dict[str, str]) -> dict[bytes, bytes]:
+    """The Gleam module paths upstream's file moves changed."""
+    modules = {}
+    for before, after in renames.items():
+        names = [
+            re.fullmatch(r"(?:.*/)?(?:src|test)/(.+)\.gleam", path)
+            for path in (before, after)
+        ]
+        if names[0] and names[1] and names[0][1] != names[1][1]:
+            modules[names[0][1].encode()] = names[1][1].encode()
+    return modules
+
+
+def move_references(source: bytes, modules: dict[bytes, bytes]) -> bytes:
+    """Point imports and compiled names (`app@bus`) at moved modules, sorting each
+    changed import block as gleam format does, so that only real edits are left to
+    merge."""
+
+    def block(match: re.Match[bytes]) -> bytes:
+        found = [(m[1], m[0]) for m in IMPORT.finditer(match[0])]
+        if not any(name in modules for name, _ in found):
+            return match[0]
+        moved = [
+            (modules.get(name, name), line.replace(name, modules.get(name, name), 1))
+            for name, line in found
+        ]
+        return b"".join(line for _, line in sorted(moved))
+
+    def compiled(match: re.Match[bytes]) -> bytes:
+        name = match[0].replace(b"@", b"/")
+        return modules.get(name, name).replace(b"/", b"@")
+
+    return COMPILED.sub(compiled, IMPORTS.sub(block, source))
+
+
+def merge_file(
+    ours: bytes, base: bytes, theirs: bytes
+) -> subprocess.CompletedProcess[bytes]:
+    """Git merge-file over contents, with the markers the review tools expect."""
+    with tempfile.TemporaryDirectory(prefix="albedo-merge-") as directory:
+        paths = [Path(directory) / name for name in ("ours", "base", "theirs")]
+        for path, content in zip(paths, (ours, base, theirs), strict=True):
+            path.write_bytes(content)
+        return subprocess.run(  # noqa: S603  # fixed git argv over temporary files
+            [  # noqa: S607  # git from the caller's PATH, as for the other tools
+                "git",
+                "merge-file",
+                "-p",
+                "--diff3",
+                *("-L", "suite", "-L", "old-upstream", "-L", "new-upstream"),
+                *map(str, paths),
+            ],
+            capture_output=True,
+            check=False,
+        )
+
+
 def plan_merge(plan: MergePlan, item: Replacement) -> None:
     """Three-way merge one replacement whose upstream file changed."""
     label, ours, base, theirs = item.label, item.ours, item.base, item.theirs
     if base.read_bytes() == theirs.read_bytes():
         if ours.read_bytes() == theirs.read_bytes():
             plan.no_delta.append(label)
+        if item.target != ours:
+            plan.writes[item.target] = ours.read_bytes()
         return
     if any(b"\0" in p.read_bytes() for p in (base, ours, theirs)):
         plan.unresolved.append(f"{label}: binary change requires review")
         return
-    result = subprocess.run(  # noqa: S603  # fixed git argv over planned paths
-        [  # noqa: S607  # git from the caller's PATH, as for the other tools
-            "git",
-            "merge-file",
-            "-p",
-            "--diff3",
-            *("-L", "suite", "-L", "old-upstream", "-L", "new-upstream"),
-            str(ours),
-            str(base),
-            str(theirs),
-        ],
-        capture_output=True,
-        check=False,
-    )
+    contents = [ours.read_bytes(), base.read_bytes()]
+    if ours.suffix == ".gleam":
+        contents = [move_references(content, plan.modules) for content in contents]
+    result = merge_file(*contents, theirs.read_bytes())
     if result.returncode:
         plan.unresolved.append(
             f"{label}: overlapping three-way conflict ({result.returncode}); "
             "compare old/ours/candidate"
         )
         if result.returncode > 0:
-            plan.conflicts[ours] = result.stdout
+            plan.conflicts[item.target] = result.stdout
     else:
-        plan.writes[ours] = result.stdout
+        plan.writes[item.target] = result.stdout
         plan.merged.append(label)
         if result.stdout == theirs.read_bytes():
             plan.no_delta.append(label)
@@ -175,20 +237,88 @@ def plan_file(
     return True
 
 
+def upstream_renames(old: Path, new: Path) -> dict[str, str]:
+    """Moved upstream files by git's rename detection: old path -> new path.
+
+    Moves that keep the file name may change a lot (imports of a reorganised
+    tree); any other pairing needs a close match."""
+    result = subprocess.run(  # noqa: S603  # fixed git argv over pristine trees
+        [  # noqa: S607  # git from the caller's PATH, as for the other tools
+            "git",
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--name-status",
+            "--diff-filter=R",
+            "-z",
+            "-M40%",
+            "-l0",
+            str(old),
+            str(new),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    if result.returncode not in (0, 1):
+        raise ValueError(f"git rename detection failed: {result.stderr.strip()}")
+    fields = result.stdout.split("\0")[:-1]
+    renames = {}
+    for status, before, after in zip(*[iter(fields)] * 3, strict=True):
+        source_name = Path(before).relative_to(old)
+        target_name = Path(after).relative_to(new)
+        if source_name.name == target_name.name or int(status[1:]) >= 80:
+            renames[source_name.as_posix()] = target_name.as_posix()
+    return renames
+
+
+def follow_rename(
+    item: Replacement, overlay: Path, new: Path, moved: str | None
+) -> Replacement:
+    """Point a replacement at the new path of its moved upstream file, unless the
+    old path still exists or the suite already has a file at the new one."""
+    if (
+        moved is None
+        or item.theirs.exists()
+        or item.theirs.is_symlink()
+        or not regular(new / moved)
+        or collides(overlay / moved, overlay)
+    ):
+        return item
+    return dataclasses.replace(item, theirs=new / moved, target=overlay / moved)
+
+
+def plan_suite_references(plan: MergePlan, suite: Path) -> None:
+    """Point suite-only sources and tests at the modules upstream moved."""
+    handled = {*plan.writes, *plan.conflicts, *plan.set_aside}
+    for root in (suite / "src", suite / "test"):
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in {".erl", ".gleam"}:
+                continue
+            if path in handled or not regular(path):
+                continue
+            source = path.read_bytes()
+            if (moved := move_references(source, plan.modules)) != source:
+                plan.writes[path] = moved
+
+
 def merge_overlay(
     suite: Path, old: Path, new: Path, details: dict[str, Any] | None = None
-) -> tuple[dict[Path, bytes], list[str], list[str]]:
+) -> tuple[dict[Path, bytes | None], list[str], list[str]]:
     """Plan every replacement before writing anything. Return writes and diagnostics.
 
     When given, details collects diff3 text for conflicts and replacements whose
     merged bytes equal the candidate upstream file (retirement candidates).
     """
     details = {} if details is None else details
+    renames = upstream_renames(old, new)
     plan = MergePlan(
+        modules=moved_modules(renames),
         conflicts=details.setdefault("conflicts", {}),
         no_delta=details.setdefault("noDelta", []),
         deleted=details.setdefault("deleted", []),
         set_aside=details.setdefault("setAside", {}),
+        renamed=details.setdefault("renamed", {}),
     )
     manifests = {}
     for component in ("server", "client"):
@@ -203,12 +333,25 @@ def merge_overlay(
         hashes = []
         for name in names:
             item = Replacement(
-                f"{component}/{name}", overlay / name, old / name, new / name
+                f"{component}/{name}",
+                overlay / name,
+                old / name,
+                new / name,
+                overlay / name,
             )
+            if name in baseline:
+                item = follow_rename(item, overlay, new, renames.get(name))
             if plan_file(plan, item, new, baseline.get(name)):
-                hashes.append(f"{digest(item.theirs)}  {name}\n")
+                target = item.target.relative_to(overlay).as_posix()
+                hashes.append((target, digest(item.theirs)))
                 plan_merge(plan, item)
-        manifests[manifest] = "".join(hashes).encode()
+                if item.target != item.ours:
+                    plan.writes[item.ours] = None
+                    plan.renamed[item.label] = f"{component}/{target}"
+        manifests[manifest] = "".join(
+            f"{checksum}  {name}\n" for name, checksum in sorted(hashes)
+        ).encode()
+    plan_suite_references(plan, suite)
     return plan.writes | manifests, plan.merged, plan.unresolved
 
 
@@ -354,6 +497,7 @@ def apply(writes: dict[Path, bytes | None]) -> None:
             if content is None:
                 path.unlink()
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
     except BaseException:
         for path in writes:
@@ -381,6 +525,23 @@ def sync_manifests(root: Path) -> int:
         ).encode()
     apply(writes)
     return 0
+
+
+def attribution(
+    root: Path, candidate: Path, old: dict[str, str], new: dict[str, str]
+) -> dict[Path, bytes]:
+    """The retained copies of upstream's notices (`LICENSES/albedo-<name>`) and the
+    revision the suite's own notices name. Copies upstream dropped are kept."""
+    notices = root / "THIRD_PARTY_NOTICES.md"
+    writes = {
+        copy: (candidate / name).read_bytes()
+        for copy in sorted((root / "LICENSES").glob("albedo-*"))
+        if regular(candidate / (name := copy.name.removeprefix("albedo-")))
+    }
+    if notices.exists():
+        named = notices.read_text().replace(old["rev"], new["rev"])
+        writes[notices] = named.encode()
+    return writes
 
 
 def require_clean(root: Path) -> None:
@@ -484,6 +645,7 @@ def merge_update(
         "review": str(review),
         "conflicts": [str(p.relative_to(root)) for p in conflicts],
         "setAside": [str(p.relative_to(root)) for p in set_aside],
+        "renamed": details["renamed"],
         "noDelta": details["noDelta"],
         "renameHints": rename_hints(details["deleted"], candidate),
         "upstreamChanges": {k: len(v) for k, v in changes.items()},
@@ -538,6 +700,7 @@ def update(
                 writes[root / ".tack/pins.lock.json"] = (
                     json.dumps(new_lock, indent=2) + "\n"
                 ).encode()
+                writes |= attribution(root, candidate, old_identity, identity)
                 apply(writes | conflicts)
                 summary["status"] = (
                     "conflicts-written" if conflicts or set_aside else "updated"
