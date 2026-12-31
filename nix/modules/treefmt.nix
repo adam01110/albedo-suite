@@ -21,20 +21,6 @@
     treefmt = {
       projectRootFile = "flake.nix";
 
-      settings = {
-        global.excludes = [
-          # keep-sorted start
-          ".tack/*"
-          "LICENSES/**"
-          "src/**"
-          # keep-sorted end
-        ];
-        formatter = {
-          ruff-check.options = ruffOptions;
-          ruff-format.options = ruffOptions;
-        };
-      };
-
       # Upstream's Python and Gleam toolchains, as upstream's treefmt uses.
       programs = {
         # keep-sorted start block=yes
@@ -63,6 +49,24 @@
         statix.enable = true;
         tombi.enable = true;
         # keep-sorted end
+      };
+
+      settings = {
+        formatter = {
+          # keep-sorted start block=yes newline_separated=yes
+          ruff-check.options = ruffOptions;
+
+          ruff-format.options = ruffOptions;
+          # keep-sorted end
+        };
+
+        global.excludes = [
+          # keep-sorted start
+          ".tack/*"
+          "LICENSES/**"
+          "src/**"
+          # keep-sorted end
+        ];
       };
     };
   };
