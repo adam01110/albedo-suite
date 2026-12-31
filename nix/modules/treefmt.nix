@@ -19,10 +19,13 @@
     ];
   in {
     treefmt = {
+      projectRootFile = "flake.nix";
+
       settings = {
         global.excludes = [
           # keep-sorted start
           ".tack/*"
+          "LICENSES/**"
           "src/**"
           # keep-sorted end
         ];
@@ -51,7 +54,14 @@
           enable = true;
           package = upstreamPkgs.ruff;
         };
+        rumdl-format.enable = true;
+        shellcheck = {
+          enable = true;
+          severity = "style";
+        };
+        shfmt.enable = true;
         statix.enable = true;
+        tombi.enable = true;
         # keep-sorted end
       };
     };

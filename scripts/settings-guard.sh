@@ -12,6 +12,6 @@ trap 'kill "$lock_pid" 2>/dev/null || true; wait "$lock_pid" 2>/dev/null || true
 
 printf 'BEGIN EXCLUSIVE;\nSELECT 1;\n' >&"$lock_input"
 if ! read -r acquired <&"$lock_output" || [[ "$acquired" != 1 ]]; then
-  echo "Stop the Albedo daemon before applying settings" >&2
-  exit 1
+	echo "Stop the Albedo daemon before applying settings" >&2
+	exit 1
 fi

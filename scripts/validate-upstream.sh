@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Unresolved --apply-conflicts output must not reach a build.
 if grep -rlIE --exclude-dir=__pycache__ '^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>) ' src test; then
-  echo "conflict markers remain in the files above" >&2
-  exit 1
+	echo "conflict markers remain in the files above" >&2
+	exit 1
 fi
 nix fmt --no-update-lock-file -- --fail-on-change
 # `nix fmt` skips src/, so check it before the long builds.
@@ -29,6 +29,6 @@ export PATH="${python%/*}:$uv/bin:$PATH"
 # package.
 skip=()
 for case in $(python3 -c 'import json, sys; print(*json.load(sys.stdin)["e2e"])' <test/manifest.json); do
-  skip+=(--skip-case "$case")
+	skip+=(--skip-case "$case")
 done
 "$python" scripts/test-e2e.py --source "$source_path" --package "$package_path" "${skip[@]}" "$@"

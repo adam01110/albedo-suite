@@ -17,8 +17,8 @@ cd "$(dirname "$0")/.."
 suite=$(pwd -P)
 sync=false
 if [ "${1-}" = sync ]; then
-  sync=true
-  shift
+	sync=true
+	shift
 fi
 component=${1:?usage: overlay-tree.sh [sync] server|client [dir]}
 case $component in server | client) ;; *) echo "unknown component: $component" >&2 && exit 2 ;; esac
@@ -28,48 +28,48 @@ case $suite/ in "${dir%/}"/*) echo "tree must not contain the checkout" >&2 && e
 
 markers='^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>) '
 sync_tree() {
-  # Overlays mirror the unpacked source, which may contain the build directory.
-  root=$(cat "$dir/.root")
-  # Restore or drop what an earlier overlay added and this one no longer has,
-  # so the tree keeps matching pristine plus the overlay. A restored file is
-  # plain pristine: edits the package's postPatch made to it are gone.
-  if [ -f "$dir/.overlay" ]; then
-    while IFS= read -r name; do
-      if [ -e "src/$component/$name" ] || [ -L "src/$component/$name" ]; then continue; fi
-      if [ -f "$(cat "$dir/.src")/$name" ]; then
-        install -D -m644 "$(cat "$dir/.src")/$name" "$root/$name"
-      else
-        rm -f "$root/$name"
-      fi
-    done <"$dir/.overlay"
-  fi
-  cp -r --no-preserve=mode "src/$component/." "$root/"
-  # Unresolved files compile as pristine upstream so other owners can build.
-  { grep -rlIE --exclude-dir=__pycache__ "$markers" "src/$component" || true; } | while read -r file; do
-    name=${file#"src/$component/"}
-    install -m644 "$(cat "$dir/.src")/$name" "$root/$name"
-    echo "pristine (unresolved): $name" >&2
-  done
-  # The client's protocol package is generated from the contract, which the
-  # server overlay carries.
-  contract=src/server/docs/openapi.yaml
-  if [ "$component" = client ] && [ -f "$contract" ] && ! grep -qE "$markers" "$contract"; then
-    install -D -m644 "$contract" "$root/docs/openapi.yaml"
-  fi
-  (cd "src/$component" && find . \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort) >"$dir/.overlay"
-  echo "tree: $(cat "$dir/.tree")"
+	# Overlays mirror the unpacked source, which may contain the build directory.
+	root=$(cat "$dir/.root")
+	# Restore or drop what an earlier overlay added and this one no longer has,
+	# so the tree keeps matching pristine plus the overlay. A restored file is
+	# plain pristine: edits the package's postPatch made to it are gone.
+	if [ -f "$dir/.overlay" ]; then
+		while IFS= read -r name; do
+			if [ -e "src/$component/$name" ] || [ -L "src/$component/$name" ]; then continue; fi
+			if [ -f "$(cat "$dir/.src")/$name" ]; then
+				install -D -m644 "$(cat "$dir/.src")/$name" "$root/$name"
+			else
+				rm -f "$root/$name"
+			fi
+		done <"$dir/.overlay"
+	fi
+	cp -r --no-preserve=mode "src/$component/." "$root/"
+	# Unresolved files compile as pristine upstream so other owners can build.
+	{ grep -rlIE --exclude-dir=__pycache__ "$markers" "src/$component" || true; } | while read -r file; do
+		name=${file#"src/$component/"}
+		install -m644 "$(cat "$dir/.src")/$name" "$root/$name"
+		echo "pristine (unresolved): $name" >&2
+	done
+	# The client's protocol package is generated from the contract, which the
+	# server overlay carries.
+	contract=src/server/docs/openapi.yaml
+	if [ "$component" = client ] && [ -f "$contract" ] && ! grep -qE "$markers" "$contract"; then
+		install -D -m644 "$contract" "$root/docs/openapi.yaml"
+	fi
+	(cd "src/$component" && find . \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort) >"$dir/.overlay"
+	echo "tree: $(cat "$dir/.tree")"
 }
 
 if $sync; then
-  sync_tree
-  exit 0
+	sync_tree
+	exit 0
 fi
 
 # A rebuild deletes the directory, so it must be empty or an earlier tree,
 # which always has its shell wrapper or tree pointer.
 if [ -n "$(ls -A "$dir" 2>/dev/null)" ] && [ ! -f "$dir/shell" ] && [ ! -f "$dir/.tree" ]; then
-  echo "$dir is not an overlay tree; remove it or pick another directory" >&2
-  exit 2
+	echo "$dir is not an overlay tree; remove it or pick another directory" >&2
+	exit 2
 fi
 upstream=$(nix eval --no-update-lock-file --raw .#albedo-defaults.upstream.outPath)
 # Copied store trees are read-only.
@@ -87,9 +87,11 @@ esac
 # `<dir>/shell <command...>` runs a command in the tree inside the dev shell,
 # after upstream's codegen, which returns at once for unchanged contracts.
 {
-  echo '#!/usr/bin/env bash'
-  printf 'cd %q && exec nix develop --no-update-lock-file .#overlay-tree' "$suite"
-  printf ' --command bash -c %q bash "$@"\n' 'export HOME='"$dir"'/home && bash '"$dir"'/source/scripts/codegen.sh '"$codegen"' && cd "$(cat '"$dir"'/.tree)" && "$@"'
+	echo '#!/usr/bin/env bash'
+	printf 'cd %q && exec nix develop --no-update-lock-file .#overlay-tree' "$suite"
+	# The inner bash expands these.
+	# shellcheck disable=SC2016
+	printf ' --command bash -c %q bash "$@"\n' 'export HOME='"$dir"'/home && bash '"$dir"'/source/scripts/codegen.sh '"$codegen"' && cd "$(cat '"$dir"'/.tree)" && "$@"'
 } >"$dir/shell"
 chmod +x "$dir/shell"
 sync_tree
